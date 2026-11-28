@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
-using Microsoft.Windows.AppNotifications;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.App.Views;
@@ -69,8 +68,9 @@ public partial class App : Application
             // Start in-app reminder scheduler.
             scheduler.Start();
 
-            // Register native Toast notifications (must subscribe NotificationInvoked before Register).
+            // Register native WinRT Toast notifications + COM activator before showing UI.
             notificationService.SetShowMainWindowCallback(ShowMainWindow);
+            notificationService.MarkColdStartFromToast(Program.StartedFromToast);
             notificationService.Initialize();
 
             // Refresh firewall status and LAN IPs.
@@ -114,17 +114,9 @@ public partial class App : Application
             // Start Generic Host (starts embedded Kestrel LAN sync server + mDNS advertisement).
             await _host.StartAsync();
 
-            // Handle initial cold activation (e.g., user clicked a Toast action while app was closed).
-            bool showWindow = !Program.StartInBackground;
-            AppActivationArguments? initialArgs = Program.InitialActivationArgs;
-            if (initialArgs?.Kind == ExtendedActivationKind.AppNotification &&
-                initialArgs.Data is AppNotificationActivatedEventArgs toastArgs)
-            {
-                bool toastWantsWindow = await notificationService.HandleToastActivationAsync(
-                    toastArgs,
-                    isColdStart: true);
-                showWindow = toastWantsWindow;
-            }
+            // If started via --background or COM -ToastActivated, stay hidden in tray unless
+            // INotificationActivationCallback decides action=="open" and calls ShowMainWindow().
+            bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
 
             if (showWindow)
             {
@@ -134,8 +126,8 @@ public partial class App : Application
             {
                 await database.InsertSpikeEventAsync(
                     category: "lifecycle",
-                    action: "started_background",
-                    summary: "应用已在后台托盘模式启动");
+                    action: Program.StartedFromToast ? "started_from_toast" : "started_background",
+                    summary: Program.StartedFromToast ? "应用由 Toast 通知冷启动唤起" : "应用已在后台托盘模式启动");
             }
         }
         catch (Exception ex)
@@ -183,6 +175,9 @@ public partial class App : Application
                 TrayIconService tray = Services.GetRequiredService<TrayIconService>();
                 tray.Dispose();
 
+                NotificationService notifications = Services.GetRequiredService<NotificationService>();
+                notifications.Dispose();
+
                 PowerMonitorService power = Services.GetRequiredService<PowerMonitorService>();
                 power.Dispose();
 
@@ -211,21 +206,6 @@ public partial class App : Application
         App? app = s_current;
         if (app?._host is null)
         {
-            return;
-        }
-
-        if (e.Kind == ExtendedActivationKind.AppNotification &&
-            e.Data is AppNotificationActivatedEventArgs toastArgs)
-        {
-            NotificationService notifications = Services.GetRequiredService<NotificationService>();
-            _ = Task.Run(async () =>
-            {
-                bool shouldShow = await notifications.HandleToastActivationAsync(toastArgs, isColdStart: false);
-                if (shouldShow)
-                {
-                    app.ShowMainWindow();
-                }
-            });
             return;
         }
 

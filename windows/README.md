@@ -103,4 +103,4 @@ Then run:
    {"app":"todoassistant","protocol":1,"deviceId":"...","deviceName":"...","platform":"windows","serverTime":1764316800000}
    ```
 2. **mDNS discovery**: App advertises `_todoassist._tcp.local.` with TXT `id=<deviceId>`, `v=1`, `name=<deviceName>` via native Win32 `DnsServiceRegister` (falling back automatically to `Makaretu.Dns.Multicast.New` if needed).
-3. **Native Toast (Spike A)**: Open the **诊断** page and test `立即发送测试提醒` and `10 秒后提醒`; verify `完成` / `10分钟后` callbacks both while running and after closing/exiting the app.
+3. **Native Toast (Spike A)**: Uses WinRT `ToastNotificationManager` with explicit short AUMID (`TodoAssistant.App`) and in-process COM `INotificationActivationCallback` (`HKCU\Software\Classes\AppUserModelId\TodoAssistant.App` + `CLSID\LocalServer32`) so notifications work cleanly on both standard and elevated / `EnableLUA=0` Windows sessions. Open the **诊断** page and test `立即发送测试提醒` and `10 秒后提醒`; verify `完成` / `10分钟后` callbacks both while running and after closing/exiting the app.
