@@ -1,0 +1,92 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "d09b3bb88ca5d917635cb2807e8ec201",
+    "entities": [
+      {
+        "tableName": "spike_alarm_log",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `label` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `scheduled_at` INTEGER NOT NULL, `fired_at` INTEGER, `delay_ms` INTEGER, `status` TEXT NOT NULL, `strong_reminder` INTEGER NOT NULL, `was_cold_start` INTEGER, `process_age_at_fire_ms` INTEGER, `parent_alarm_id` INTEGER, `updated_at` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "label",
+            "columnName": "label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduledAt",
+            "columnName": "scheduled_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firedAt",
+            "columnName": "fired_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "delayMs",
+            "columnName": "delay_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "strongReminder",
+            "columnName": "strong_reminder",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "wasColdStart",
+            "columnName": "was_cold_start",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "processAgeAtFireMs",
+            "columnName": "process_age_at_fire_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "parentAlarmId",
+            "columnName": "parent_alarm_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd09b3bb88ca5d917635cb2807e8ec201')"
+    ]
+  }
+}

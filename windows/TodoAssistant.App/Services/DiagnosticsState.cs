@@ -1,0 +1,166 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Dispatching;
+using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Diagnostics;
+
+namespace TodoAssistant.App.Services;
+
+public sealed partial class DiagnosticsState : ObservableObject
+{
+    private const int MaxInMemoryLogs = 250;
+    private DispatcherQueue? _dispatcherQueue;
+
+    public ObservableCollection<HttpRequestLogEntry> HttpRequests { get; } = [];
+    public ObservableCollection<SpikeEventRecord> SpikeEvents { get; } = [];
+    public ObservableCollection<LanAddressInfo> LanAddresses { get; } = [];
+
+    [ObservableProperty]
+    public partial string DeviceId { get; set; }
+
+    [ObservableProperty]
+    public partial string DeviceName { get; set; }
+
+    [ObservableProperty]
+    public partial string DatabasePath { get; set; }
+
+    [ObservableProperty]
+    public partial string DatabaseJournalMode { get; set; }
+
+    [ObservableProperty]
+    public partial string SettingsPath { get; set; }
+
+    [ObservableProperty]
+    public partial bool ServerRunning { get; set; }
+
+    [ObservableProperty]
+    public partial int BoundPort { get; set; }
+
+    [ObservableProperty]
+    public partial string ServerStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial bool MdnsRegistered { get; set; }
+
+    [ObservableProperty]
+    public partial string MdnsBackend { get; set; }
+
+    [ObservableProperty]
+    public partial string MdnsStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial string MdnsServiceFullName { get; set; }
+
+    [ObservableProperty]
+    public partial bool ToastRegistered { get; set; }
+
+    [ObservableProperty]
+    public partial string ToastStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial int PendingReminderCount { get; set; }
+
+    [ObservableProperty]
+    public partial string LastPowerEventText { get; set; }
+
+    [ObservableProperty]
+    public partial bool FirewallTcpRuleExists { get; set; }
+
+    [ObservableProperty]
+    public partial bool FirewallUdpRuleExists { get; set; }
+
+    [ObservableProperty]
+    public partial string FirewallStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial string NetworkProfileWarning { get; set; }
+
+    public DiagnosticsState()
+    {
+        DeviceId = string.Empty;
+        DeviceName = string.Empty;
+        DatabasePath = string.Empty;
+        DatabaseJournalMode = "unknown";
+        SettingsPath = string.Empty;
+        ServerStatusText = "未启动";
+        MdnsBackend = "未启动";
+        MdnsStatusText = "初始化中...";
+        MdnsServiceFullName = string.Empty;
+        ToastStatusText = "未注册";
+        LastPowerEventText = "无";
+        FirewallStatusText = "未检查";
+        NetworkProfileWarning = string.Empty;
+    }
+
+    public void AttachDispatcher(DispatcherQueue dispatcherQueue)
+    {
+        _dispatcherQueue = dispatcherQueue;
+    }
+
+    public void RunOnUi(Action action)
+    {
+        DispatcherQueue? queue = _dispatcherQueue;
+        if (queue is null || queue.HasThreadAccess)
+        {
+            action();
+            return;
+        }
+
+        queue.TryEnqueue(() => action());
+    }
+
+    public void AddHttpRequest(HttpRequestLogEntry entry)
+    {
+        RunOnUi(() =>
+        {
+            HttpRequests.Insert(0, entry);
+            while (HttpRequests.Count > MaxInMemoryLogs)
+            {
+                HttpRequests.RemoveAt(HttpRequests.Count - 1);
+            }
+        });
+    }
+
+    public void SetSpikeEvents(IEnumerable<SpikeEventRecord> records)
+    {
+        var snapshot = records.ToList();
+        RunOnUi(() =>
+        {
+            SpikeEvents.Clear();
+            foreach (SpikeEventRecord item in snapshot)
+            {
+                SpikeEvents.Add(item);
+            }
+        });
+    }
+
+    public void AddSpikeEvent(SpikeEventRecord record)
+    {
+        RunOnUi(() =>
+        {
+            SpikeEvents.Insert(0, record);
+            while (SpikeEvents.Count > MaxInMemoryLogs)
+            {
+                SpikeEvents.RemoveAt(SpikeEvents.Count - 1);
+            }
+        });
+    }
+
+    public void ClearSpikeEventsUi()
+    {
+        RunOnUi(() => SpikeEvents.Clear());
+    }
+
+    public void RefreshLanAddresses()
+    {
+        IReadOnlyList<LanAddressInfo> addresses = NetworkInfoHelper.GetActiveIpv4Addresses();
+        RunOnUi(() =>
+        {
+            LanAddresses.Clear();
+            foreach (LanAddressInfo addr in addresses)
+            {
+                LanAddresses.Add(addr);
+            }
+        });
+    }
+}

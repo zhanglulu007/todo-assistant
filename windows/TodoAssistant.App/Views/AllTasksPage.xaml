@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="TodoAssistant.App.Views.AllTasksPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="16" MaxWidth="840" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <TextBlock Text="全部" FontSize="28" FontWeight="SemiBold" />
+                <TextBlock
+                    Text="全部任务、周期计划、农历提醒与收件箱 · M0 占位页"
+                    Style="{StaticResource CaptionSecondaryTextStyle}"
+                    FontSize="13" />
+            </StackPanel>
+
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE762;" FontSize="20" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        <TextBlock Text="任务管理与周期引擎（M1 实现）" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock
+                        Text="支持一次性定时、RRULE 固定周期、完成后间隔、截止日提前提醒、农历周期与法定工作日/调休规则，并与 Android 端通过黄金测试向量保持算法完全一致。"
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

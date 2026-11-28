@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="TodoAssistant.App.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="16" MaxWidth="860" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <TextBlock Text="设置" FontSize="28" FontWeight="SemiBold" />
+                <TextBlock
+                    Text="常规启动、设备身份与局域网同步参数"
+                    Style="{StaticResource CaptionSecondaryTextStyle}"
+                    FontSize="13" />
+            </StackPanel>
+
+            <InfoBar
+                IsOpen="{x:Bind ViewModel.IsStatusOpen, Mode=TwoWay}"
+                Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
+                Severity="Informational" />
+
+            <!-- Autostart Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Spacing="4">
+                        <TextBlock Text="开机自动启动（后台托盘常驻）" Style="{StaticResource SectionTitleTextStyle}" />
+                        <TextBlock
+                            Text="写入当前用户的 HKCU\Software\Microsoft\Windows\CurrentVersion\Run，启动时附加 --background 参数最小化至系统托盘。"
+                            TextWrapping="Wrap"
+                            Style="{StaticResource CaptionSecondaryTextStyle}" />
+                        <TextBlock
+                            Text="{x:Bind ViewModel.AutostartCommandPreview, Mode=OneWay}"
+                            FontFamily="Consolas"
+                            FontSize="11"
+                            IsTextSelectionEnabled="True"
+                            TextWrapping="Wrap"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        OnContent="已开启"
+                        OffContent="已关闭"
+                        IsOn="{x:Bind ViewModel.StartWithWindows, Mode=TwoWay}" />
+                </Grid>
+            </Border>
+
+            <!-- LAN Sync Settings Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="局域网同步服务" Style="{StaticResource SectionTitleTextStyle}" />
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="HTTP/WS 同步端口" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.SyncPort}" FontFamily="Consolas" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="UDP 发现兜底端口" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.UdpDiscoveryPort}" FontFamily="Consolas" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="防火墙入站状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.FirewallStatusText, Mode=OneWay}" TextWrapping="Wrap" />
+                    </Grid>
+                    <Button
+                        Content="配置 Windows 防火墙规则 (UAC)"
+                        Command="{x:Bind ViewModel.AddFirewallRulesCommand}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Device & Storage Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="设备身份与本地存储" Style="{StaticResource SectionTitleTextStyle}" />
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="设备名称" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceName, Mode=OneWay}" IsTextSelectionEnabled="True" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="设备 ID (UUIDv7)" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceId, Mode=OneWay}" FontFamily="Consolas" IsTextSelectionEnabled="True" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="配置文件" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.SettingsPath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="SQLite 数据库" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DatabasePath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

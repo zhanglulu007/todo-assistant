@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Debug-only exported receiver for ADB automated alarm testing. Never included in release builds. -->
+        <receiver
+            android:name=".reminder.DebugScheduleReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.todoassistant.DEBUG_SCHEDULE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

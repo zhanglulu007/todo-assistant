@@ -1,0 +1,234 @@
+package com.todoassistant.ui.diagnostics
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.todoassistant.data.local.SpikeAlarmLogDao
+import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.domain.PingProtocol
+import com.todoassistant.domain.PingResult
+import com.todoassistant.domain.SpikeAlarmLog
+import com.todoassistant.platform.NetworkMonitor
+import com.todoassistant.platform.NetworkMonitorState
+import com.todoassistant.platform.PermissionCheckItem
+import com.todoassistant.platform.PermissionStatusChecker
+import com.todoassistant.platform.ProcessStartTracker
+import com.todoassistant.reminder.SpikeAlarmScheduler
+import com.todoassistant.sync.LanDiscoveryManager
+import com.todoassistant.sync.LanDiscoveryState
+import com.todoassistant.sync.PingClient
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+sealed interface PingUiState {
+    data object Idle : PingUiState
+    data class Loading(val target: String) : PingUiState
+    data class Success(val result: PingResult) : PingUiState
+    data class Error(val target: String, val message: String) : PingUiState
+}
+
+@HiltViewModel
+class DiagnosticsViewModel @Inject constructor(
+    private val preferencesRepository: DevicePreferencesRepository,
+    private val alarmLogDao: SpikeAlarmLogDao,
+    private val alarmScheduler: SpikeAlarmScheduler,
+    private val permissionStatusChecker: PermissionStatusChecker,
+    private val lanDiscoveryManager: LanDiscoveryManager,
+    private val pingClient: PingClient,
+    networkMonitor: NetworkMonitor,
+) : ViewModel() {
+
+    val deviceName: String = preferencesRepository.deviceName
+    val processStartEpochMs: Long = ProcessStartTracker.processStartEpochMs
+
+    val deviceId: StateFlow<String> = preferencesRepository.deviceIdFlow
+        .map { it ?: "生成中…" }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = "生成中…",
+        )
+
+    val alarmLogs: StateFlow<List<SpikeAlarmLog>> = alarmLogDao.observeAll()
+        .map { entities -> entities.map { it.toDomain() } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    val discoveryState: StateFlow<LanDiscoveryState> = lanDiscoveryManager.state
+
+    val networkState: StateFlow<NetworkMonitorState> = networkMonitor.observeNetworkState()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = NetworkMonitorState(),
+        )
+
+    private val _permissions = MutableStateFlow<List<PermissionCheckItem>>(emptyList())
+    val permissions: StateFlow<List<PermissionCheckItem>> = _permissions.asStateFlow()
+
+    private val _strongModeEnabled = MutableStateFlow(false)
+    val strongModeEnabled: StateFlow<Boolean> = _strongModeEnabled.asStateFlow()
+
+    private val _customMinutesInput = MutableStateFlow("2")
+    val customMinutesInput: StateFlow<String> = _customMinutesInput.asStateFlow()
+
+    private val _manualEndpointInput = MutableStateFlow(DevicePreferencesRepository.DEFAULT_PING_ENDPOINT)
+    val manualEndpointInput: StateFlow<String> = _manualEndpointInput.asStateFlow()
+
+    private val _pingState = MutableStateFlow<PingUiState>(PingUiState.Idle)
+    val pingState: StateFlow<PingUiState> = _pingState.asStateFlow()
+
+    private val _feedbackMessage = MutableStateFlow<String?>(null)
+    val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
+
+    init {
+        refreshPermissions()
+        viewModelScope.launch {
+            preferencesRepository.getOrCreateDeviceId()
+        }
+        viewModelScope.launch {
+            preferencesRepository.lastPingEndpointFlow.collect { saved ->
+                if (_manualEndpointInput.value == DevicePreferencesRepository.DEFAULT_PING_ENDPOINT &&
+                    saved.isNotBlank()
+                ) {
+                    _manualEndpointInput.value = saved
+                }
+            }
+        }
+    }
+
+    fun refreshPermissions() {
+        _permissions.value = permissionStatusChecker.inspectAll()
+    }
+
+    fun getPermissionSettingsIntent(id: com.todoassistant.platform.PermissionCheckId) =
+        permissionStatusChecker.createSettingsIntent(id)
+
+    fun isNotificationGranted(): Boolean = permissionStatusChecker.isNotificationPermissionGranted()
+
+    fun setStrongModeEnabled(enabled: Boolean) {
+        _strongModeEnabled.value = enabled
+    }
+
+    fun updateCustomMinutes(value: String) {
+        _customMinutesInput.value = value.filter { it.isDigit() }.take(4)
+    }
+
+    fun updateManualEndpoint(value: String) {
+        _manualEndpointInput.value = value
+    }
+
+    fun consumeFeedbackMessage() {
+        _feedbackMessage.value = null
+    }
+
+    fun scheduleQuickMinutes(minutes: Int, forceStrong: Boolean? = null) {
+        val strong = forceStrong ?: _strongModeEnabled.value
+        val label = if (strong) "强提醒 (+${minutes}分钟)" else "测试闹钟 (+${minutes}分钟)"
+        scheduleDelay(delayMs = minutes * 60_000L, label = label, strong = strong)
+    }
+
+    fun scheduleCustomMinutes() {
+        val minutes = _customMinutesInput.value.toIntOrNull()
+        if (minutes == null || minutes <= 0) {
+            _feedbackMessage.value = "请输入大于 0 的分钟数"
+            return
+        }
+        val strong = _strongModeEnabled.value
+        val label = if (strong) "自定义强提醒 (+${minutes}分钟)" else "自定义测试 (+${minutes}分钟)"
+        scheduleDelay(delayMs = minutes * 60_000L, label = label, strong = strong)
+    }
+
+    private fun scheduleDelay(delayMs: Long, label: String, strong: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                alarmScheduler.scheduleTestAlarm(
+                    delayMillis = delayMs,
+                    label = label,
+                    strongReminder = strong,
+                )
+            }.onSuccess { saved ->
+                _feedbackMessage.value = "已预约 #${saved.id}：$label"
+                refreshPermissions()
+            }.onFailure { err ->
+                _feedbackMessage.value = "预约失败：${err.message ?: err.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun markAlarmDone(alarmId: Long) {
+        viewModelScope.launch {
+            alarmScheduler.markDone(alarmId)
+            _feedbackMessage.value = "已将 #$alarmId 标记完成"
+        }
+    }
+
+    fun snoozeAlarm(alarmId: Long) {
+        viewModelScope.launch {
+            val next = alarmScheduler.snooze(alarmId)
+            _feedbackMessage.value = "已推迟 #$alarmId，新闹钟 #${next.id} (+10分钟)"
+        }
+    }
+
+    fun clearAlarmLogs() {
+        viewModelScope.launch {
+            alarmScheduler.clearAllLogs()
+            _feedbackMessage.value = "已清空闹钟日志并取消未触发的测试闹钟"
+        }
+    }
+
+    fun toggleLanDiscovery() {
+        if (lanDiscoveryManager.state.value.isDiscovering) {
+            lanDiscoveryManager.stopDiscovery()
+        } else {
+            lanDiscoveryManager.startDiscovery()
+        }
+    }
+
+    fun pingManualEndpoint() {
+        val raw = _manualEndpointInput.value.trim()
+        val parsed = PingProtocol.parseHostPort(raw)
+        if (parsed == null) {
+            _pingState.value = PingUiState.Error(raw, "地址格式无效，请输入 host:port（例如 192.168.50.118:52817）")
+            return
+        }
+        val (host, port) = parsed
+        viewModelScope.launch {
+            preferencesRepository.saveLastPingEndpoint("$host:$port")
+        }
+        pingHostPort(host, port)
+    }
+
+    fun pingHostPort(host: String, port: Int) {
+        val target = "$host:$port"
+        _pingState.value = PingUiState.Loading(target)
+        viewModelScope.launch {
+            val result = pingClient.ping(host, port)
+            result.onSuccess { pingResult ->
+                _pingState.value = PingUiState.Success(pingResult)
+            }.onFailure { err ->
+                _pingState.value = PingUiState.Error(
+                    target = target,
+                    message = err.message ?: err.javaClass.simpleName,
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        if (lanDiscoveryManager.state.value.isDiscovering) {
+            lanDiscoveryManager.stopDiscovery()
+        }
+        super.onCleared()
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M0 only: allow cleartext HTTP for LAN sync server testing (arbitrary LAN/Tailscale IPs).
+     M2 adds app-level HMAC request signing and AES-GCM payload encryption. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

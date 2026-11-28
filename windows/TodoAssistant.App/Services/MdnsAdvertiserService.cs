@@ -1,0 +1,408 @@
+using System.Net;
+using System.Runtime.InteropServices;
+using Makaretu.Dns;
+using Microsoft.Extensions.Logging;
+using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Diagnostics;
+using TodoAssistant.Core.Protocol;
+
+namespace TodoAssistant.App.Services;
+
+/// <summary>
+/// Advertises _todoassist._tcp.local. via mDNS / DNS-SD.
+/// Attempts native Win32 DnsServiceRegister first; automatically falls back to
+/// Makaretu.Dns.Multicast.New if native registration fails.
+/// </summary>
+public sealed class MdnsAdvertiserService : IAsyncDisposable
+{
+    private readonly DiagnosticsState _diagnostics;
+    private readonly AppDatabase _database;
+    private readonly ILogger<MdnsAdvertiserService> _logger;
+    private readonly Lock _sync = new();
+
+    // Native Win32 state (kept rooted until deregistration completes)
+    private IntPtr _nativeInstancePtr;
+    private NativeMdnsInterop.DnsServiceRegisterRequest _nativeRequest;
+    private NativeMdnsInterop.DnsServiceCancel _nativeCancel;
+    private NativeMdnsInterop.DnsServiceRegisterCompleteCallback? _registerCallback;
+    private NativeMdnsInterop.DnsServiceRegisterCompleteCallback? _deregisterCallback;
+    private TaskCompletionSource<uint>? _registerTcs;
+    private TaskCompletionSource<uint>? _deregisterTcs;
+    private bool _nativeActive;
+
+    // Makaretu fallback state
+    private MulticastService? _multicastService;
+    private ServiceDiscovery? _serviceDiscovery;
+    private ServiceProfile? _serviceProfile;
+    private bool _makaretuActive;
+
+    public string BackendName { get; private set; } = "未启动";
+    public bool IsRegistered { get; private set; }
+
+    public MdnsAdvertiserService(
+        DiagnosticsState diagnostics,
+        AppDatabase database,
+        ILogger<MdnsAdvertiserService> logger)
+    {
+        _diagnostics = diagnostics;
+        _database = database;
+        _logger = logger;
+    }
+
+    public async Task StartAdvertisingAsync(
+        string deviceId,
+        string deviceName,
+        int port,
+        bool forceFallback = false,
+        CancellationToken cancellationToken = default)
+    {
+        await StopAdvertisingAsync().ConfigureAwait(false);
+
+        string sanitizedInstance = SanitizeInstanceName(deviceName);
+        string serviceFullName = $"{sanitizedInstance}.{ProtocolConstants.MdnsServiceType}.local";
+
+        _diagnostics.RunOnUi(() =>
+        {
+            _diagnostics.MdnsServiceFullName = serviceFullName;
+            _diagnostics.MdnsStatusText = "正在注册 mDNS 服务...";
+        });
+
+        string? nativeFailureReason = null;
+
+        if (!forceFallback)
+        {
+            var (ok, reason) = await TryStartNativeWin32Async(sanitizedInstance, deviceId, deviceName, port, cancellationToken)
+                .ConfigureAwait(false);
+            if (ok)
+            {
+                BackendName = "Win32 DnsServiceRegister";
+                IsRegistered = true;
+                UpdateDiagnostics(true, BackendName, $"已广播 {serviceFullName} (端口 {port})");
+                await RecordEventAsync("mdns_registered", $"mDNS 广播成功 ({BackendName})", $"{serviceFullName} port={port} id={deviceId}")
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            nativeFailureReason = reason;
+            _logger.LogWarning("Native Win32 DnsServiceRegister failed: {Reason}. Falling back to Makaretu.Dns.Multicast.", reason);
+        }
+
+        // Fallback: Makaretu.Dns.Multicast.New
+        try
+        {
+            StartMakaretuFallback(sanitizedInstance, deviceId, deviceName, port);
+            BackendName = "Makaretu.Dns.Multicast";
+            IsRegistered = true;
+            string detail = nativeFailureReason is null
+                ? $"已广播 {serviceFullName} (端口 {port})"
+                : $"已回退广播 {serviceFullName} (端口 {port})；Win32 原因: {nativeFailureReason}";
+            UpdateDiagnostics(true, BackendName, detail);
+            await RecordEventAsync("mdns_registered_fallback", $"mDNS 回退广播成功 ({BackendName})", detail)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            BackendName = "失败";
+            IsRegistered = false;
+            string errorMsg = $"Win32 失败 ({nativeFailureReason ?? "跳过"})；Makaretu 失败 ({ex.Message})";
+            _logger.LogError(ex, "Both native mDNS and Makaretu fallback failed.");
+            UpdateDiagnostics(false, BackendName, errorMsg);
+            await RecordEventAsync("mdns_failed", "mDNS 广播失败", errorMsg).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<(bool Success, string? Error)> TryStartNativeWin32Async(
+        string instanceName,
+        string deviceId,
+        string deviceName,
+        int port,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            string serviceName = $"{instanceName}.{ProtocolConstants.MdnsServiceType}.local";
+            string hostName = $"{Dns.GetHostName()}.local";
+            string[] keys = ["id", "v", "name"];
+            string[] values = [deviceId, ProtocolConstants.ProtocolVersion.ToString(), deviceName];
+
+            IntPtr instancePtr = NativeMdnsInterop.DnsServiceConstructInstance(
+                serviceName,
+                hostName,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                checked((ushort)port),
+                0,
+                0,
+                (uint)keys.Length,
+                keys,
+                values);
+
+            if (instancePtr == IntPtr.Zero)
+            {
+                return (false, "DnsServiceConstructInstance 返回空指针");
+            }
+
+            var tcs = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            NativeMdnsInterop.DnsServiceRegisterCompleteCallback callback = (status, _, callbackInstance) =>
+            {
+                if (callbackInstance != IntPtr.Zero)
+                {
+                    // Per Win32 docs, callback owns the returned pInstance copy and must free it.
+                    NativeMdnsInterop.DnsServiceFreeInstance(callbackInstance);
+                }
+
+                tcs.TrySetResult(status);
+            };
+
+            lock (_sync)
+            {
+                _nativeInstancePtr = instancePtr;
+                _registerCallback = callback;
+                _registerTcs = tcs;
+                _nativeCancel = default;
+                _nativeRequest = new NativeMdnsInterop.DnsServiceRegisterRequest
+                {
+                    Version = NativeMdnsInterop.DnsQueryRequestVersion1,
+                    InterfaceIndex = 0,
+                    pServiceInstance = instancePtr,
+                    pRegisterCompletionCallback = Marshal.GetFunctionPointerForDelegate(callback),
+                    pQueryContext = IntPtr.Zero,
+                    hCredentials = IntPtr.Zero,
+                    UnicastEnabled = false
+                };
+            }
+
+            uint rc = NativeMdnsInterop.DnsServiceRegister(ref _nativeRequest, ref _nativeCancel);
+            if (rc != NativeMdnsInterop.DnsRequestPending && rc != NativeMdnsInterop.ErrorSuccess)
+            {
+                CleanupNativeInstanceOnly();
+                return (false, $"DnsServiceRegister 返回错误码 {rc}");
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            uint callbackStatus;
+            try
+            {
+                callbackStatus = await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                CleanupNativeInstanceOnly();
+                return (false, "DnsServiceRegister 回调超时 (5s)");
+            }
+
+            if (callbackStatus != NativeMdnsInterop.ErrorSuccess)
+            {
+                CleanupNativeInstanceOnly();
+                return (false, $"DnsServiceRegister 回调失败，状态码 {callbackStatus}");
+            }
+
+            lock (_sync)
+            {
+                _nativeActive = true;
+            }
+
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            CleanupNativeInstanceOnly();
+            return (false, ex.Message);
+        }
+    }
+
+    private void StartMakaretuFallback(string instanceName, string deviceId, string deviceName, int port)
+    {
+        IReadOnlyList<LanAddressInfo> lanIps = NetworkInfoHelper.GetActiveIpv4Addresses();
+        IPAddress[] preferredAddresses = lanIps
+            .Where(x => x.IsPreferredLan)
+            .Select(x => IPAddress.Parse(x.IpAddress))
+            .ToArray();
+
+        if (preferredAddresses.Length == 0)
+        {
+            preferredAddresses = lanIps
+                .Select(x => IPAddress.Parse(x.IpAddress))
+                .ToArray();
+        }
+
+        var profile = preferredAddresses.Length > 0
+            ? new ServiceProfile(instanceName, ProtocolConstants.MdnsServiceType, checked((ushort)port), preferredAddresses)
+            : new ServiceProfile(instanceName, ProtocolConstants.MdnsServiceType, checked((ushort)port));
+
+        profile.AddProperty("id", deviceId);
+        profile.AddProperty("v", ProtocolConstants.ProtocolVersion.ToString());
+        profile.AddProperty("name", deviceName);
+
+        var mdns = new MulticastService();
+        var sd = new ServiceDiscovery(mdns);
+
+        mdns.Start();
+        sd.Advertise(profile);
+        sd.Announce(profile);
+
+        lock (_sync)
+        {
+            _multicastService = mdns;
+            _serviceDiscovery = sd;
+            _serviceProfile = profile;
+            _makaretuActive = true;
+        }
+    }
+
+    public async Task StopAdvertisingAsync()
+    {
+        bool stopNative;
+        lock (_sync)
+        {
+            stopNative = _nativeActive;
+            _nativeActive = false;
+        }
+
+        if (stopNative && _nativeInstancePtr != IntPtr.Zero)
+        {
+            try
+            {
+                var deregTcs = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+                NativeMdnsInterop.DnsServiceRegisterCompleteCallback deregCallback = (status, _, callbackInstance) =>
+                {
+                    if (callbackInstance != IntPtr.Zero)
+                    {
+                        NativeMdnsInterop.DnsServiceFreeInstance(callbackInstance);
+                    }
+
+                    deregTcs.TrySetResult(status);
+                };
+
+                _deregisterCallback = deregCallback;
+                _deregisterTcs = deregTcs;
+
+                var deregRequest = _nativeRequest;
+                deregRequest.pRegisterCompletionCallback = Marshal.GetFunctionPointerForDelegate(deregCallback);
+
+                uint rc = NativeMdnsInterop.DnsServiceDeRegister(ref deregRequest, IntPtr.Zero);
+                if (rc == NativeMdnsInterop.DnsRequestPending)
+                {
+                    try
+                    {
+                        await deregTcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Ignore timeout during shutdown.
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Error during native mDNS deregistration.");
+            }
+            finally
+            {
+                CleanupNativeInstanceOnly();
+            }
+        }
+
+        ServiceDiscovery? sd;
+        ServiceProfile? profile;
+        MulticastService? mdns;
+
+        lock (_sync)
+        {
+            if (!_makaretuActive)
+            {
+                sd = null;
+                profile = null;
+                mdns = null;
+            }
+            else
+            {
+                _makaretuActive = false;
+                sd = _serviceDiscovery;
+                profile = _serviceProfile;
+                mdns = _multicastService;
+                _serviceDiscovery = null;
+                _serviceProfile = null;
+                _multicastService = null;
+            }
+        }
+
+        try
+        {
+            if (sd is not null && profile is not null)
+            {
+                sd.Unadvertise(profile);
+            }
+
+            sd?.Dispose();
+            mdns?.Stop();
+            mdns?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Error stopping Makaretu mDNS.");
+        }
+
+        IsRegistered = false;
+    }
+
+    private void CleanupNativeInstanceOnly()
+    {
+        IntPtr ptr;
+        lock (_sync)
+        {
+            ptr = _nativeInstancePtr;
+            _nativeInstancePtr = IntPtr.Zero;
+            _registerCallback = null;
+            _deregisterCallback = null;
+            _registerTcs = null;
+            _deregisterTcs = null;
+        }
+
+        if (ptr != IntPtr.Zero)
+        {
+            NativeMdnsInterop.DnsServiceFreeInstance(ptr);
+        }
+    }
+
+    private void UpdateDiagnostics(bool registered, string backend, string status)
+    {
+        _diagnostics.RunOnUi(() =>
+        {
+            _diagnostics.MdnsRegistered = registered;
+            _diagnostics.MdnsBackend = backend;
+            _diagnostics.MdnsStatusText = status;
+        });
+    }
+
+    private async Task RecordEventAsync(string action, string summary, string? details)
+    {
+        try
+        {
+            SpikeEventRecord record = await _database.InsertSpikeEventAsync(
+                category: "mdns",
+                action: action,
+                summary: summary,
+                details: details).ConfigureAwait(false);
+            _diagnostics.AddSpikeEvent(record);
+        }
+        catch
+        {
+            // Ignore logging error.
+        }
+    }
+
+    private static string SanitizeInstanceName(string raw)
+    {
+        string trimmed = string.IsNullOrWhiteSpace(raw) ? "TodoAssistantPC" : raw.Trim();
+        // DNS-SD instance labels cannot contain unescaped dots reliably across implementations.
+        return trimmed.Replace('.', '-');
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAdvertisingAsync().ConfigureAwait(false);
+    }
+}

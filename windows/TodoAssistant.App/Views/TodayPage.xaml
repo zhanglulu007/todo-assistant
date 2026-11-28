@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="TodoAssistant.App.Views.TodayPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="16" MaxWidth="840" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <TextBlock Text="今天" FontSize="28" FontWeight="SemiBold" />
+                <TextBlock
+                    Text="不会漏掉的提醒 · M0 工程骨架占位页"
+                    Style="{StaticResource CaptionSecondaryTextStyle}"
+                    FontSize="13" />
+            </StackPanel>
+
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE787;" FontSize="20" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        <TextBlock Text="今日待办视图（M1 实现）" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock
+                        Text="M1 阶段将在此展示今天到期的任务、确认型重复提醒状态、一键完成 / 推迟操作，以及支持全局热键唤出的快速添加入口。"
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button
+                        Content="前往「诊断」页进行 M0 技术验证"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Click="GoToDiagnostics_Click" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>
