@@ -36,6 +36,13 @@ public partial class App : Application
         s_current = this;
         InitializeComponent();
         UnhandledException += OnUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            LogCrash("appdomain-unhandled", args.ExceptionObject?.ToString() ?? "Unknown AppDomain exception");
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogCrash("unobserved-task", args.Exception.ToString());
+            args.SetObserved();
+        };
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -80,18 +87,7 @@ public partial class App : Application
             notificationService.MarkColdStartFromToast(Program.StartedFromToast);
             notificationService.Initialize();
 
-            // Start M1 Reminder Orchestrator (initial window expansion, catch-up, scheduler load).
-            await orchestrator.StartAsync();
-
-            // Refresh firewall status and LAN IPs.
-            FirewallStatusSnapshot fw = firewallService.CheckStatus();
-            diagnostics.FirewallTcpRuleExists = fw.TcpRuleExists;
-            diagnostics.FirewallUdpRuleExists = fw.UdpRuleExists;
-            diagnostics.FirewallStatusText = fw.SummaryText;
-            diagnostics.NetworkProfileWarning = fw.ProfileWarningText;
-            diagnostics.RefreshLanAddresses();
-
-            // Create main window (kept hidden if --background or cold background toast action).
+            // Create main window immediately so user sees UI without waiting on Kestrel/mDNS startup.
             _mainWindow = new MainWindow(diagnostics, powerMonitor);
             _mainWindow.ClosingToTrayRequested += () =>
             {
@@ -121,13 +117,8 @@ public partial class App : Application
                 onQuickAdd: ShowQuickAddWindow,
                 onExit: () => _ = ExitApplicationAsync());
 
-            // Start Generic Host (starts embedded Kestrel LAN sync server + mDNS advertisement).
-            await _host.StartAsync();
-
-            // If started via --background or COM -ToastActivated, stay hidden in tray unless
-            // INotificationActivationCallback decides action=="open" and calls ShowMainWindow().
+            // Show window immediately unless started via --background or COM -ToastActivated.
             bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
-
             if (showWindow)
             {
                 ShowMainWindow();
@@ -139,21 +130,29 @@ public partial class App : Application
                     action: Program.StartedFromToast ? "started_from_toast" : "started_background",
                     summary: Program.StartedFromToast ? "应用由 Toast 通知冷启动唤起" : "应用已在后台托盘模式启动");
             }
+
+            // Refresh firewall status and LAN IPs without blocking initial window paint.
+            _ = Task.Run(() =>
+            {
+                FirewallStatusSnapshot fw = firewallService.CheckStatus();
+                diagnostics.RunOnUi(() =>
+                {
+                    diagnostics.FirewallTcpRuleExists = fw.TcpRuleExists;
+                    diagnostics.FirewallUdpRuleExists = fw.UdpRuleExists;
+                    diagnostics.FirewallStatusText = fw.SummaryText;
+                    diagnostics.NetworkProfileWarning = fw.ProfileWarningText;
+                });
+                diagnostics.RefreshLanAddresses();
+            });
+
+            // Start M1 Reminder Orchestrator & embedded Kestrel + mDNS server asynchronously.
+            await orchestrator.StartAsync();
+            await _host.StartAsync();
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Fatal error during App.OnLaunched: {ex}");
-            try
-            {
-                string crashLog = Path.Combine(AppPaths.DefaultDataDirectory, "startup-error.log");
-                Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
-                File.AppendAllText(crashLog, $"[{DateTimeOffset.Now:O}] {ex}{Environment.NewLine}");
-            }
-            catch
-            {
-                // Ignore secondary logging failure.
-            }
-
+            LogCrash("startup-error", ex.ToString());
             Exit();
         }
     }
@@ -293,11 +292,16 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
+        LogCrash("unhandled-error", e.Exception.ToString());
+    }
+
+    private static void LogCrash(string name, string message)
+    {
         try
         {
-            string crashLog = Path.Combine(AppPaths.DefaultDataDirectory, "unhandled-error.log");
+            string crashLog = Path.Combine(AppPaths.DefaultDataDirectory, $"{name}.log");
             Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
-            File.AppendAllText(crashLog, $"[{DateTimeOffset.Now:O}] {e.Exception}{Environment.NewLine}");
+            File.AppendAllText(crashLog, $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
         }
         catch
         {

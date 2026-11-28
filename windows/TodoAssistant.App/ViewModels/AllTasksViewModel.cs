@@ -58,16 +58,23 @@ public sealed partial class AllTasksViewModel : ObservableObject
             searchQuery: SearchQuery,
             includeArchived: ShowArchived).ConfigureAwait(false);
 
-        List<TaskListDisplayItem> display = items.Select(x => new TaskListDisplayItem(x)).ToList();
         var tagOpts = new List<TagFilterOption> { new(null, "全部标签") };
         tagOpts.AddRange(tags.Select(t => new TagFilterOption(t.Id, t.Name)));
 
         _diagnostics.RunOnUi(() =>
         {
-            TagOptions.Clear();
-            foreach (TagFilterOption opt in tagOpts)
+            // Construct DisplayItems (which allocate WinUI SolidColorBrush for tag badges) strictly on the UI thread.
+            List<TaskListDisplayItem> display = items.Select(x => new TaskListDisplayItem(x)).ToList();
+
+            bool tagsChanged = TagOptions.Count != tagOpts.Count ||
+                !TagOptions.SequenceEqual(tagOpts);
+            if (tagsChanged)
             {
-                TagOptions.Add(opt);
+                TagOptions.Clear();
+                foreach (TagFilterOption opt in tagOpts)
+                {
+                    TagOptions.Add(opt);
+                }
             }
 
             Tasks.Clear();

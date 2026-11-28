@@ -49,7 +49,7 @@ public sealed partial class MainWindow : Window
             TitleBarIcon.Source = new BitmapImage(new Uri(pngPath));
         }
 
-        _appWindow.Resize(new SizeInt32(1080, 740));
+        ResizeForDpi(1120, 760);
         _appWindow.Closing += OnAppWindowClosing;
 
         _powerMonitor.Attach(_hwnd);
@@ -63,15 +63,52 @@ public sealed partial class MainWindow : Window
 
     public void ShowAndActivate()
     {
+        if (IsIconic(_hwnd))
+        {
+            ShowWindow(_hwnd, SwRestore);
+        }
+        else
+        {
+            ShowWindow(_hwnd, SwShow);
+        }
+
         if (_appWindow.Presenter is OverlappedPresenter presenter &&
             presenter.State == OverlappedPresenterState.Minimized)
         {
             presenter.Restore();
         }
 
-        _appWindow.Show();
+        _appWindow.Show(activateWindow: true);
         Activate();
+
+        // Briefly toggle topmost to reliably surface above other windows when woken from tray or single-instance redirect.
+        SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+        SetWindowPos(_hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetForegroundWindow(_hwnd);
+    }
+
+    private void ResizeForDpi(int logicalWidth, int logicalHeight)
+    {
+        uint dpi = GetDpiForWindow(_hwnd);
+        double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        int targetW = (int)Math.Round(logicalWidth * scale);
+        int targetH = (int)Math.Round(logicalHeight * scale);
+
+        try
+        {
+            DisplayArea display = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+            RectInt32 work = display.WorkArea;
+            targetW = Math.Min(targetW, Math.Max(800, work.Width - 60));
+            targetH = Math.Min(targetH, Math.Max(600, work.Height - 60));
+            _appWindow.Resize(new SizeInt32(targetW, targetH));
+            int x = work.X + Math.Max(0, (work.Width - targetW) / 2);
+            int y = work.Y + Math.Max(0, (work.Height - targetH) / 2);
+            _appWindow.Move(new PointInt32(x, y));
+        }
+        catch
+        {
+            _appWindow.Resize(new SizeInt32(targetW, targetH));
+        }
     }
 
     public void ShowQuickAddPlaceholder()
@@ -136,7 +173,37 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private const int SwShow = 5;
+    private const int SwRestore = 9;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpShowWindow = 0x0040;
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private static readonly IntPtr HwndNoTopmost = new(-2);
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
 }

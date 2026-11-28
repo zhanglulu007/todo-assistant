@@ -82,13 +82,14 @@ public sealed partial class TodayViewModel : ObservableObject
         DateTimeOffset nowLocal = DateTimeOffset.Now;
         TodayViewData data = await _repository.GetTodayViewAsync().ConfigureAwait(false);
 
-        List<ActiveTimerDisplayItem> timers = data.ActiveTimers.Select(x => new ActiveTimerDisplayItem(x)).ToList();
-        List<OccurrenceDisplayItem> overdue = data.Overdue.Select(x => new OccurrenceDisplayItem(x)).ToList();
-        List<OccurrenceDisplayItem> active = data.TodayActive.Select(x => new OccurrenceDisplayItem(x)).ToList();
-        List<OccurrenceDisplayItem> completed = data.TodayCompleted.Select(x => new OccurrenceDisplayItem(x)).ToList();
-
         _diagnostics.RunOnUi(() =>
         {
+            // Construct DisplayItems (which allocate WinUI SolidColorBrush for tag badges) strictly on the UI thread.
+            List<ActiveTimerDisplayItem> timers = data.ActiveTimers.Select(x => new ActiveTimerDisplayItem(x)).ToList();
+            List<OccurrenceDisplayItem> overdue = data.Overdue.Select(x => new OccurrenceDisplayItem(x)).ToList();
+            List<OccurrenceDisplayItem> active = data.TodayActive.Select(x => new OccurrenceDisplayItem(x)).ToList();
+            List<OccurrenceDisplayItem> completed = data.TodayCompleted.Select(x => new OccurrenceDisplayItem(x)).ToList();
+
             TodayDateHeader = $"{nowLocal:yyyy年M月d日} · {GetChineseDayOfWeek(nowLocal.DayOfWeek)}";
 
             ReplaceCollection(ActiveTimers, timers);

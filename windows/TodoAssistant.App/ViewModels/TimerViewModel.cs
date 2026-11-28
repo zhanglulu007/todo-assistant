@@ -48,11 +48,12 @@ public sealed partial class TimerViewModel : ObservableObject
         IReadOnlyList<OccurrenceWithTask> active = await _repository.GetActiveTimersAsync().ConfigureAwait(false);
         IReadOnlyList<TaskWithTags> templates = await _repository.GetTimerTemplatesAsync().ConfigureAwait(false);
 
-        List<ActiveTimerDisplayItem> activeItems = active.Select(x => new ActiveTimerDisplayItem(x)).ToList();
-        List<TaskListDisplayItem> templateItems = templates.Select(x => new TaskListDisplayItem(x)).ToList();
-
         _diagnostics.RunOnUi(() =>
         {
+            // Construct DisplayItems (which allocate WinUI SolidColorBrush for tag badges) strictly on the UI thread.
+            List<ActiveTimerDisplayItem> activeItems = active.Select(x => new ActiveTimerDisplayItem(x)).ToList();
+            List<TaskListDisplayItem> templateItems = templates.Select(x => new TaskListDisplayItem(x)).ToList();
+
             ActiveTimers.Clear();
             foreach (ActiveTimerDisplayItem a in activeItems)
             {

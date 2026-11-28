@@ -34,10 +34,13 @@ public sealed partial class AllTasksPage : Page
         base.OnNavigatedTo(e);
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
         await ViewModel.LoadAsync();
-        if (TagFilterCombo.SelectedIndex < 0 && ViewModel.TagOptions.Count > 0)
+        DispatcherQueue.TryEnqueue(() =>
         {
-            TagFilterCombo.SelectedIndex = 0;
-        }
+            if (TagFilterCombo.SelectedIndex < 0 && ViewModel.TagOptions.Count > 0)
+            {
+                TagFilterCombo.SelectedIndex = 0;
+            }
+        });
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
