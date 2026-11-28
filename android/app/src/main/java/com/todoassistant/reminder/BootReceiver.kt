@@ -36,6 +36,12 @@ class BootReceiver : BroadcastReceiver() {
     lateinit var syncWorkSchedulerProvider: Provider<SyncWorkScheduler>
 
     @Inject
+    lateinit var missedSummarySchedulerProvider: Provider<MissedSummaryScheduler>
+
+    @Inject
+    lateinit var timerLiveUpdateControllerProvider: Provider<TimerLiveUpdateController>
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -82,6 +88,9 @@ class BootReceiver : BroadcastReceiver() {
                     syncWorkSchedulerProvider.get().schedulePeriodicSync()
                     syncWorkSchedulerProvider.get().enqueueOneTimeSync(reason = "boot_$action")
                 }
+                // M3: Re-arm Daily Missed Summary alarm & restore Live Update countdown if active timers exist.
+                missedSummarySchedulerProvider.get().checkAndScheduleOnStartup(nowMs)
+                timerLiveUpdateControllerProvider.get().syncLiveTimerState(nowMs)
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.LOG_TAG, "BOOT_RESCHEDULE_ERROR action=$action error=${t.message}", t)
             } finally {

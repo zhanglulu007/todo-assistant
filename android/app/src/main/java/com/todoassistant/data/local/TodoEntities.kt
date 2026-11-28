@@ -491,3 +491,20 @@ data class SyncPeerEntity(
         pairedAtMs = pairedAtMs,
     )
 }
+
+@Entity(tableName = "calendar_event_mappings")
+data class CalendarEventMappingEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "occurrence_id")
+    val occurrenceId: String,
+    @ColumnInfo(name = "calendar_id")
+    val calendarId: Long,
+    @ColumnInfo(name = "calendar_event_id")
+    val calendarEventId: Long,
+    @ColumnInfo(name = "synced_hash")
+    val syncedHash: String,
+    @ColumnInfo(name = "calendar_mode")
+    val calendarMode: String,
+    @ColumnInfo(name = "updated_at_ms")
+    val updatedAtMs: Long,
+)

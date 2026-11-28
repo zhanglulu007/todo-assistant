@@ -23,6 +23,9 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE deleted = 0 AND archived = 0 AND trigger_type = 'timer' ORDER BY created_at_ms ASC")
     fun observeTimerTemplates(): Flow<List<TaskEntity>>
 
+    @Query("SELECT * FROM tasks WHERE deleted = 0 AND archived = 0 AND trigger_type = 'timer' ORDER BY created_at_ms ASC")
+    suspend fun getTimerTemplates(): List<TaskEntity>
+
     @Query("SELECT * FROM tasks WHERE deleted = 0 AND archived = 0")
     suspend fun getAllActiveUnarchived(): List<TaskEntity>
 
@@ -52,6 +55,9 @@ interface TaskDao {
 interface OccurrenceDao {
     @Query("SELECT * FROM occurrences WHERE deleted = 0 ORDER BY CASE WHEN scheduled_at_ms IS NULL THEN 1 ELSE 0 END, scheduled_at_ms ASC")
     fun observeAllNonDeleted(): Flow<List<OccurrenceEntity>>
+
+    @Query("SELECT * FROM occurrences WHERE deleted = 0 ORDER BY CASE WHEN scheduled_at_ms IS NULL THEN 1 ELSE 0 END, scheduled_at_ms ASC")
+    suspend fun getAllNonDeleted(): List<OccurrenceEntity>
 
     @Query("SELECT * FROM occurrences WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): OccurrenceEntity?
@@ -241,4 +247,28 @@ interface SyncPeerDao {
         status: String,
         error: String?,
     )
+}
+
+@Dao
+interface CalendarEventMappingDao {
+    @Query("SELECT COUNT(*) FROM calendar_event_mappings")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM calendar_event_mappings")
+    suspend fun getCount(): Int
+
+    @Query("SELECT * FROM calendar_event_mappings")
+    suspend fun getAll(): List<CalendarEventMappingEntity>
+
+    @Query("SELECT * FROM calendar_event_mappings WHERE occurrence_id = :occurrenceId LIMIT 1")
+    suspend fun getByOccurrenceId(occurrenceId: String): CalendarEventMappingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CalendarEventMappingEntity)
+
+    @Query("DELETE FROM calendar_event_mappings WHERE occurrence_id = :occurrenceId")
+    suspend fun deleteByOccurrenceId(occurrenceId: String)
+
+    @Query("DELETE FROM calendar_event_mappings")
+    suspend fun deleteAll()
 }

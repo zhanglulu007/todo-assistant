@@ -317,6 +317,122 @@
                 </StackPanel>
             </Border>
 
+            <!-- Quiet Hours & Daily Missed Summary Digest Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="免打扰时段与每日错过汇总" Style="{StaticResource SectionTitleTextStyle}" />
+                        <TextBlock
+                            Text="免打扰时段内普通通知与重复提醒保持静默（仍记录状态），并通过每日汇总集中提醒未确认或错过的待办。"
+                            Style="{StaticResource CaptionSecondaryTextStyle}"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="开启夜间/免打扰时段" FontWeight="SemiBold" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.QuietHoursWindowSummary, Mode=OneWay}"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            OnContent="已开启"
+                            OffContent="已关闭"
+                            IsOn="{x:Bind ViewModel.QuietHoursEnabled, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <TimePicker
+                            Grid.Column="0"
+                            Header="开始时间"
+                            ClockIdentifier="24HourClock"
+                            HorizontalAlignment="Stretch"
+                            Time="{x:Bind ViewModel.QuietHoursStartTime, Mode=TwoWay}" />
+
+                        <TimePicker
+                            Grid.Column="1"
+                            Header="结束时间"
+                            ClockIdentifier="24HourClock"
+                            HorizontalAlignment="Stretch"
+                            Time="{x:Bind ViewModel.QuietHoursEndTime, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="允许强提醒（闹钟级）穿透免打扰" FontWeight="SemiBold" />
+                            <TextBlock
+                                Text="开启后，强提醒待办到期仍会正常响铃提示（截止日提前提醒不穿透）。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            OnContent="允许"
+                            OffContent="静默"
+                            IsOn="{x:Bind ViewModel.QuietHoursAllowAlarmBypass, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2,0,2" />
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="开启每日错过/未确认待办汇总" FontWeight="SemiBold" />
+                            <TextBlock
+                                Text="每天定时汇总所有已错过、已触发但未确认以及昨日之前逾期的待办，仅推送一条清晰通知。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            OnContent="已开启"
+                            OffContent="已关闭"
+                            IsOn="{x:Bind ViewModel.MissedSummaryEnabled, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TimePicker
+                            Grid.Column="0"
+                            Header="每日汇总时间"
+                            ClockIdentifier="24HourClock"
+                            HorizontalAlignment="Stretch"
+                            Time="{x:Bind ViewModel.MissedSummaryTime, Mode=TwoWay}" />
+
+                        <Button
+                            Grid.Column="1"
+                            Content="立即推送汇总测试"
+                            VerticalAlignment="Bottom"
+                            Command="{x:Bind ViewModel.TriggerMissedSummaryTestCommand}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
             <!-- Device & Storage Card -->
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel Spacing="10">

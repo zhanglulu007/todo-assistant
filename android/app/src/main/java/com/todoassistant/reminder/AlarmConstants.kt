@@ -3,12 +3,18 @@ package com.todoassistant.reminder
 object AlarmConstants {
     const val LOG_TAG = "TodoAlarmSpike"
     const val PROD_LOG_TAG = "TodoReminder"
+    const val CALENDAR_LOG_TAG = "TodoCalendar"
+    const val LIVE_TIMER_LOG_TAG = "TodoTimerLive"
+    const val SUMMARY_LOG_TAG = "TodoMissedSummary"
 
     const val CHANNEL_REMINDER = "todo_reminder_v1"
     const val CHANNEL_REMINDER_NAME = "提醒"
 
     const val CHANNEL_ALARM = "todo_alarm_v1"
     const val CHANNEL_ALARM_NAME = "强提醒"
+
+    const val CHANNEL_TIMER_LIVE = "todo_timer_live"
+    const val CHANNEL_TIMER_LIVE_NAME = "计时器实时进度"
 
     // M0 Spike actions (kept intact for Diagnostics & DebugScheduleReceiver)
     const val ACTION_ALARM_FIRE = "com.todoassistant.action.ALARM_FIRE"
@@ -22,6 +28,13 @@ object AlarmConstants {
     const val ACTION_OCCURRENCE_SNOOZE_1H = "com.todoassistant.action.OCCURRENCE_SNOOZE_1H"
     const val ACTION_OCCURRENCE_SNOOZE_TONIGHT = "com.todoassistant.action.OCCURRENCE_SNOOZE_TONIGHT"
     const val ACTION_OCCURRENCE_SKIP = "com.todoassistant.action.OCCURRENCE_SKIP"
+
+    // M3 Missed Summary actions
+    const val ACTION_MISSED_SUMMARY_FIRE = "com.todoassistant.action.MISSED_SUMMARY_FIRE"
+    const val EXTRA_FORCE_TEST = "extra_force_test"
+
+    const val MISSED_SUMMARY_NOTIFICATION_ID = 900_001
+    const val TIMER_LIVE_NOTIFICATION_ID = 900_100
 
     // M0 Spike extras
     const val EXTRA_ALARM_ID = "extra_alarm_id"

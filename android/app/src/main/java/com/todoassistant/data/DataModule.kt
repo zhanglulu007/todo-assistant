@@ -3,6 +3,7 @@ package com.todoassistant.data
 import android.content.Context
 import androidx.room.Room
 import com.todoassistant.data.local.ActionLogDao
+import com.todoassistant.data.local.CalendarEventMappingDao
 import com.todoassistant.data.local.MetaDao
 import com.todoassistant.data.local.OccurrenceDao
 import com.todoassistant.data.local.SpikeAlarmLogDao
@@ -44,6 +45,7 @@ object DataModule {
             .addMigrations(
                 TodoDatabase.MIGRATION_1_2,
                 TodoDatabase.MIGRATION_2_3,
+                TodoDatabase.MIGRATION_3_4,
             )
             .build()
 
@@ -74,6 +76,10 @@ object DataModule {
     @Provides
     fun provideSyncPeerDao(database: TodoDatabase): SyncPeerDao =
         database.syncPeerDao()
+
+    @Provides
+    fun provideCalendarEventMappingDao(database: TodoDatabase): CalendarEventMappingDao =
+        database.calendarEventMappingDao()
 
     @Provides
     @Singleton

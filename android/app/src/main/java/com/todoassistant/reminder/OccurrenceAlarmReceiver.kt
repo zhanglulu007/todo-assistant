@@ -8,11 +8,14 @@ import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.FireProcessingResult
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.OccurrenceState
+import com.todoassistant.domain.QuietHoursEngine
 import com.todoassistant.sync.SyncEngine
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -26,6 +29,9 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var syncEngine: SyncEngine
+
+    @Inject
+    lateinit var preferencesRepository: DevicePreferencesRepository
 
     @Inject
     @ApplicationScope
@@ -136,14 +142,29 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                                 "nextFire=${result.occurrence.nextFireAtMs}",
                         )
                         if (result.shouldNotify) {
-                            ReminderNotificationHelper.showOccurrenceNotification(
-                                context = context.applicationContext,
-                                occurrence = result.occurrence,
-                                task = result.task,
-                                firedAtMs = fireNowMs,
+                            val quietPolicy = preferencesRepository.getQuietHoursPolicy()
+                            val suppressedByQuietHours = QuietHoursEngine.shouldSuppressNotification(
+                                nowMs = fireNowMs,
+                                timezone = ZoneId.systemDefault().id,
+                                ackMode = result.task.ackMode,
                                 isLeadReminder = result.isLeadReminder,
-                                firedLeadMinutes = result.firedLeadMinutes,
+                                policy = quietPolicy,
                             )
+                            if (suppressedByQuietHours) {
+                                Log.i(
+                                    AlarmConstants.PROD_LOG_TAG,
+                                    "OCC_FIRE_SUPPRESSED_QUIET_HOURS occId=$occurrenceId mode=${result.task.ackMode.wireName} lead=${result.isLeadReminder}",
+                                )
+                            } else {
+                                ReminderNotificationHelper.showOccurrenceNotification(
+                                    context = context.applicationContext,
+                                    occurrence = result.occurrence,
+                                    task = result.task,
+                                    firedAtMs = fireNowMs,
+                                    isLeadReminder = result.isLeadReminder,
+                                    firedLeadMinutes = result.firedLeadMinutes,
+                                )
+                            }
                         }
 
                         if (result.occurrence.nextFireAtMs != null) {

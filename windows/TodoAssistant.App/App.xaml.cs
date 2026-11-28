@@ -9,6 +9,7 @@ using TodoAssistant.App.ViewModels;
 using TodoAssistant.App.Views;
 using TodoAssistant.Core.Clock;
 using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Scheduling;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
@@ -22,6 +23,8 @@ public partial class App : Application
     private IHost? _host;
     private MainWindow? _mainWindow;
     private QuickAddWindow? _quickAddWindow;
+    private EventHandler? _repoDataChangedHandler;
+    private EventHandler<AppSettings>? _settingsSavedHandler;
     private bool _isExiting;
 
     public static IServiceProvider Services =>
@@ -116,7 +119,18 @@ public partial class App : Application
             trayIcon.Initialize(
                 onOpenWindow: ShowMainWindow,
                 onQuickAdd: ShowQuickAddWindow,
-                onExit: () => _ = ExitApplicationAsync());
+                onStartTimer: OnTrayStartTimer,
+                onToggleQuietHours: OnTrayToggleQuietHours,
+                onExit: () => _ = ExitApplicationAsync(),
+                quietHoursEnabled: settings.QuietHoursEnabled);
+
+            _repoDataChangedHandler = (_, _) => _ = RefreshTrayTimerTemplatesAsync();
+            repository.DataChanged += _repoDataChangedHandler;
+
+            _settingsSavedHandler = (_, updated) => trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
+            settingsStore.SettingsSaved += _settingsSavedHandler;
+
+            await RefreshTrayTimerTemplatesAsync();
 
             // Show window immediately unless started via --background or COM -ToastActivated.
             bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
@@ -194,6 +208,94 @@ public partial class App : Application
         });
     }
 
+    private async Task RefreshTrayTimerTemplatesAsync()
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        try
+        {
+            TodoRepository repository = Services.GetRequiredService<TodoRepository>();
+            TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
+            IReadOnlyList<TaskWithTags> templates = await repository.GetTimerTemplatesAsync().ConfigureAwait(false);
+            trayIcon.UpdateTimerTemplates(templates.Select(t => t.Task).ToList());
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Failed to refresh tray timer templates: {ex}");
+        }
+    }
+
+    private void OnTrayStartTimer(TaskItem template)
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                TodoRepository repository = Services.GetRequiredService<TodoRepository>();
+                NotificationService notifications = Services.GetRequiredService<NotificationService>();
+
+                Occurrence occ = await repository.StartTimerAsync(template.Id).ConfigureAwait(false);
+                int minutes = Math.Max(1, template.TimerMinutes ?? 1);
+                long dueAtMs = occ.ScheduledAtMs ?? DateTimeOffset.UtcNow.AddMinutes(minutes).ToUnixTimeMilliseconds();
+                await notifications.SendQuickTimerStartedToastAsync(template.Title, minutes, dueAtMs).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Failed to start timer from tray: {ex}");
+            }
+        });
+    }
+
+    private void OnTrayToggleQuietHours()
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        try
+        {
+            SettingsStore settingsStore = Services.GetRequiredService<SettingsStore>();
+            AppSettings settings = Services.GetRequiredService<AppSettings>();
+            TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
+            AppDatabase database = Services.GetRequiredService<AppDatabase>();
+            DiagnosticsState diagnostics = Services.GetRequiredService<DiagnosticsState>();
+
+            bool next = !settings.QuietHoursEnabled;
+            settings.QuietHoursEnabled = next;
+            settingsStore.Save(settings);
+            trayIcon.UpdateQuietHoursState(next);
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    SpikeEventRecord rec = await database.InsertSpikeEventAsync(
+                        category: "quiet_hours",
+                        action: next ? "tray_dnd_enabled" : "tray_dnd_disabled",
+                        summary: next ? "通过系统托盘开启免打扰模式" : "通过系统托盘关闭免打扰模式").ConfigureAwait(false);
+                    diagnostics.AddSpikeEvent(rec);
+                }
+                catch
+                {
+                    // Ignore secondary logging failure.
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Failed to toggle quiet hours from tray: {ex}");
+        }
+    }
+
     public async Task ExitApplicationAsync()
     {
         if (_isExiting)
@@ -210,6 +312,18 @@ public partial class App : Application
 
             if (_host is not null)
             {
+                if (_repoDataChangedHandler is not null)
+                {
+                    Services.GetRequiredService<TodoRepository>().DataChanged -= _repoDataChangedHandler;
+                    _repoDataChangedHandler = null;
+                }
+
+                if (_settingsSavedHandler is not null)
+                {
+                    Services.GetRequiredService<SettingsStore>().SettingsSaved -= _settingsSavedHandler;
+                    _settingsSavedHandler = null;
+                }
+
                 GlobalHotkeyService hotkey = Services.GetRequiredService<GlobalHotkeyService>();
                 hotkey.Dispose();
 

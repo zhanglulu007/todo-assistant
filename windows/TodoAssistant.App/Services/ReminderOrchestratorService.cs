@@ -3,6 +3,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Scheduling;
+using TodoAssistant.Core.Settings;
 
 namespace TodoAssistant.App.Services;
 
@@ -10,9 +11,10 @@ namespace TodoAssistant.App.Services;
 /// Coordinates TodoRepository, InAppReminderScheduler, NotificationService, and PowerMonitorService:
 /// - Expands rolling recurrence windows on launch and periodically every 6 hours
 /// - Loads upcoming occurrence fire times into InAppReminderScheduler
-/// - Fires due occurrences through ReminderStateMachine + WinRT Toast
+/// - Fires due occurrences through ReminderStateMachine + WinRT Toast (honoring Quiet Hours / DND)
 /// - Routes Toast button callbacks (occ_done, occ_snooze10, occ_snooze60, occ_open)
 /// - Handles sleep-resume catch-up (1 item fires normally; >=2 items post a single summary Toast)
+/// - Schedules and sends Daily Missed Summary Digest notifications (M3)
 /// </summary>
 public sealed class ReminderOrchestratorService : IDisposable
 {
@@ -25,10 +27,14 @@ public sealed class ReminderOrchestratorService : IDisposable
     private readonly PowerMonitorService _powerMonitor;
     private readonly AppDatabase _database;
     private readonly DiagnosticsState _diagnostics;
+    private readonly AppSettings _settings;
+    private readonly SettingsStore _settingsStore;
     private readonly ILogger<ReminderOrchestratorService> _logger;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Lock _digestTimerLock = new();
     private Timer? _rollingExpandTimer;
+    private Timer? _digestTimer;
     private DateTimeOffset _lastSleepCatchUpUtc = DateTimeOffset.MinValue;
     private bool _started;
     private bool _disposed;
@@ -42,6 +48,8 @@ public sealed class ReminderOrchestratorService : IDisposable
         PowerMonitorService powerMonitor,
         AppDatabase database,
         DiagnosticsState diagnostics,
+        AppSettings settings,
+        SettingsStore settingsStore,
         ILogger<ReminderOrchestratorService> logger)
     {
         _repository = repository;
@@ -50,6 +58,8 @@ public sealed class ReminderOrchestratorService : IDisposable
         _powerMonitor = powerMonitor;
         _database = database;
         _diagnostics = diagnostics;
+        _settings = settings;
+        _settingsStore = settingsStore;
         _logger = logger;
     }
 
@@ -66,10 +76,13 @@ public sealed class ReminderOrchestratorService : IDisposable
         _scheduler.ReminderDue += OnReminderDue;
         _powerMonitor.SystemResumed += OnSystemResumed;
         _repository.DataChanged += OnRepositoryDataChanged;
+        _settingsStore.SettingsSaved += OnSettingsSaved;
 
         await _repository.ExpandRecurringWindowAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         await HandleCatchUpAsync(isSleepResume: false, cancellationToken).ConfigureAwait(false);
         await SyncSchedulerAsync(cancellationToken).ConfigureAwait(false);
+        await CheckAndSendDailyDigestIfDueAsync(cancellationToken).ConfigureAwait(false);
+        RefreshDigestSchedule();
 
         // Rolling expansion every 6 hours for long-running background tray sessions.
         _rollingExpandTimer = new Timer(
@@ -88,6 +101,80 @@ public sealed class ReminderOrchestratorService : IDisposable
             state: null,
             dueTime: TimeSpan.FromHours(6),
             period: TimeSpan.FromHours(6));
+    }
+
+    public void RefreshDigestSchedule()
+    {
+        lock (_digestTimerLock)
+        {
+            _digestTimer?.Dispose();
+            _digestTimer = null;
+
+            if (_disposed || !_started || !_settings.MissedSummaryEnabled)
+            {
+                return;
+            }
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+            long nextFireMs = QuietHoursEngine.ComputeNextDigestFireMs(
+                nowMs,
+                localTz,
+                _settings.MissedSummaryTimeMinutes,
+                _settings.LastDigestDateIso);
+
+            // Pad by 500ms so OS timer jitter does not wake up slightly before the minute boundary.
+            long maxDelayMs = (long)TimeSpan.FromDays(2).TotalMilliseconds;
+            long delayMs = Math.Clamp(nextFireMs - nowMs + 500L, 500L, maxDelayMs);
+
+            _digestTimer = new Timer(
+                _ => OnDigestTimerElapsed(),
+                state: null,
+                dueTime: TimeSpan.FromMilliseconds(delayMs),
+                period: Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    public async Task<(int Count, bool Sent, string Message)> TriggerMissedSummaryNowAsync(
+        bool allowEmptyTest = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (_disposed)
+        {
+            return (0, false, "提醒服务已停止。");
+        }
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        IReadOnlyList<OccurrenceWithTask> items = await _repository
+            .GetMissedSummaryItemsAsync(nowMs, localTz, cancellationToken)
+            .ConfigureAwait(false);
+
+        List<string> topTitles = items
+            .Select(x => x.Task.Title)
+            .Distinct(StringComparer.Ordinal)
+            .Take(5)
+            .ToList();
+
+        if (items.Count == 0 && !allowEmptyTest)
+        {
+            return (0, false, "当前没有未确认或错过的待办提醒。");
+        }
+
+        bool sent = await _notifications
+            .SendMissedDigestNotificationAsync(items.Count, topTitles, isTest: true)
+            .ConfigureAwait(false);
+
+        if (!sent)
+        {
+            return (items.Count, false, "汇总测试推送失败，请检查 Windows 系统通知设置是否已启用。");
+        }
+
+        string msg = items.Count > 0
+            ? $"已推送每日汇总测试通知：共 {items.Count} 项未确认/错过待办（{string.Join("、", topTitles.Take(3))}）。"
+            : "已推送每日汇总测试通知：当前无未确认或错过的待办提醒。";
+
+        return (items.Count, true, msg);
     }
 
     public async Task SyncSchedulerAsync(CancellationToken cancellationToken = default)
@@ -131,6 +218,9 @@ public sealed class ReminderOrchestratorService : IDisposable
             }
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+            QuietHoursPolicy quietPolicy = _settings.GetQuietHoursPolicy();
+
             IReadOnlyList<OccurrenceWithTask> dueItems = await _repository
                 .GetDueForFireAsync(nowMs, cancellationToken)
                 .ConfigureAwait(false);
@@ -150,18 +240,41 @@ public sealed class ReminderOrchestratorService : IDisposable
 
                 if (res is not null && res.ShouldNotify)
                 {
-                    await _notifications.SendOccurrenceNotificationAsync(
-                        res.Updated,
-                        single.Task,
+                    bool suppressed = QuietHoursEngine.ShouldSuppressNotification(
+                        nowMs,
+                        localTz,
+                        single.Task.AckMode,
                         res.IsLeadReminder,
-                        res.LeadMinutesFired).ConfigureAwait(false);
+                        quietPolicy);
+
+                    if (suppressed)
+                    {
+                        await LogSpikeEventAsync(
+                            "quiet_hours",
+                            "quiet_hours_suppressed",
+                            $"免打扰时段已静默补提醒：{single.Task.Title}",
+                            $"occ={single.Occurrence.Id}, ack={single.Task.AckMode.ToWireString()}, lead={res.IsLeadReminder}")
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _notifications.SendOccurrenceNotificationAsync(
+                            res.Updated,
+                            single.Task,
+                            res.IsLeadReminder,
+                            res.LeadMinutesFired).ConfigureAwait(false);
+                    }
                 }
             }
             else
             {
-                // Multiple due reminders while asleep/offline: advance states and send ONE clean summary Toast.
+                // Multiple due reminders while asleep/offline: advance all states, honor Quiet Hours per item,
+                // and send at most ONE notification / summary Toast for non-suppressed items.
+                var notifiableItems = new List<(OccurrenceWithTask Item, FireTransitionResult Res)>();
                 var summaryTitles = new List<string>();
-                int affectedCount = 0;
+                var suppressedTitles = new List<string>();
+                int missedNotifiableCount = 0;
+                int suppressedCount = 0;
 
                 foreach (OccurrenceWithTask item in dueItems)
                 {
@@ -169,38 +282,84 @@ public sealed class ReminderOrchestratorService : IDisposable
                         .ProcessFireAsync(item.Occurrence.Id, nowMs, cancellationToken)
                         .ConfigureAwait(false);
 
-                    if (res is not null && (res.ShouldNotify || res.Updated.State == OccurrenceState.Missed))
+                    if (res is null)
                     {
-                        affectedCount++;
-                        if (!summaryTitles.Contains(item.Task.Title, StringComparer.Ordinal))
+                        continue;
+                    }
+
+                    if (res.ShouldNotify)
+                    {
+                        bool suppressed = QuietHoursEngine.ShouldSuppressNotification(
+                            nowMs,
+                            localTz,
+                            item.Task.AckMode,
+                            res.IsLeadReminder,
+                            quietPolicy);
+
+                        if (suppressed)
                         {
-                            summaryTitles.Add(item.Task.Title);
+                            suppressedCount++;
+                            if (!suppressedTitles.Contains(item.Task.Title, StringComparer.Ordinal))
+                            {
+                                suppressedTitles.Add(item.Task.Title);
+                            }
+                        }
+                        else
+                        {
+                            notifiableItems.Add((item, res));
+                            if (!summaryTitles.Contains(item.Task.Title, StringComparer.Ordinal))
+                            {
+                                summaryTitles.Add(item.Task.Title);
+                            }
+                        }
+                    }
+                    else if (res.Updated.State == OccurrenceState.Missed)
+                    {
+                        if (QuietHoursEngine.IsInQuietHours(nowMs, localTz, quietPolicy))
+                        {
+                            suppressedCount++;
+                            if (!suppressedTitles.Contains(item.Task.Title, StringComparer.Ordinal))
+                            {
+                                suppressedTitles.Add(item.Task.Title);
+                            }
+                        }
+                        else
+                        {
+                            missedNotifiableCount++;
+                            if (!summaryTitles.Contains(item.Task.Title, StringComparer.Ordinal))
+                            {
+                                summaryTitles.Add(item.Task.Title);
+                            }
                         }
                     }
                 }
 
-                if (affectedCount == 1)
+                if (suppressedCount > 0)
                 {
-                    OccurrenceWithTask single = dueItems[0];
-                    OccurrenceWithTask? latest = await _repository
-                        .GetOccurrenceWithTaskAsync(single.Occurrence.Id, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (latest is not null && latest.Occurrence.State != OccurrenceState.Missed)
-                    {
-                        await _notifications.SendOccurrenceNotificationAsync(
-                            latest.Occurrence,
-                            latest.Task,
-                            isLeadReminder: false,
-                            leadMinutesFired: null).ConfigureAwait(false);
-                    }
+                    await LogSpikeEventAsync(
+                        "quiet_hours",
+                        "quiet_hours_suppressed",
+                        $"免打扰时段已静默 {suppressedCount} 条补提醒",
+                        string.Join("、", suppressedTitles.Take(5))).ConfigureAwait(false);
                 }
-                else if (affectedCount >= 2)
+
+                int totalNotifiable = notifiableItems.Count + missedNotifiableCount;
+                if (notifiableItems.Count == 1 && missedNotifiableCount == 0)
                 {
-                    await _notifications.SendCatchUpSummaryNotificationAsync(affectedCount, summaryTitles).ConfigureAwait(false);
+                    var (singleItem, singleRes) = notifiableItems[0];
+                    await _notifications.SendOccurrenceNotificationAsync(
+                        singleRes.Updated,
+                        singleItem.Task,
+                        singleRes.IsLeadReminder,
+                        singleRes.LeadMinutesFired).ConfigureAwait(false);
+                }
+                else if (totalNotifiable >= 2)
+                {
+                    await _notifications.SendCatchUpSummaryNotificationAsync(totalNotifiable, summaryTitles).ConfigureAwait(false);
                     await LogSpikeEventAsync(
                         "catchup",
                         isSleepResume ? "sleep_resume_summary" : "startup_summary",
-                        $"补提醒汇总：{affectedCount} 条到期/错过待办",
+                        $"补提醒汇总：{totalNotifiable} 条到期/错过待办",
                         string.Join("、", summaryTitles.Take(5))).ConfigureAwait(false);
                 }
             }
@@ -216,6 +375,109 @@ public sealed class ReminderOrchestratorService : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    private async Task CheckAndSendDailyDigestIfDueAsync(CancellationToken cancellationToken = default)
+    {
+        if (_disposed || !_settings.MissedSummaryEnabled)
+        {
+            return;
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed || !_settings.MissedSummaryEnabled)
+            {
+                return;
+            }
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+
+            if (!QuietHoursEngine.IsDigestDueNow(
+                    nowMs,
+                    localTz,
+                    _settings.MissedSummaryTimeMinutes,
+                    _settings.LastDigestDateIso))
+            {
+                return;
+            }
+
+            IReadOnlyList<OccurrenceWithTask> items = await _repository
+                .GetMissedSummaryItemsAsync(nowMs, localTz, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            List<string> topTitles = items
+                .Select(x => x.Task.Title)
+                .Distinct(StringComparer.Ordinal)
+                .Take(5)
+                .ToList();
+
+            bool sent = await _notifications
+                .SendMissedDigestNotificationAsync(items.Count, topTitles, isTest: false)
+                .ConfigureAwait(false);
+
+            if (sent)
+            {
+                string todayIso = QuietHoursEngine.FormatLocalDateIso(nowMs, localTz);
+                _settings.LastDigestDateIso = todayIso;
+                _settingsStore.Save(_settings);
+
+                await LogSpikeEventAsync(
+                    "digest",
+                    "daily_digest_sent",
+                    $"已推送每日错过汇总：{items.Count} 项未确认/错过待办",
+                    string.Join("、", topTitles.Take(5))).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Daily missed summary digest check failed.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void OnDigestTimerElapsed()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await CheckAndSendDailyDigestIfDueAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Daily missed summary digest timer callback failed.");
+            }
+            finally
+            {
+                RefreshDigestSchedule();
+            }
+        });
+    }
+
+    private void OnSettingsSaved(object? sender, AppSettings settings)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        RefreshDigestSchedule();
     }
 
     private async Task SyncSchedulerLockedAsync(CancellationToken cancellationToken)
@@ -295,11 +557,31 @@ public sealed class ReminderOrchestratorService : IDisposable
                 FireTransitionResult? result = await _repository.ProcessFireAsync(occurrenceId, firedAtMs).ConfigureAwait(false);
                 if (result is not null && result.ShouldNotify)
                 {
-                    await _notifications.SendOccurrenceNotificationAsync(
-                        result.Updated,
-                        before.Task,
+                    string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+                    bool suppressed = QuietHoursEngine.ShouldSuppressNotification(
+                        firedAtMs,
+                        localTz,
+                        before.Task.AckMode,
                         result.IsLeadReminder,
-                        result.LeadMinutesFired).ConfigureAwait(false);
+                        _settings.GetQuietHoursPolicy());
+
+                    if (suppressed)
+                    {
+                        await LogSpikeEventAsync(
+                            "quiet_hours",
+                            "quiet_hours_suppressed",
+                            $"免打扰时段已静默提醒：{before.Task.Title}",
+                            $"occ={occurrenceId}, ack={before.Task.AckMode.ToWireString()}, lead={result.IsLeadReminder}")
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _notifications.SendOccurrenceNotificationAsync(
+                            result.Updated,
+                            before.Task,
+                            result.IsLeadReminder,
+                            result.LeadMinutesFired).ConfigureAwait(false);
+                    }
                 }
                 else if (result is not null && result.Updated.State == OccurrenceState.Missed)
                 {
@@ -331,7 +613,12 @@ public sealed class ReminderOrchestratorService : IDisposable
             return;
         }
 
-        _ = Task.Run(() => HandleCatchUpAsync(isSleepResume: true));
+        _ = Task.Run(async () =>
+        {
+            await HandleCatchUpAsync(isSleepResume: true).ConfigureAwait(false);
+            await CheckAndSendDailyDigestIfDueAsync().ConfigureAwait(false);
+            RefreshDigestSchedule();
+        });
     }
 
     private void OnRepositoryDataChanged(object? sender, EventArgs e)
@@ -461,8 +748,15 @@ public sealed class ReminderOrchestratorService : IDisposable
         _rollingExpandTimer?.Dispose();
         _rollingExpandTimer = null;
 
+        lock (_digestTimerLock)
+        {
+            _digestTimer?.Dispose();
+            _digestTimer = null;
+        }
+
         _scheduler.ReminderDue -= OnReminderDue;
         _powerMonitor.SystemResumed -= OnSystemResumed;
         _repository.DataChanged -= OnRepositoryDataChanged;
+        _settingsStore.SettingsSaved -= OnSettingsSaved;
     }
 }

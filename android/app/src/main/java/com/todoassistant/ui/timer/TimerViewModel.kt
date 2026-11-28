@@ -9,6 +9,7 @@ import com.todoassistant.domain.NagPolicy
 import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.reminder.TimerLiveUpdateController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +33,7 @@ data class TimerUiState(
 @HiltViewModel
 class TimerViewModel @Inject constructor(
     private val todoRepository: TodoRepository,
+    private val timerLiveUpdateController: TimerLiveUpdateController,
 ) : ViewModel() {
 
     val uiState: StateFlow<TimerUiState> = combine(
@@ -48,24 +50,28 @@ class TimerViewModel @Inject constructor(
     fun startTimer(taskId: String) {
         viewModelScope.launch {
             todoRepository.startTimer(taskId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun markDone(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markDone(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun snooze10m(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.snoozeMinutes(occurrenceId, 10)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun cancelActiveTimer(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markSkipped(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 

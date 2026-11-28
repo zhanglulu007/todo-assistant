@@ -1163,6 +1163,72 @@ public sealed class TodoRepository
         CancellationToken cancellationToken = default) =>
         GetActiveUpcomingFiresAsync(maxFireAtMs: nowMs, cancellationToken: cancellationToken);
 
+    public async Task<IReadOnlyList<OccurrenceWithTask>> GetMissedSummaryItemsAsync(
+        long? nowMs = null,
+        string? timezone = null,
+        CancellationToken ct = default)
+    {
+        long now = NowMs(nowMs);
+        TimeZoneInfo tz = string.IsNullOrWhiteSpace(timezone)
+            ? TimeZoneInfo.Local
+            : TimeZoneHelper.ResolveTimeZone(timezone);
+        DateOnly localToday = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(now, tz).DateTime);
+        (long startOfTodayMs, _) = TimeZoneHelper.GetLocalDayBoundsMs(localToday, tz);
+
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                      AND (
+                          o.state = 'missed'
+                          OR (o.state = 'fired' AND o.scheduled_at_ms IS NOT NULL AND o.scheduled_at_ms <= $now)
+                          OR (o.state = 'pending' AND o.scheduled_at_ms IS NOT NULL AND o.scheduled_at_ms < $startOfToday)
+                      )
+                    ORDER BY COALESCE(o.scheduled_at_ms, 0) ASC, o.id ASC;
+                    """;
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.Parameters.AddWithValue("$startOfToday", startOfTodayMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            if (rows.Count == 0)
+            {
+                return (IReadOnlyList<OccurrenceWithTask>)[];
+            }
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(
+                conn,
+                rows.Select(r => r.Task.Id).Distinct(StringComparer.Ordinal).ToList(),
+                ct).ConfigureAwait(false);
+
+            return (IReadOnlyList<OccurrenceWithTask>)rows
+                .Select(r => new OccurrenceWithTask(
+                    r.Occ,
+                    r.Task,
+                    tagsMap.TryGetValue(r.Task.Id, out List<TagItem>? list) ? list : []))
+                .ToList();
+        }, ct).ConfigureAwait(false);
+    }
+
     public async Task<OccurrenceWithTask?> GetOccurrenceWithTaskAsync(
         string occurrenceId,
         CancellationToken cancellationToken = default)

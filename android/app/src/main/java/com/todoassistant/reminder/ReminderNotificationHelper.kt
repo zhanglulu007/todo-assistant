@@ -15,6 +15,7 @@ import com.todoassistant.MainActivity
 import com.todoassistant.R
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.Occurrence
+import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
 import java.time.Instant
@@ -77,6 +78,22 @@ object ReminderNotificationHelper {
                 setSound(alarmUri, alarmAudio)
             }
             manager.createNotificationChannel(alarmChannel)
+        }
+
+        if (manager.getNotificationChannel(AlarmConstants.CHANNEL_TIMER_LIVE) == null) {
+            val timerLiveChannel = NotificationChannel(
+                AlarmConstants.CHANNEL_TIMER_LIVE,
+                AlarmConstants.CHANNEL_TIMER_LIVE_NAME,
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "进行中的计时器实时倒计时进度（静音常驻）"
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            manager.createNotificationChannel(timerLiveChannel)
         }
     }
 
@@ -311,7 +328,76 @@ object ReminderNotificationHelper {
         manager.cancel(occurrenceNotificationId(occurrenceId))
     }
 
-    private fun buildActionPendingIntent(
+    // -------------------------------------------------------------------------
+    // M3 Daily Missed Summary Notification
+    // -------------------------------------------------------------------------
+
+    fun showMissedSummaryNotification(
+        context: Context,
+        items: List<OccurrenceWithTask>,
+        firedAtMs: Long,
+    ) {
+        if (items.isEmpty()) return
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            AlarmConstants.MISSED_SUMMARY_NOTIFICATION_ID,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val zone = ZoneId.systemDefault()
+        val topItems = items.take(4)
+        val lines = topItems.map { item ->
+            val timePart = item.occurrence.scheduledAtMs?.let {
+                Instant.ofEpochMilli(it).atZone(zone).format(dateTimeFormatter)
+            }
+            if (timePart != null) "• ${item.task.title} ($timePart)" else "• ${item.task.title}"
+        }
+        val extraCount = (items.size - topItems.size).coerceAtLeast(0)
+        val summaryLine = if (extraCount > 0) "另有 $extraCount 项待处理" else "点击查看并处理"
+
+        val inboxStyle = NotificationCompat.InboxStyle()
+            .setBigContentTitle("待办汇总 · 有 ${items.size} 项未确认/错过提醒")
+            .setSummaryText(summaryLine)
+        for (line in lines) {
+            inboxStyle.addLine(line)
+        }
+        if (extraCount > 0) {
+            inboxStyle.addLine("…以及另外 $extraCount 项")
+        }
+
+        val compactText = topItems.joinToString("、") { it.task.title }
+        val builder = NotificationCompat.Builder(context, AlarmConstants.CHANNEL_REMINDER)
+            .setSmallIcon(R.drawable.ic_notification_alarm)
+            .setContentTitle("待办汇总 · 有 ${items.size} 项未确认/错过提醒")
+            .setContentText(compactText)
+            .setStyle(inboxStyle)
+            .setWhen(firedAtMs)
+            .setShowWhen(true)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+
+        runCatching {
+            manager.notify(AlarmConstants.MISSED_SUMMARY_NOTIFICATION_ID, builder.build())
+            Log.i(
+                AlarmConstants.SUMMARY_LOG_TAG,
+                "MISSED_SUMMARY_POSTED count=${items.size} notifId=${AlarmConstants.MISSED_SUMMARY_NOTIFICATION_ID}",
+            )
+        }.onFailure { err ->
+            Log.e(AlarmConstants.SUMMARY_LOG_TAG, "MISSED_SUMMARY_POST_FAILED err=${err.message}", err)
+        }
+    }
+
+    internal fun buildActionPendingIntent(
         context: Context,
         occurrenceId: String,
         action: String,

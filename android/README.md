@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.3.0-m2`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.4.0-m3`).
 
 ## Implemented Milestones
 
@@ -11,6 +11,13 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **Sync Engine & Discovery**: Incremental `pull -> LWW merge -> push -> digest check -> full-sync fallback`, endpoint resolution (`manual/Tailscale` → `lastKnown` → mDNS `_todoassist._tcp` → UDP `52818` `TODOASSIST_DISCOVER 1`), foreground authenticated WebSocket (`/api/v1/ws`), and UDP `TODOASSIST_ONLINE` listener.
   - **All Automatic Triggers**: Local mutation (2s debounce), app foreground, network/Wi-Fi/VPN changes (`NetworkMonitor`), notification actions (`完成`/`推迟`/`跳过` immediate push), **1.5s pre-fire quick check** (`OccurrenceAlarmReceiver`), periodic 15-min WorkManager (`@HiltWorker`), boot sync (`BootReceiver`), and manual pull-to-refresh.
   - **Offline QR Pairing UI**: CameraX + ZXing QR scanner + paste-code fallback in `PairingScreen`, plus **局域网同步** management card in `SettingsScreen`.
+- **M3 (System Integration)**:
+  - **System Calendar (`CalendarContract`)**: Dedicated local calendar (`"待办助手"`), Room v3 → v4 `calendar_event_mappings` with SHA-256 content-hash deduplication, honoring per-task `off` / `display` / `remind` modes.
+  - **Home Screen Widgets (`Jetpack Glance 1.2.0`)**: `TodayTasksWidget` (solar + lunar header, one-tap complete + M2 sync, `+` QuickAdd) and `TimerShortcutsWidget` (running timer banner + one-tap template launch).
+  - **Quick Settings Tiles (`TileService`)**: `QuickAddTileService` (`添加待办`) and `QuickTimerTileService` (`一键计时`).
+  - **Share & Text Selection (`QuickAddActivity`)**: Translucent Material 3 sheet handling `ACTION_SEND` (`text/plain`) and `ACTION_PROCESS_TEXT` (`添加为待办`).
+  - **Live Updates Countdown**: API 36/37 native `Notification.ProgressStyle` + `setRequestPromotedOngoing(true)` + `setShortCriticalText` + chronometer countdown (`TimerLiveUpdateService` / `TimerLiveUpdateController`) with direct `完成` and `+10分钟` buttons.
+  - **Quiet Hours & Daily Missed Summary**: `QuietHoursEngine` (overnight window + optional `alarm` bypass) and `MissedSummaryScheduler` / `MissedSummaryReceiver` daily digest (`08:30` default).
 
 ## Prerequisites
 

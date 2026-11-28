@@ -25,6 +25,9 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
     lateinit var syncEngine: SyncEngine
 
     @Inject
+    lateinit var timerLiveUpdateController: TimerLiveUpdateController
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -61,6 +64,7 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
                     else -> Log.w(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_UNKNOWN action=$action occId=$occurrenceId")
                 }
                 Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_HANDLED action=$action occId=$occurrenceId")
+                timerLiveUpdateController.syncLiveTimerState(nowMs)
                 if (syncEngine.isPaired()) {
                     withTimeoutOrNull(IMMEDIATE_SYNC_TIMEOUT_MS) {
                         syncEngine.syncNow("notification_action")

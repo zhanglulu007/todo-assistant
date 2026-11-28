@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -11,8 +12,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
+import com.todoassistant.domain.MissedSummaryPolicy
 import com.todoassistant.domain.NagPolicy
 import com.todoassistant.domain.PingProtocol
+import com.todoassistant.domain.QuietHoursPolicy
 import com.todoassistant.domain.UuidV7
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +92,97 @@ class DevicePreferencesRepository @Inject constructor(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // M3: Quiet Hours, Daily Missed Summary & Calendar Sync Preferences
+    // -------------------------------------------------------------------------
+
+    val quietHoursPolicyFlow: Flow<QuietHoursPolicy> = dataStore.data.map { prefs ->
+        QuietHoursPolicy(
+            enabled = prefs[KEY_QUIET_HOURS_ENABLED] ?: false,
+            startMinutes = (prefs[KEY_QUIET_HOURS_START_MINUTES] ?: QuietHoursPolicy.DEFAULT_START_MINUTES)
+                .coerceIn(0, 1439),
+            endMinutes = (prefs[KEY_QUIET_HOURS_END_MINUTES] ?: QuietHoursPolicy.DEFAULT_END_MINUTES)
+                .coerceIn(0, 1439),
+            allowAlarmBypass = prefs[KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS] ?: true,
+        )
+    }
+
+    suspend fun getQuietHoursPolicy(): QuietHoursPolicy = quietHoursPolicyFlow.first()
+
+    suspend fun setQuietHoursPolicy(policy: QuietHoursPolicy) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUIET_HOURS_ENABLED] = policy.enabled
+            prefs[KEY_QUIET_HOURS_START_MINUTES] = policy.startMinutes.coerceIn(0, 1439)
+            prefs[KEY_QUIET_HOURS_END_MINUTES] = policy.endMinutes.coerceIn(0, 1439)
+            prefs[KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS] = policy.allowAlarmBypass
+        }
+    }
+
+    suspend fun setQuietHoursEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUIET_HOURS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setQuietHoursRange(startMinutes: Int, endMinutes: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUIET_HOURS_START_MINUTES] = startMinutes.coerceIn(0, 1439)
+            prefs[KEY_QUIET_HOURS_END_MINUTES] = endMinutes.coerceIn(0, 1439)
+        }
+    }
+
+    suspend fun setQuietHoursAllowAlarmBypass(allow: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS] = allow
+        }
+    }
+
+    val missedSummaryPolicyFlow: Flow<MissedSummaryPolicy> = dataStore.data.map { prefs ->
+        MissedSummaryPolicy(
+            enabled = prefs[KEY_MISSED_SUMMARY_ENABLED] ?: true,
+            summaryTimeMinutes = (prefs[KEY_MISSED_SUMMARY_TIME_MINUTES] ?: MissedSummaryPolicy.DEFAULT_SUMMARY_TIME_MINUTES)
+                .coerceIn(0, 1439),
+        )
+    }
+
+    suspend fun getMissedSummaryPolicy(): MissedSummaryPolicy = missedSummaryPolicyFlow.first()
+
+    suspend fun setMissedSummaryEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_MISSED_SUMMARY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setMissedSummaryTimeMinutes(minutes: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_MISSED_SUMMARY_TIME_MINUTES] = minutes.coerceIn(0, 1439)
+        }
+    }
+
+    val lastDigestDateIsoFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_DIGEST_DATE_ISO]?.ifBlank { null }
+    }
+
+    suspend fun getLastDigestDateIso(): String? = lastDigestDateIsoFlow.first()
+
+    suspend fun setLastDigestDateIso(dateIso: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LAST_DIGEST_DATE_ISO] = dateIso.trim()
+        }
+    }
+
+    val calendarSyncEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_CALENDAR_SYNC_ENABLED] ?: true
+    }
+
+    suspend fun isCalendarSyncEnabled(): Boolean = calendarSyncEnabledFlow.first()
+
+    suspend fun setCalendarSyncEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CALENDAR_SYNC_ENABLED] = enabled
+        }
+    }
+
     suspend fun getOrCreateDeviceId(): String {
         val existing = dataStore.data.first()[KEY_DEVICE_ID]
         if (!existing.isNullOrBlank()) return existing
@@ -122,6 +216,14 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_DEFAULT_NAG_INTERVAL = intPreferencesKey("default_nag_interval_minutes")
         private val KEY_DEFAULT_NAG_MAX_COUNT = intPreferencesKey("default_nag_max_count")
         private val KEY_DEFAULT_CALENDAR_MODE = stringPreferencesKey("default_calendar_mode")
+        private val KEY_QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
+        private val KEY_QUIET_HOURS_START_MINUTES = intPreferencesKey("quiet_hours_start_minutes")
+        private val KEY_QUIET_HOURS_END_MINUTES = intPreferencesKey("quiet_hours_end_minutes")
+        private val KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS = booleanPreferencesKey("quiet_hours_allow_alarm_bypass")
+        private val KEY_MISSED_SUMMARY_ENABLED = booleanPreferencesKey("missed_summary_enabled")
+        private val KEY_MISSED_SUMMARY_TIME_MINUTES = intPreferencesKey("missed_summary_time_minutes")
+        private val KEY_LAST_DIGEST_DATE_ISO = stringPreferencesKey("last_digest_date_iso")
+        private val KEY_CALENDAR_SYNC_ENABLED = booleanPreferencesKey("calendar_sync_enabled")
         const val DEFAULT_PING_ENDPOINT = "192.168.50.118:${PingProtocol.DEFAULT_PORT}"
     }
 }

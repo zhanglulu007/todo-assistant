@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Protocol;
+using TodoAssistant.Core.Recurrence;
 
 namespace TodoAssistant.Core.Settings;
 
@@ -20,6 +22,25 @@ public sealed class AppSettings
     public int DefaultNagMaxCount { get; set; } = 6;
     public string DefaultCalendarMode { get; set; } = "display";
     public bool QuickAddHotkeyEnabled { get; set; } = true;
+
+    // M3 Quiet Hours (DND) & Daily Missed Summary Digest preferences
+    public bool QuietHoursEnabled { get; set; }
+    public int QuietHoursStartMinutes { get; set; } = 1380;
+    public int QuietHoursEndMinutes { get; set; } = 420;
+    public bool QuietHoursAllowAlarmBypass { get; set; } = true;
+    public bool MissedSummaryEnabled { get; set; } = true;
+    public int MissedSummaryTimeMinutes { get; set; } = 510;
+    public string? LastDigestDateIso { get; set; }
+
+    public QuietHoursPolicy GetQuietHoursPolicy() => new(
+        Enabled: QuietHoursEnabled,
+        StartMinutes: Math.Clamp(QuietHoursStartMinutes, 0, 1439),
+        EndMinutes: Math.Clamp(QuietHoursEndMinutes, 0, 1439),
+        AllowAlarmBypass: QuietHoursAllowAlarmBypass);
+
+    public MissedSummaryPolicy GetMissedSummaryPolicy() => new(
+        Enabled: MissedSummaryEnabled,
+        SummaryTimeMinutes: Math.Clamp(MissedSummaryTimeMinutes, 0, 1439));
 }
 
 [JsonSourceGenerationOptions(
@@ -50,6 +71,8 @@ public sealed class SettingsStore
     private readonly UuidV7Generator _uuidGenerator;
 
     public string SettingsFilePath { get; }
+
+    public event EventHandler<AppSettings>? SettingsSaved;
 
     public SettingsStore(string? dataDirectory = null, UuidV7Generator? uuidGenerator = null)
     {
@@ -141,6 +164,48 @@ public sealed class SettingsStore
                 settings.DefaultCalendarMode = parsedCal.ToWireString();
             }
 
+            int clampedQuietStart = Math.Clamp(settings.QuietHoursStartMinutes, 0, 1439);
+            if (settings.QuietHoursStartMinutes != clampedQuietStart)
+            {
+                settings.QuietHoursStartMinutes = clampedQuietStart;
+                needsSave = true;
+            }
+
+            int clampedQuietEnd = Math.Clamp(settings.QuietHoursEndMinutes, 0, 1439);
+            if (settings.QuietHoursEndMinutes != clampedQuietEnd)
+            {
+                settings.QuietHoursEndMinutes = clampedQuietEnd;
+                needsSave = true;
+            }
+
+            int clampedSummaryTime = Math.Clamp(settings.MissedSummaryTimeMinutes, 0, 1439);
+            if (settings.MissedSummaryTimeMinutes != clampedSummaryTime)
+            {
+                settings.MissedSummaryTimeMinutes = clampedSummaryTime;
+                needsSave = true;
+            }
+
+            if (settings.LastDigestDateIso is not null)
+            {
+                string trimmedDigestDate = settings.LastDigestDateIso.Trim();
+                if (string.IsNullOrEmpty(trimmedDigestDate) ||
+                    !DateOnly.TryParseExact(
+                        trimmedDigestDate,
+                        "yyyy-MM-dd",
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,
+                        out _))
+                {
+                    settings.LastDigestDateIso = null;
+                    needsSave = true;
+                }
+                else if (!string.Equals(settings.LastDigestDateIso, trimmedDigestDate, StringComparison.Ordinal))
+                {
+                    settings.LastDigestDateIso = trimmedDigestDate;
+                    needsSave = true;
+                }
+            }
+
             if (needsSave)
             {
                 SaveUnsafe(settings);
@@ -158,6 +223,8 @@ public sealed class SettingsStore
         {
             SaveUnsafe(settings);
         }
+
+        SettingsSaved?.Invoke(this, settings);
     }
 
     private void SaveUnsafe(AppSettings settings)

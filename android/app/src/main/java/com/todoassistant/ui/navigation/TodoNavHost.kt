@@ -14,6 +14,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,11 +57,28 @@ private fun taskEditorRoute(taskId: String? = null, defaultType: TriggerType? = 
 }
 
 @Composable
-fun TodoAssistantRoot() {
+fun TodoAssistantRoot(
+    requestedTab: String? = null,
+    onConsumeRequestedTab: () -> Unit = {},
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopLevelTab.entries.any { it.route == currentRoute }
+
+    LaunchedEffect(requestedTab) {
+        val target = TopLevelTab.entries.firstOrNull { it.route == requestedTab }
+        if (target != null) {
+            navController.navigate(target.route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+            onConsumeRequestedTab()
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),

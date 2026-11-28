@@ -23,6 +23,8 @@ public sealed class NotificationService : IDisposable
     private const string ReminderGroup = "todoassistant-reminders";
     private const string OccurrenceGroup = "todoassistant-occurrences";
     private const string CatchUpTag = "catchup-summary";
+    private const string DailyDigestTag = "daily-digest";
+    private const string QuickTimerTag = "quick-timer";
     public const string OccurrenceSchedulerPrefix = "occ:";
 
     private readonly IReminderScheduler _scheduler;
@@ -244,6 +246,133 @@ public sealed class NotificationService : IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to show catch-up summary toast.");
+            return false;
+        }
+    }
+
+    public async Task<bool> SendMissedDigestNotificationAsync(
+        int count,
+        IReadOnlyList<string> topTitles,
+        bool isTest = false)
+    {
+        if (count <= 0 && !isTest)
+        {
+            return false;
+        }
+
+        if (!IsRegistered || _notifier is null)
+        {
+            await LogEventAsync("notification", "daily_digest_send_failed", "通知未注册，无法发送每日汇总。", DailyDigestTag).ConfigureAwait(false);
+            return false;
+        }
+
+        try
+        {
+            NotificationSetting setting = _notifier.Setting;
+            if (setting != NotificationSetting.Enabled)
+            {
+                string blockedMsg = $"系统当前阻止了本应用通知：{DescribeSetting(setting)}";
+                _diagnostics.RunOnUi(() => _diagnostics.ToastStatusText = blockedMsg);
+                await LogEventAsync("notification", "blocked", blockedMsg, DailyDigestTag, $"setting={setting}").ConfigureAwait(false);
+                return false;
+            }
+
+            string title;
+            string preview;
+            if (count > 0)
+            {
+                title = $"待办每日汇总 · 有 {count} 项未确认/错过提醒";
+                preview = topTitles.Count == 0
+                    ? "请打开应用查看并处理未确认或错过的待办。"
+                    : string.Join("、", topTitles.Take(4)) + (count > 4 ? $" 等 {count} 项" : string.Empty);
+            }
+            else
+            {
+                title = "待办每日汇总（测试） · 当前无未确认/错过提醒";
+                preview = "每日汇总通知通道正常，当前没有待确认或错过的提醒。";
+            }
+
+            string xmlPayload = BuildDailyDigestToastXml(title, preview);
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(xmlPayload);
+
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = DailyDigestTag,
+                Group = OccurrenceGroup
+            };
+
+            toast.Activated += OnToastObjectActivated;
+            toast.Failed += OnToastFailed;
+
+            _notifier.Show(toast);
+
+            await LogEventAsync(
+                category: "notification",
+                action: isTest ? "daily_digest_test_sent" : "daily_digest_toast_sent",
+                summary: title,
+                reminderId: DailyDigestTag,
+                details: preview).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to show daily missed digest toast.");
+            await LogEventAsync("notification", "daily_digest_send_failed", $"发送每日汇总失败：{ex.Message}", DailyDigestTag).ConfigureAwait(false);
+            return false;
+        }
+    }
+
+    public async Task<bool> SendQuickTimerStartedToastAsync(
+        string taskTitle,
+        int timerMinutes,
+        long dueAtMs)
+    {
+        if (!IsRegistered || _notifier is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_notifier.Setting != NotificationSetting.Enabled)
+            {
+                return false;
+            }
+
+            int clampedMinutes = Math.Max(1, timerMinutes);
+            DateTimeOffset dueLocal = DateTimeOffset.FromUnixTimeMilliseconds(dueAtMs).ToLocalTime();
+            string title = $"已开始计时 · {taskTitle}";
+            string body = $"时长 {clampedMinutes} 分钟 · 将于 {dueLocal:HH:mm:ss} 提醒";
+
+            string xmlPayload = BuildQuickTimerStartedToastXml(title, body);
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(xmlPayload);
+
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = QuickTimerTag,
+                Group = OccurrenceGroup
+            };
+
+            toast.Activated += OnToastObjectActivated;
+            toast.Failed += OnToastFailed;
+
+            _notifier.Show(toast);
+
+            await LogEventAsync(
+                category: "notification",
+                action: "quick_timer_started",
+                summary: title,
+                reminderId: QuickTimerTag,
+                details: body).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to show quick timer started toast for '{TaskTitle}'.", taskTitle);
             return false;
         }
     }
@@ -648,6 +777,48 @@ public sealed class NotificationService : IDisposable
               </visual>
               <actions>
                 <action content="查看今日待办" arguments="action=occ_open;id=catchup" activationType="foreground" />
+              </actions>
+            </toast>
+            """;
+    }
+
+    private static string BuildDailyDigestToastXml(string title, string body)
+    {
+        string escapedTitle = SecurityElement.Escape(title) ?? title;
+        string escapedBody = SecurityElement.Escape(body) ?? body;
+
+        return
+            $"""
+            <toast launch="action=occ_open;id={DailyDigestTag}" scenario="reminder">
+              <visual>
+                <binding template="ToastGeneric">
+                  <text>{escapedTitle}</text>
+                  <text>{escapedBody}</text>
+                </binding>
+              </visual>
+              <actions>
+                <action content="查看今日待办" arguments="action=occ_open;id={DailyDigestTag}" activationType="foreground" />
+              </actions>
+            </toast>
+            """;
+    }
+
+    private static string BuildQuickTimerStartedToastXml(string title, string body)
+    {
+        string escapedTitle = SecurityElement.Escape(title) ?? title;
+        string escapedBody = SecurityElement.Escape(body) ?? body;
+
+        return
+            $"""
+            <toast launch="action=occ_open;id={QuickTimerTag}">
+              <visual>
+                <binding template="ToastGeneric">
+                  <text>{escapedTitle}</text>
+                  <text>{escapedBody}</text>
+                </binding>
+              </visual>
+              <actions>
+                <action content="查看今日待办" arguments="action=occ_open;id={QuickTimerTag}" activationType="foreground" />
               </actions>
             </toast>
             """;

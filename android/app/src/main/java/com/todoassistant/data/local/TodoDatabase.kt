@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TagEntity::class,
         TaskTagEntity::class,
         SyncPeerEntity::class,
+        CalendarEventMappingEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class TodoDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class TodoDatabase : RoomDatabase() {
     abstract fun actionLogDao(): ActionLogDao
     abstract fun tagDao(): TagDao
     abstract fun syncPeerDao(): SyncPeerDao
+    abstract fun calendarEventMappingDao(): CalendarEventMappingDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -184,6 +186,24 @@ abstract class TodoDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_task_tags_local_seq` ON `task_tags` (`local_seq`)",
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `calendar_event_mappings` (
+                        `occurrence_id` TEXT NOT NULL,
+                        `calendar_id` INTEGER NOT NULL,
+                        `calendar_event_id` INTEGER NOT NULL,
+                        `synced_hash` TEXT NOT NULL,
+                        `calendar_mode` TEXT NOT NULL,
+                        `updated_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`occurrence_id`)
+                    )
+                    """.trimIndent(),
                 )
             }
         }

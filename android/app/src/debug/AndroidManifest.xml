@@ -20,5 +20,16 @@
                 <action android:name="com.todoassistant.DEBUG_SYNC" />
             </intent-filter>
         </receiver>
+
+        <!-- Debug-only exported receiver for ADB automated M3 system integration verification. -->
+        <receiver
+            android:name=".debug.DebugM3Receiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.todoassistant.DEBUG_CALENDAR_SYNC" />
+                <action android:name="com.todoassistant.DEBUG_MISSED_SUMMARY" />
+                <action android:name="com.todoassistant.DEBUG_START_LIVE_TIMER" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

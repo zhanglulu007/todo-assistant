@@ -9,6 +9,7 @@ import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.platform.ProcessStartTracker
+import com.todoassistant.platform.SystemIntegrationCoordinator
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.OccurrenceAlarmScheduler
 import com.todoassistant.reminder.ReminderNotificationHelper
@@ -38,6 +39,9 @@ class TodoAssistantApp : Application(), Configuration.Provider {
     lateinit var syncTriggerCoordinatorProvider: Provider<SyncTriggerCoordinator>
 
     @Inject
+    lateinit var systemIntegrationCoordinatorProvider: Provider<SystemIntegrationCoordinator>
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -56,6 +60,7 @@ class TodoAssistantApp : Application(), Configuration.Provider {
         val userManager = getSystemService(UserManager::class.java)
         if (userManager?.isUserUnlocked == true) {
             syncTriggerCoordinatorProvider.get().start()
+            systemIntegrationCoordinatorProvider.get().start()
             appScope.launch {
                 runCatching {
                     preferencesProvider.get().getOrCreateDeviceId()

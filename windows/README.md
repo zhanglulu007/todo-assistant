@@ -10,6 +10,9 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - **Crypto & Merge Engine** (`TodoAssistant.Core/Sync/`): `SyncCrypto` (HMAC-SHA256, AES-256-GCM, `PairingUri`), `SyncMergeEngine` (LWW + canonical SHA-256 digest), `PairingSessionManager` (5-minute single-use sessions), `SyncProtocolProcessor`, and SQLite `sync_peers` table.
   - **Server, WebSocket & UDP Discovery**: Authenticated encrypted `POST /api/v1/pair`, `/api/v1/sync/pull`, `/api/v1/sync/push`, `GET /api/v1/ws` (live `data_changed` push + `ping`/`pong`), UDP `52818` `TODOASSIST_DISCOVER 1` responder & `TODOASSIST_ONLINE` announcer on startup / sleep wake / network change, and automatic local Toast/scheduler cancellation when occurrences are completed/snoozed on Android.
   - **QR Pairing UI**: Pure-C# QR code dialog (`Net.Codecrete.QrCodeGenerator`) in **设置 → 局域网同步与配对** with countdown timer, copyable pairing URI, paired device list, and instant auto-close on pairing completion.
+- **M3 (System Integration)**:
+  - **Quiet Hours & Daily Missed Summary** (`QuietHoursEngine` + `ReminderOrchestratorService`): Configurable overnight quiet hours with optional `alarm` bypass (silently logs fires without disturbing), plus daily missed/unconfirmed digest Toast on scheduled time, startup, and sleep resume.
+  - **Enhanced System Tray**: One-click timer template submenu (`一键开始计时`) and live DND toggle (`免打扰模式`) right from the taskbar tray icon, synchronized with Settings UI.
 
 ## Build, Test & Run
 

@@ -166,3 +166,60 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
   - Keep all upcoming `nextFireAtMs` loaded in `InAppReminderScheduler`.
   - On wake from sleep (`WM_POWERBROADCAST`), run a catch-up sweep: if multiple reminders were missed while asleep, summarize overdue items in a catch-up Toast (and fire any single freshly-due item normally).
   - Global hotkey (`Alt+Shift+Space`, configurable) opens a lightweight Fluent Quick-Add window / focuses Quick-Add input.
+
+---
+
+## 5. Quiet Hours (免打扰时段) & Missed Summary Digest (错过汇总, M3)
+
+Both Android and Windows MUST implement identical Quiet Hours and Daily Missed Summary semantics and pass `spec/vectors/dnd_summary_vectors.json`.
+
+### 5.1 `QuietHoursPolicy`
+
+```json
+{
+  "enabled": false,
+  "startMinutes": 1380,
+  "endMinutes": 420,
+  "allowAlarmBypass": true
+}
+```
+- `startMinutes`, `endMinutes`: wall-clock minutes since midnight `0..1439` in the device local timezone (defaults: `23:00` = `1380` to `07:00` = `420`).
+- `allowAlarmBypass`: when `true`, main fires of `ackMode == "alarm"` tasks bypass Quiet Hours and still ring normally; deadline lead reminders do NOT bypass.
+
+#### Evaluation Rules
+1. `isInQuietHours(nowMs, timezone, policy)`:
+   - If `!policy.enabled` or `startMinutes == endMinutes`: return `false`.
+   - Convert `nowMs` to local `minuteOfDay = hour * 60 + minute` (`0..1439`) in `timezone`.
+   - If `startMinutes < endMinutes` (same-day window): `minuteOfDay >= startMinutes && minuteOfDay < endMinutes`.
+   - If `startMinutes > endMinutes` (overnight window): `minuteOfDay >= startMinutes || minuteOfDay < endMinutes`.
+2. `shouldSuppressNotification(nowMs, timezone, ackMode, isLeadReminder, policy)`:
+   - If `!isInQuietHours(nowMs, timezone, policy)`: return `false`.
+   - If `ackMode == "alarm" && !isLeadReminder && policy.allowAlarmBypass`: return `false`.
+   - Otherwise: return `true`.
+   - **Behavior when suppressed**: Still execute `ReminderStateMachine.onFire(...)` and persist the updated occurrence + `ActionLog`, and keep normal scheduling; do NOT display an audible/visible notification. Suppressed unconfirmed items are surfaced in the Daily Missed Summary Digest.
+3. `computeQuietHoursEndMs(nowMs, timezone, policy)`:
+   - If `!isInQuietHours(nowMs, timezone, policy)`: return `nowMs`.
+   - Let `(localDate, minuteOfDay)` be the local date & minute at `nowMs` in `timezone`.
+   - If `startMinutes < endMinutes`: return `combine(localDate, endMinutes, timezone)`.
+   - If `startMinutes > endMinutes`:
+     - If `minuteOfDay >= startMinutes`: return `combine(localDate + 1 day, endMinutes, timezone)`.
+     - Else: return `combine(localDate, endMinutes, timezone)`.
+
+### 5.2 `MissedSummaryPolicy`
+
+```json
+{
+  "enabled": true,
+  "summaryTimeMinutes": 510
+}
+```
+- `summaryTimeMinutes`: wall-clock minutes since midnight `0..1439` (default `08:30` = `510`).
+- `lastDigestDateIso`: local date string `"yyyy-MM-dd"` persisted per device to avoid duplicate digests on the same day.
+- `isDigestDueNow(nowMs, timezone, summaryTimeMinutes, lastDigestDateIso)`:
+  - Let `localDate` be the local calendar date at `nowMs` in `timezone`, and `todayTargetMs = combine(localDate, summaryTimeMinutes, timezone)`.
+  - Return `lastDigestDateIso != localDate.toString() && nowMs >= todayTargetMs`.
+- `computeNextDigestFireMs(nowMs, timezone, summaryTimeMinutes, lastDigestDateIso)`:
+  - Let `localDate` and `todayTargetMs = combine(localDate, summaryTimeMinutes, timezone)`.
+  - If `lastDigestDateIso != localDate.toString() && nowMs < todayTargetMs`: return `todayTargetMs`.
+  - Otherwise: return `combine(localDate + 1 day, summaryTimeMinutes, timezone)`.
+- **Eligible items**: non-deleted, non-archived occurrences that are `state == missed`, OR (`state == fired` and `scheduledAtMs <= nowMs`), OR (`state == pending` and `scheduledAtMs < startOfTodayMs`). If count > 0, emit ONE summary notification listing top titles and persist `lastDigestDateIso = localDate`.

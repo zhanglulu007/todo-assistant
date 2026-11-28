@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "quietHoursCases": [
+    {
+      "name": "overnight_before_start_not_quiet",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T22:59:00+08:00",
+      "expectInQuietHours": false,
+      "expectQuietEndIso": "2026-12-01T22:59:00+08:00"
+    },
+    {
+      "name": "overnight_at_start_boundary_quiet_until_tomorrow",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T23:00:00+08:00",
+      "expectInQuietHours": true,
+      "expectQuietEndIso": "2026-12-02T07:00:00+08:00"
+    },
+    {
+      "name": "overnight_after_midnight_quiet_until_today_end",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T02:15:00+08:00",
+      "expectInQuietHours": true,
+      "expectQuietEndIso": "2026-12-02T07:00:00+08:00"
+    },
+    {
+      "name": "overnight_at_end_boundary_not_quiet",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T07:00:00+08:00",
+      "expectInQuietHours": false,
+      "expectQuietEndIso": "2026-12-02T07:00:00+08:00"
+    },
+    {
+      "name": "same_day_nap_window_inside",
+      "policy": { "enabled": true, "startMinutes": 780, "endMinutes": 870, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T13:20:00+08:00",
+      "expectInQuietHours": true,
+      "expectQuietEndIso": "2026-12-01T14:30:00+08:00"
+    },
+    {
+      "name": "same_day_nap_window_at_end_not_quiet",
+      "policy": { "enabled": true, "startMinutes": 780, "endMinutes": 870, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T14:30:00+08:00",
+      "expectInQuietHours": false,
+      "expectQuietEndIso": "2026-12-01T14:30:00+08:00"
+    },
+    {
+      "name": "disabled_policy_never_quiet",
+      "policy": { "enabled": false, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T23:30:00+08:00",
+      "expectInQuietHours": false,
+      "expectQuietEndIso": "2026-12-01T23:30:00+08:00"
+    },
+    {
+      "name": "equal_start_and_end_never_quiet",
+      "policy": { "enabled": true, "startMinutes": 540, "endMinutes": 540, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T09:00:00+08:00",
+      "expectInQuietHours": false,
+      "expectQuietEndIso": "2026-12-01T09:00:00+08:00"
+    }
+  ],
+  "suppressionCases": [
+    {
+      "name": "notify_suppressed_in_quiet_hours",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-01T23:30:00+08:00",
+      "ackMode": "notify",
+      "isLeadReminder": false,
+      "expectSuppress": true
+    },
+    {
+      "name": "confirm_suppressed_in_quiet_hours",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T01:00:00+08:00",
+      "ackMode": "confirm",
+      "isLeadReminder": false,
+      "expectSuppress": true
+    },
+    {
+      "name": "alarm_bypasses_quiet_hours_when_allowed",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T01:00:00+08:00",
+      "ackMode": "alarm",
+      "isLeadReminder": false,
+      "expectSuppress": false
+    },
+    {
+      "name": "alarm_suppressed_when_bypass_disabled",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": false },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T01:00:00+08:00",
+      "ackMode": "alarm",
+      "isLeadReminder": false,
+      "expectSuppress": true
+    },
+    {
+      "name": "deadline_lead_on_alarm_task_still_suppressed",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "nowIso": "2026-12-02T01:00:00+08:00",
+      "ackMode": "alarm",
+      "isLeadReminder": true,
+      "expectSuppress": true
+    }
+  ],
+  "digestScheduleCases": [
+    {
+      "name": "before_summary_time_schedules_today",
+      "timezone": "Asia/Shanghai",
+      "summaryTimeMinutes": 510,
+      "lastDigestDateIso": "2026-11-30",
+      "nowIso": "2026-12-01T07:15:00+08:00",
+      "expectDueNow": false,
+      "expectNextFireIso": "2026-12-01T08:30:00+08:00"
+    },
+    {
+      "name": "after_summary_time_unsent_is_due_now_and_next_is_tomorrow",
+      "timezone": "Asia/Shanghai",
+      "summaryTimeMinutes": 510,
+      "lastDigestDateIso": "2026-11-30",
+      "nowIso": "2026-12-01T09:05:00+08:00",
+      "expectDueNow": true,
+      "expectNextFireIso": "2026-12-02T08:30:00+08:00"
+    },
+    {
+      "name": "after_summary_time_already_sent_today_not_due",
+      "timezone": "Asia/Shanghai",
+      "summaryTimeMinutes": 510,
+      "lastDigestDateIso": "2026-12-01",
+      "nowIso": "2026-12-01T09:05:00+08:00",
+      "expectDueNow": false,
+      "expectNextFireIso": "2026-12-02T08:30:00+08:00"
+    },
+    {
+      "name": "before_summary_time_already_sent_today_schedules_tomorrow",
+      "timezone": "Asia/Shanghai",
+      "summaryTimeMinutes": 510,
+      "lastDigestDateIso": "2026-12-01",
+      "nowIso": "2026-12-01T08:10:00+08:00",
+      "expectDueNow": false,
+      "expectNextFireIso": "2026-12-02T08:30:00+08:00"
+    }
+  ]
+}

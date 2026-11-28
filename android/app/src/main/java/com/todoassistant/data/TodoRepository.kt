@@ -80,6 +80,16 @@ data class TodaySnapshot(
     val todayCompleted: List<OccurrenceWithTask> = emptyList(),
 )
 
+data class TodayWidgetSnapshot(
+    val items: List<OccurrenceWithTask> = emptyList(),
+    val activeTimerCount: Int = 0,
+    val overdueCount: Int = 0,
+    val todayPendingCount: Int = 0,
+) {
+    val totalAttentionCount: Int
+        get() = activeTimerCount + overdueCount + todayPendingCount
+}
+
 sealed interface FireProcessingResult {
     data object NoOp : FireProcessingResult
     data class Handled(
@@ -122,13 +132,29 @@ class TodoRepository @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
+    private val _anyDataChangeFlow = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
     /**
      * Emits ONLY after local user/scheduler mutations (never after remote sync merges).
      */
     val localMutationFlow: SharedFlow<Unit> = _localMutationFlow.asSharedFlow()
 
+    /**
+     * Emits after BOTH local mutations AND remote sync merges, driving M3 system integrations
+     * (Calendar sync, Glance widgets, Quick Timer tile, and Live Updates countdown).
+     */
+    val anyDataChangeFlow: SharedFlow<Unit> = _anyDataChangeFlow.asSharedFlow()
+
     private fun notifyLocalMutation() {
         _localMutationFlow.tryEmit(Unit)
+        _anyDataChangeFlow.tryEmit(Unit)
+    }
+
+    private fun notifyRemoteDataChanged() {
+        _anyDataChangeFlow.tryEmit(Unit)
     }
     // -------------------------------------------------------------------------
     // Reactive Flows
@@ -280,6 +306,130 @@ class TodoRepository @Inject constructor(
         val occ = occurrenceDao.getById(occurrenceId)?.toDomain() ?: return@withContext null
         val task = taskDao.getById(occ.taskId)?.toDomain() ?: return@withContext null
         OccurrenceWithTask(occurrence = occ, task = task)
+    }
+
+    // -------------------------------------------------------------------------
+    // M3 Snapshot Queries (Missed Summary, Glance Widgets, Live Updates, Calendar)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Eligible items for Daily Missed Summary Digest per `spec/recurrence.md` §5.2:
+     * non-deleted, non-archived occurrences that are:
+     * - `state == missed`, OR
+     * - `state == fired` and `scheduledAtMs <= nowMs`, OR
+     * - `state == pending` and `scheduledAtMs < startOfTodayMs`.
+     */
+    suspend fun getMissedSummaryItems(
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): List<OccurrenceWithTask> = withContext(Dispatchers.IO) {
+        val localDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val startOfTodayMs = localDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
+        val nonDeletedOccs = occurrenceDao.getAllNonDeleted()
+
+        nonDeletedOccs.mapNotNull { entity ->
+            val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
+            val occ = entity.toDomain()
+            val eligible = when (occ.state) {
+                OccurrenceState.MISSED -> true
+                OccurrenceState.FIRED -> occ.scheduledAtMs != null && occ.scheduledAtMs <= nowMs
+                OccurrenceState.PENDING -> occ.scheduledAtMs != null && occ.scheduledAtMs < startOfTodayMs
+                OccurrenceState.SNOOZED, OccurrenceState.DONE, OccurrenceState.SKIPPED -> false
+            }
+            if (eligible) OccurrenceWithTask(occurrence = occ, task = task) else null
+        }.sortedBy { it.occurrence.scheduledAtMs ?: it.occurrence.lastFiredAtMs ?: Long.MAX_VALUE }
+    }
+
+    suspend fun getTodayWidgetSnapshot(
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): TodayWidgetSnapshot = withContext(Dispatchers.IO) {
+        val localDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val (dayStartMs, dayEndMs) = localDayBoundsMs(localDate, zoneId)
+        val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
+        val nonDeletedOccs = occurrenceDao.getAllNonDeleted()
+
+        val activeTimers = ArrayList<OccurrenceWithTask>()
+        val overdueOrMissed = ArrayList<OccurrenceWithTask>()
+        val todayPending = ArrayList<OccurrenceWithTask>()
+
+        for (entity in nonDeletedOccs) {
+            val task = activeTasksById[entity.taskId] ?: continue
+            val occ = entity.toDomain()
+            val item = OccurrenceWithTask(occurrence = occ, task = task)
+            val scheduled = occ.scheduledAtMs
+
+            if (task.triggerType == TriggerType.TIMER) {
+                when (occ.state) {
+                    OccurrenceState.PENDING, OccurrenceState.FIRED, OccurrenceState.SNOOZED -> activeTimers.add(item)
+                    OccurrenceState.MISSED -> overdueOrMissed.add(item)
+                    OccurrenceState.DONE, OccurrenceState.SKIPPED -> Unit
+                }
+                continue
+            }
+
+            if (task.triggerType == TriggerType.INBOX) continue
+
+            when (occ.state) {
+                OccurrenceState.DONE, OccurrenceState.SKIPPED -> Unit
+                OccurrenceState.MISSED -> overdueOrMissed.add(item)
+                OccurrenceState.PENDING, OccurrenceState.FIRED, OccurrenceState.SNOOZED -> {
+                    val effectiveMs = occ.snoozeUntilMs ?: scheduled ?: continue
+                    when {
+                        scheduled != null && scheduled < dayStartMs -> overdueOrMissed.add(item)
+                        effectiveMs in dayStartMs until dayEndMs || (scheduled != null && scheduled in dayStartMs until dayEndMs) -> {
+                            todayPending.add(item)
+                        }
+                    }
+                }
+            }
+        }
+
+        val sortedTimers = activeTimers.sortedBy { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE }
+        val sortedOverdue = overdueOrMissed.sortedBy { it.occurrence.scheduledAtMs ?: Long.MAX_VALUE }
+        val sortedToday = todayPending.sortedWith(
+            compareBy<OccurrenceWithTask>(
+                { if (it.occurrence.state == OccurrenceState.FIRED) 0 else 1 },
+                { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE },
+            ),
+        )
+
+        val prioritized = (sortedTimers + sortedOverdue + sortedToday).take(6)
+        TodayWidgetSnapshot(
+            items = prioritized,
+            activeTimerCount = sortedTimers.size,
+            overdueCount = sortedOverdue.size,
+            todayPendingCount = sortedToday.size,
+        )
+    }
+
+    suspend fun getTimerTemplatesSnapshot(): List<Task> = withContext(Dispatchers.IO) {
+        taskDao.getTimerTemplates().map { it.toDomain() }
+    }
+
+    suspend fun getActiveTimersSnapshot(): List<OccurrenceWithTask> = withContext(Dispatchers.IO) {
+        val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
+        occurrenceDao.getAllNonDeleted().mapNotNull { entity ->
+            val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
+            if (task.triggerType != TriggerType.TIMER) return@mapNotNull null
+            val occ = entity.toDomain()
+            if (occ.state.isTerminal) return@mapNotNull null
+            OccurrenceWithTask(occurrence = occ, task = task)
+        }.sortedBy { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE }
+    }
+
+    suspend fun getCalendarSyncCandidates(horizonMs: Long): List<OccurrenceWithTask> = withContext(Dispatchers.IO) {
+        val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
+        occurrenceDao.getAllNonDeleted().mapNotNull { entity ->
+            val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
+            if (task.calendarMode == CalendarMode.OFF) return@mapNotNull null
+            val occ = entity.toDomain()
+            if (occ.state.isTerminal) return@mapNotNull null
+            val scheduled = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: return@mapNotNull null
+            if (scheduled > horizonMs) return@mapNotNull null
+            OccurrenceWithTask(occurrence = occ, task = task)
+        }.sortedBy { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE }
     }
 
     // -------------------------------------------------------------------------
@@ -1380,6 +1530,7 @@ class TodoRepository @Inject constructor(
         }
         if (outcome.appliedCount > 0) {
             alarmScheduler.syncAllAlarms(nowMs)
+            notifyRemoteDataChanged()
         }
 
         outcome

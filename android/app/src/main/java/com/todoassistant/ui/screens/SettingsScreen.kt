@@ -1,6 +1,9 @@
 package com.todoassistant.ui.screens
 
+import android.Manifest
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,12 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsPaused
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Sync
@@ -45,9 +53,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,29 +71,45 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.todoassistant.BuildConfig
+import com.todoassistant.calendar.CalendarSyncManager
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
+import com.todoassistant.domain.MissedSummaryPolicy
+import com.todoassistant.domain.QuietHoursPolicy
 import com.todoassistant.domain.SyncUiState
+import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.StatusPill
 import com.todoassistant.ui.components.TodoFormatting
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private enum class SettingsTimePickerTarget {
+    QUIET_START,
+    QUIET_END,
+    SUMMARY_TIME,
+}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferencesRepository: DevicePreferencesRepository,
     private val syncEngine: SyncEngine,
+    private val calendarSyncManager: CalendarSyncManager,
+    private val missedSummaryScheduler: MissedSummaryScheduler,
 ) : ViewModel() {
     val deviceId: StateFlow<String?> = preferencesRepository.deviceIdFlow.stateIn(
         scope = viewModelScope,
@@ -96,6 +123,46 @@ class SettingsViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = DefaultReminderSettings(),
         )
+
+    val calendarSyncEnabled: StateFlow<Boolean> =
+        preferencesRepository.calendarSyncEnabledFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = true,
+        )
+
+    val calendarMappedCount: StateFlow<Int> =
+        calendarSyncManager.observeMappedCount().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = 0,
+        )
+
+    private val _calendarHasPermission = MutableStateFlow(calendarSyncManager.hasCalendarPermissions())
+    val calendarHasPermission: StateFlow<Boolean> = _calendarHasPermission.asStateFlow()
+
+    private val _calendarBusy = MutableStateFlow(false)
+    val calendarBusy: StateFlow<Boolean> = _calendarBusy.asStateFlow()
+
+    private val _calendarFeedback = MutableStateFlow<String?>(null)
+    val calendarFeedback: StateFlow<String?> = _calendarFeedback.asStateFlow()
+
+    val quietHoursPolicy: StateFlow<QuietHoursPolicy> =
+        preferencesRepository.quietHoursPolicyFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = QuietHoursPolicy.DEFAULT,
+        )
+
+    val missedSummaryPolicy: StateFlow<MissedSummaryPolicy> =
+        preferencesRepository.missedSummaryPolicyFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = MissedSummaryPolicy.DEFAULT,
+        )
+
+    private val _summaryFeedback = MutableStateFlow<String?>(null)
+    val summaryFeedback: StateFlow<String?> = _summaryFeedback.asStateFlow()
 
     val syncState: StateFlow<SyncUiState> = syncEngine.uiState
 
@@ -121,6 +188,105 @@ class SettingsViewModel @Inject constructor(
 
     fun setDefaultCalendarMode(mode: CalendarMode) {
         viewModelScope.launch { preferencesRepository.setDefaultCalendarMode(mode) }
+    }
+
+    fun refreshCalendarPermission() {
+        _calendarHasPermission.value = calendarSyncManager.hasCalendarPermissions()
+    }
+
+    fun onCalendarPermissionsResult(granted: Boolean) {
+        refreshCalendarPermission()
+        if (granted) {
+            _calendarFeedback.value = "日历权限已授权，正在同步…"
+            syncCalendarNow()
+        } else {
+            _calendarFeedback.value = "未授予日历读写权限，无法写入系统日历"
+        }
+    }
+
+    fun setCalendarSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setCalendarSyncEnabled(enabled)
+            if (enabled && calendarSyncManager.hasCalendarPermissions()) {
+                syncCalendarNow()
+            } else if (!enabled) {
+                _calendarFeedback.value = "已暂停自动同步到系统日历"
+            }
+        }
+    }
+
+    fun syncCalendarNow() {
+        viewModelScope.launch {
+            if (_calendarBusy.value) return@launch
+            _calendarBusy.value = true
+            try {
+                refreshCalendarPermission()
+                val res = calendarSyncManager.syncAllToCalendar()
+                _calendarFeedback.value = when {
+                    !res.permissionGranted -> "请先授予日历读写权限"
+                    !res.enabled -> "系统日历自动同步已关闭"
+                    res.error != null -> "同步失败：${res.error}"
+                    else -> "同步完成：新增 ${res.created} · 更新 ${res.updated} · 清理 ${res.deleted}（共 ${res.totalMapped} 条）"
+                }
+            } finally {
+                _calendarBusy.value = false
+            }
+        }
+    }
+
+    fun clearCalendarEvents() {
+        viewModelScope.launch {
+            if (_calendarBusy.value) return@launch
+            _calendarBusy.value = true
+            try {
+                refreshCalendarPermission()
+                val res = calendarSyncManager.clearAllCalendarEvents()
+                _calendarFeedback.value = if (res.permissionGranted) {
+                    "已清除 ${res.deleted} 条系统日历事件"
+                } else {
+                    "已清空本地映射记录（未授权系统日历权限）"
+                }
+            } finally {
+                _calendarBusy.value = false
+            }
+        }
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setQuietHoursEnabled(enabled) }
+    }
+
+    fun setQuietHoursRange(startMinutes: Int, endMinutes: Int) {
+        viewModelScope.launch { preferencesRepository.setQuietHoursRange(startMinutes, endMinutes) }
+    }
+
+    fun setQuietHoursAllowAlarmBypass(allow: Boolean) {
+        viewModelScope.launch { preferencesRepository.setQuietHoursAllowAlarmBypass(allow) }
+    }
+
+    fun setMissedSummaryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setMissedSummaryEnabled(enabled)
+            missedSummaryScheduler.scheduleNextDigest()
+        }
+    }
+
+    fun setMissedSummaryTimeMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setMissedSummaryTimeMinutes(minutes)
+            missedSummaryScheduler.scheduleNextDigest()
+        }
+    }
+
+    fun triggerMissedSummaryTest() {
+        viewModelScope.launch {
+            val result = missedSummaryScheduler.triggerDigestNow(force = true)
+            _summaryFeedback.value = if (result.posted) {
+                "已发送汇总通知（包含 ${result.itemCount} 项未确认/错过提醒）"
+            } else {
+                "当前暂无未确认、已错过或昨日逾期的待办，未发送汇总通知"
+            }
+        }
     }
 
     fun syncNow() {
@@ -156,10 +322,31 @@ fun SettingsScreen(
     val deviceId by viewModel.deviceId.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.defaultReminderSettings.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val calendarSyncEnabled by viewModel.calendarSyncEnabled.collectAsStateWithLifecycle()
+    val calendarMappedCount by viewModel.calendarMappedCount.collectAsStateWithLifecycle()
+    val calendarHasPermission by viewModel.calendarHasPermission.collectAsStateWithLifecycle()
+    val calendarBusy by viewModel.calendarBusy.collectAsStateWithLifecycle()
+    val calendarFeedback by viewModel.calendarFeedback.collectAsStateWithLifecycle()
+    val quietHoursPolicy by viewModel.quietHoursPolicy.collectAsStateWithLifecycle()
+    val missedSummaryPolicy by viewModel.missedSummaryPolicy.collectAsStateWithLifecycle()
+    val summaryFeedback by viewModel.summaryFeedback.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var showManualEndpointDialog by remember { mutableStateOf(false) }
     var showUnpairConfirmDialog by remember { mutableStateOf(false) }
+    var activeTimePickerTarget by remember { mutableStateOf<SettingsTimePickerTarget?>(null) }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val allGranted = results[Manifest.permission.READ_CALENDAR] == true &&
+            results[Manifest.permission.WRITE_CALENDAR] == true
+        viewModel.onCalendarPermissionsResult(allGranted)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshCalendarPermission()
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -185,6 +372,46 @@ fun SettingsScreen(
                     onSyncNow = viewModel::syncNow,
                     onEditManualEndpoint = { showManualEndpointDialog = true },
                     onRequestUnpair = { showUnpairConfirmDialog = true },
+                )
+            }
+
+            // M3: System Calendar Integration Card
+            item(key = "calendar_integration_card") {
+                CalendarIntegrationSettingsCard(
+                    hasPermission = calendarHasPermission,
+                    enabled = calendarSyncEnabled,
+                    mappedCount = calendarMappedCount,
+                    isBusy = calendarBusy,
+                    feedback = calendarFeedback,
+                    onRequestPermission = {
+                        calendarPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_CALENDAR,
+                                Manifest.permission.WRITE_CALENDAR,
+                            ),
+                        )
+                    },
+                    onToggleEnabled = viewModel::setCalendarSyncEnabled,
+                    onSyncNow = viewModel::syncCalendarNow,
+                    onClearEvents = viewModel::clearCalendarEvents,
+                )
+            }
+
+            // M3: Quiet Hours & Daily Missed Summary Card
+            item(key = "quiet_hours_summary_card") {
+                QuietHoursAndSummaryCard(
+                    quietHoursPolicy = quietHoursPolicy,
+                    missedSummaryPolicy = missedSummaryPolicy,
+                    summaryFeedback = summaryFeedback,
+                    onToggleQuietHours = viewModel::setQuietHoursEnabled,
+                    onSelectQuietPreset = { start, end -> viewModel.setQuietHoursRange(start, end) },
+                    onPickQuietStart = { activeTimePickerTarget = SettingsTimePickerTarget.QUIET_START },
+                    onPickQuietEnd = { activeTimePickerTarget = SettingsTimePickerTarget.QUIET_END },
+                    onToggleAlarmBypass = viewModel::setQuietHoursAllowAlarmBypass,
+                    onToggleMissedSummary = viewModel::setMissedSummaryEnabled,
+                    onSelectSummaryTime = viewModel::setMissedSummaryTimeMinutes,
+                    onPickSummaryTime = { activeTimePickerTarget = SettingsTimePickerTarget.SUMMARY_TIME },
+                    onTestSummaryNow = viewModel::triggerMissedSummaryTest,
                 )
             }
 
@@ -267,7 +494,7 @@ fun SettingsScreen(
                         HorizontalDivider()
 
                         Text(
-                            text = "默认系统日历策略（M3）",
+                            text = "新建待办默认日历策略",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -366,6 +593,33 @@ fun SettingsScreen(
         }
     }
 
+    activeTimePickerTarget?.let { target ->
+        val (dialogTitle, initialMinutes) = when (target) {
+            SettingsTimePickerTarget.QUIET_START -> "免打扰开始时间" to quietHoursPolicy.startMinutes
+            SettingsTimePickerTarget.QUIET_END -> "免打扰结束时间" to quietHoursPolicy.endMinutes
+            SettingsTimePickerTarget.SUMMARY_TIME -> "每日错过汇总时间" to missedSummaryPolicy.summaryTimeMinutes
+        }
+        SettingsTimePickerDialog(
+            title = dialogTitle,
+            initialMinutes = initialMinutes,
+            onDismiss = { activeTimePickerTarget = null },
+            onConfirm = { pickedMinutes ->
+                when (target) {
+                    SettingsTimePickerTarget.QUIET_START -> {
+                        viewModel.setQuietHoursRange(pickedMinutes, quietHoursPolicy.endMinutes)
+                    }
+                    SettingsTimePickerTarget.QUIET_END -> {
+                        viewModel.setQuietHoursRange(quietHoursPolicy.startMinutes, pickedMinutes)
+                    }
+                    SettingsTimePickerTarget.SUMMARY_TIME -> {
+                        viewModel.setMissedSummaryTimeMinutes(pickedMinutes)
+                    }
+                }
+                activeTimePickerTarget = null
+            },
+        )
+    }
+
     if (showManualEndpointDialog) {
         ManualEndpointDialog(
             initialEndpoint = syncState.manualEndpoint.orEmpty(),
@@ -410,6 +664,371 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+@Composable
+private fun CalendarIntegrationSettingsCard(
+    hasPermission: Boolean,
+    enabled: Boolean,
+    mappedCount: Int,
+    isBusy: Boolean,
+    feedback: String?,
+    onRequestPermission: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSyncNow: () -> Unit,
+    onClearEvents: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "系统日历集成",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                StatusPill(
+                    text = if (hasPermission) "已授权" else "未授权",
+                    containerColor = if (hasPermission) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
+                    contentColor = if (hasPermission) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    },
+                )
+            }
+
+            Text(
+                text = "将未来 30 天内启用了日历显示的待办映射到独立本地日历「待办助手」（不写入外部云日历）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (!hasPermission) {
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("授予系统日历读写权限")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "启用系统日历自动映射",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "当前已同步 $mappedCount 个日历日程",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onSyncNow,
+                    enabled = !isBusy && hasPermission && enabled,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("立即同步日历")
+                }
+                OutlinedButton(
+                    onClick = onClearEvents,
+                    enabled = !isBusy,
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text("清除日历事件")
+                }
+            }
+
+            if (!feedback.isNullOrBlank()) {
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuietHoursAndSummaryCard(
+    quietHoursPolicy: QuietHoursPolicy,
+    missedSummaryPolicy: MissedSummaryPolicy,
+    summaryFeedback: String?,
+    onToggleQuietHours: (Boolean) -> Unit,
+    onSelectQuietPreset: (startMinutes: Int, endMinutes: Int) -> Unit,
+    onPickQuietStart: () -> Unit,
+    onPickQuietEnd: () -> Unit,
+    onToggleAlarmBypass: (Boolean) -> Unit,
+    onToggleMissedSummary: (Boolean) -> Unit,
+    onSelectSummaryTime: (Int) -> Unit,
+    onPickSummaryTime: () -> Unit,
+    onTestSummaryNow: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bedtime,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "免打扰与每日错过汇总",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "开启免打扰时段",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "时段内静默通知弹窗，未确认事项纳入次日汇总",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = quietHoursPolicy.enabled,
+                    onCheckedChange = onToggleQuietHours,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onPickQuietStart,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.AccessTime, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("开始 ${TodoFormatting.formatTimeOfDay(quietHoursPolicy.startMinutes)}")
+                }
+                OutlinedButton(
+                    onClick = onPickQuietEnd,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.AccessTime, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("结束 ${TodoFormatting.formatTimeOfDay(quietHoursPolicy.endMinutes)}")
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    Triple("23:00 - 07:00", 23 * 60, 7 * 60),
+                    Triple("22:30 - 07:30", 22 * 60 + 30, 7 * 60 + 30),
+                    Triple("午休 13:00 - 14:30", 13 * 60, 14 * 60 + 30),
+                ).forEach { (label, start, end) ->
+                    FilterChip(
+                        selected = quietHoursPolicy.startMinutes == start && quietHoursPolicy.endMinutes == end,
+                        onClick = { onSelectQuietPreset(start, end) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "强提醒穿透免打扰",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "强提醒主到点时依然正常响铃（截止提前预警不穿透）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = quietHoursPolicy.allowAlarmBypass,
+                    onCheckedChange = onToggleAlarmBypass,
+                )
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "每日错过提醒汇总",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "每天定时推送一条汇总通知，列出未确认、已错过与昨日逾期事项",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = missedSummaryPolicy.enabled,
+                    onCheckedChange = onToggleMissedSummary,
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(8 * 60 to "08:00", 8 * 60 + 30 to "08:30", 9 * 60 to "09:00").forEach { (minutes, label) ->
+                    FilterChip(
+                        selected = missedSummaryPolicy.summaryTimeMinutes == minutes,
+                        onClick = { onSelectSummaryTime(minutes) },
+                        label = { Text(label) },
+                    )
+                }
+                OutlinedButton(onClick = onPickSummaryTime) {
+                    Icon(Icons.Rounded.AccessTime, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text("自定义 ${TodoFormatting.formatTimeOfDay(missedSummaryPolicy.summaryTimeMinutes)}")
+                }
+            }
+
+            FilledTonalButton(
+                onClick = onTestSummaryNow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.NotificationsPaused, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("立即测试汇总通知")
+            }
+
+            if (!summaryFeedback.isNullOrBlank()) {
+                Text(
+                    text = summaryFeedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTimePickerDialog(
+    title: String,
+    initialMinutes: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val clamped = initialMinutes.coerceIn(0, 1439)
+    val state = rememberTimePickerState(
+        initialHour = clamped / 60,
+        initialMinute = clamped % 60,
+        is24Hour = true,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            TimePicker(state = state)
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(state.hour * 60 + state.minute) }) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
+using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -14,6 +15,7 @@ namespace TodoAssistant.App.Views;
 public sealed partial class SettingsPage : Page
 {
     private readonly SyncProtocolProcessor _syncProcessor;
+    private readonly SettingsStore _settingsStore;
     private ContentDialog? _activePairingDialog;
 
     public SettingsViewModel ViewModel { get; }
@@ -22,6 +24,7 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = App.Services.GetRequiredService<SettingsViewModel>();
         _syncProcessor = App.Services.GetRequiredService<SyncProtocolProcessor>();
+        _settingsStore = App.Services.GetRequiredService<SettingsStore>();
         InitializeComponent();
     }
 
@@ -37,6 +40,7 @@ public sealed partial class SettingsPage : Page
         _syncProcessor.PeerPaired += OnPeerPaired;
         _syncProcessor.RemoteSyncMerged += OnSyncActivity;
         _syncProcessor.SyncPullServed += OnSyncActivity;
+        _settingsStore.SettingsSaved += OnSettingsSaved;
 
         ViewModel.SyncFromState();
         await ViewModel.LoadPairedDevicesAsync();
@@ -48,6 +52,12 @@ public sealed partial class SettingsPage : Page
         _syncProcessor.PeerPaired -= OnPeerPaired;
         _syncProcessor.RemoteSyncMerged -= OnSyncActivity;
         _syncProcessor.SyncPullServed -= OnSyncActivity;
+        _settingsStore.SettingsSaved -= OnSettingsSaved;
+    }
+
+    private void OnSettingsSaved(object? sender, AppSettings e)
+    {
+        DispatcherQueue.TryEnqueue(() => ViewModel.SyncFromState());
     }
 
     private void OnPeerPaired(object? sender, PeerPairedEventArgs e)

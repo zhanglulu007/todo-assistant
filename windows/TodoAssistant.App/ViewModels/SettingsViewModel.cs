@@ -28,6 +28,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly GlobalHotkeyService _hotkeyService;
     private readonly PairingSessionManager _pairingManager;
     private readonly LanSyncServerService _lanServer;
+    private readonly ReminderOrchestratorService _orchestrator;
 
     private bool _suppressChanges;
 
@@ -57,6 +58,27 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial int DefaultCalendarModeIndex { get; set; } // 0=off, 1=display, 2=remind
+
+    [ObservableProperty]
+    public partial bool QuietHoursEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial TimeSpan QuietHoursStartTime { get; set; }
+
+    [ObservableProperty]
+    public partial TimeSpan QuietHoursEndTime { get; set; }
+
+    [ObservableProperty]
+    public partial bool QuietHoursAllowAlarmBypass { get; set; }
+
+    [ObservableProperty]
+    public partial bool MissedSummaryEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial TimeSpan MissedSummaryTime { get; set; }
+
+    [ObservableProperty]
+    public partial string QuietHoursWindowSummary { get; set; }
 
     [ObservableProperty]
     public partial string StatusMessage { get; set; }
@@ -92,7 +114,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         GlobalHotkeyService hotkeyService,
         DiagnosticsState diagnostics,
         PairingSessionManager pairingManager,
-        LanSyncServerService lanServer)
+        LanSyncServerService lanServer,
+        ReminderOrchestratorService orchestrator)
     {
         _autostart = autostart;
         _settingsStore = settingsStore;
@@ -102,10 +125,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         _hotkeyService = hotkeyService;
         _pairingManager = pairingManager;
         _lanServer = lanServer;
+        _orchestrator = orchestrator;
         Diagnostics = diagnostics;
 
         AutostartCommandPreview = string.Empty;
         HotkeyStatusText = hotkeyService.StatusText;
+        QuietHoursWindowSummary = string.Empty;
         StatusMessage = string.Empty;
         PairingSuccessMessage = string.Empty;
         HasNoPairedDevices = true;
@@ -139,6 +164,14 @@ public sealed partial class SettingsViewModel : ObservableObject
                 CalendarMode.Remind => 2,
                 _ => 1
             };
+
+            QuietHoursEnabled = _settings.QuietHoursEnabled;
+            QuietHoursStartTime = MinutesToTimeSpan(_settings.QuietHoursStartMinutes);
+            QuietHoursEndTime = MinutesToTimeSpan(_settings.QuietHoursEndMinutes);
+            QuietHoursAllowAlarmBypass = _settings.QuietHoursAllowAlarmBypass;
+            MissedSummaryEnabled = _settings.MissedSummaryEnabled;
+            MissedSummaryTime = MinutesToTimeSpan(_settings.MissedSummaryTimeMinutes);
+            UpdateQuietHoursWindowSummary();
 
             int effectiveTcp = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
             EffectivePortSummary = $"TCP {effectiveTcp} · UDP {_settings.UdpDiscoveryPort}";
@@ -338,6 +371,81 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowStatus($"已保存默认日历同步模式：{mode.ToDisplayName()}（M3 同步时生效）。");
     }
 
+    partial void OnQuietHoursEnabledChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.QuietHoursEnabled = value;
+        _settingsStore.Save(_settings);
+        UpdateQuietHoursWindowSummary();
+        ShowStatus(value
+            ? $"已开启免打扰时段（{FormatMinutes(_settings.QuietHoursStartMinutes)} – {FormatMinutes(_settings.QuietHoursEndMinutes)}）。"
+            : "已关闭免打扰时段。");
+    }
+
+    partial void OnQuietHoursStartTimeChanged(TimeSpan value)
+    {
+        if (_suppressChanges) return;
+        int minutes = TimeSpanToMinutes(value);
+        if (_settings.QuietHoursStartMinutes == minutes) return;
+        _settings.QuietHoursStartMinutes = minutes;
+        _settingsStore.Save(_settings);
+        UpdateQuietHoursWindowSummary();
+        ShowStatus($"已保存免打扰开始时间：{FormatMinutes(minutes)}。");
+    }
+
+    partial void OnQuietHoursEndTimeChanged(TimeSpan value)
+    {
+        if (_suppressChanges) return;
+        int minutes = TimeSpanToMinutes(value);
+        if (_settings.QuietHoursEndMinutes == minutes) return;
+        _settings.QuietHoursEndMinutes = minutes;
+        _settingsStore.Save(_settings);
+        UpdateQuietHoursWindowSummary();
+        ShowStatus($"已保存免打扰结束时间：{FormatMinutes(minutes)}。");
+    }
+
+    partial void OnQuietHoursAllowAlarmBypassChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.QuietHoursAllowAlarmBypass = value;
+        _settingsStore.Save(_settings);
+        UpdateQuietHoursWindowSummary();
+        ShowStatus(value
+            ? "已允许强提醒（闹钟级）穿透免打扰时段。"
+            : "免打扰时段内将静默包括强提醒在内的所有通知。");
+    }
+
+    partial void OnMissedSummaryEnabledChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.MissedSummaryEnabled = value;
+        _settingsStore.Save(_settings);
+        _orchestrator.RefreshDigestSchedule();
+        ShowStatus(value
+            ? $"已开启每日错过/未确认汇总（每日 {FormatMinutes(_settings.MissedSummaryTimeMinutes)} 推送）。"
+            : "已关闭每日错过/未确认汇总。");
+    }
+
+    partial void OnMissedSummaryTimeChanged(TimeSpan value)
+    {
+        if (_suppressChanges) return;
+        int minutes = TimeSpanToMinutes(value);
+        if (_settings.MissedSummaryTimeMinutes == minutes) return;
+        _settings.MissedSummaryTimeMinutes = minutes;
+        _settingsStore.Save(_settings);
+        _orchestrator.RefreshDigestSchedule();
+        ShowStatus($"已保存每日汇总推送时间：{FormatMinutes(minutes)}。");
+    }
+
+    [RelayCommand]
+    private async Task TriggerMissedSummaryTestAsync()
+    {
+        (_, _, string message) = await _orchestrator
+            .TriggerMissedSummaryNowAsync(allowEmptyTest: true)
+            .ConfigureAwait(false);
+        Diagnostics.RunOnUi(() => ShowStatus(message));
+    }
+
     [RelayCommand]
     private void OpenQuickAddTest()
     {
@@ -381,6 +489,41 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         StatusMessage = message;
         IsStatusOpen = true;
+    }
+
+    private void UpdateQuietHoursWindowSummary()
+    {
+        string start = FormatMinutes(_settings.QuietHoursStartMinutes);
+        string end = FormatMinutes(_settings.QuietHoursEndMinutes);
+        if (!_settings.QuietHoursEnabled)
+        {
+            QuietHoursWindowSummary = $"当前未开启免打扰（预设时段：{start} – {end}）";
+        }
+        else if (_settings.QuietHoursStartMinutes == _settings.QuietHoursEndMinutes)
+        {
+            QuietHoursWindowSummary = "开始与结束时间相同，免打扰时段不会生效，请设置不同时间。";
+        }
+        else
+        {
+            string nextDayPrefix = _settings.QuietHoursStartMinutes > _settings.QuietHoursEndMinutes ? "次日 " : string.Empty;
+            string bypassText = _settings.QuietHoursAllowAlarmBypass ? "允许强提醒穿透" : "全部提醒均静默";
+            QuietHoursWindowSummary = $"已生效：{start} – {nextDayPrefix}{end}（{bypassText}）";
+        }
+    }
+
+    private static TimeSpan MinutesToTimeSpan(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, 0, 1439);
+        return new TimeSpan(clamped / 60, clamped % 60, 0);
+    }
+
+    private static int TimeSpanToMinutes(TimeSpan time) =>
+        Math.Clamp(time.Hours * 60 + time.Minutes, 0, 1439);
+
+    private static string FormatMinutes(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, 0, 1439);
+        return $"{clamped / 60:D2}:{clamped % 60:D2}";
     }
 
     private static PairedDeviceDisplayItem ToDisplayItem(SyncPeerRecord peer)
