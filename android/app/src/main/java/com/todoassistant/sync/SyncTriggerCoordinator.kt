@@ -126,19 +126,31 @@ class SyncTriggerCoordinator @Inject constructor(
     private fun startUdpOnlineListener() {
         if (udpOnlineJob?.isActive == true) return
         udpOnlineJob = appScope.launch {
+            var lastEndpointKey: String? = null
+            var lastHandledAtMs = 0L
+
             udpDiscoveryClient.observeOnlineAnnouncements().collect { announcement ->
                 val peer = syncEngine.getPrimaryPeerEntity() ?: return@collect
                 if (announcement.serverDeviceId == peer.serverDeviceId) {
+                    val endpoint = EndpointResolver.formatEndpoint(announcement.host, announcement.port)
+                    val key = "${announcement.serverDeviceId}|$endpoint"
+                    val nowMs = System.currentTimeMillis()
+                    if (key == lastEndpointKey && (nowMs - lastHandledAtMs) < UDP_ONLINE_THROTTLE_MS) {
+                        return@collect
+                    }
+                    lastEndpointKey = key
+                    lastHandledAtMs = nowMs
+
                     Log.i(
                         TAG,
-                        "Paired PC announced online @ ${announcement.host}:${announcement.port}; syncing now",
+                        "Paired PC announced online @ $endpoint; syncing now",
                     )
                     syncEngine.recordOnlineEndpoint(
                         serverDeviceId = announcement.serverDeviceId,
                         host = announcement.host,
                         port = announcement.port,
                     )
-                    webSocketManager.reconnectNow()
+                    webSocketManager.ensureConnected(endpoint)
                     syncEngine.syncNow("udp_online")
                 }
             }
@@ -162,5 +174,6 @@ class SyncTriggerCoordinator @Inject constructor(
         private const val TAG = "TodoSyncTriggers"
         private const val LOCAL_MUTATION_DEBOUNCE_MS = 2_000L
         private const val NETWORK_CHANGE_DEBOUNCE_MS = 1_000L
+        private const val UDP_ONLINE_THROTTLE_MS = 3_000L
     }
 }

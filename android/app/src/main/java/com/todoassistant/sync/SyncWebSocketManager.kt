@@ -41,6 +41,7 @@ class SyncWebSocketManager @Inject constructor(
 
     private var connectionLoopJob: Job? = null
     private var activeWebSocket: WebSocket? = null
+    private var activeEndpoint: String? = null
     private var heartbeatJob: Job? = null
 
     fun ensurePeerObserverStarted() {
@@ -77,6 +78,18 @@ class SyncWebSocketManager @Inject constructor(
     }
 
     @Synchronized
+    fun ensureConnected(targetEndpoint: String? = null) {
+        if (!isForeground.get()) return
+        if (syncEngine.uiState.value.wsConnected &&
+            activeWebSocket != null &&
+            (targetEndpoint == null || targetEndpoint == activeEndpoint)
+        ) {
+            return
+        }
+        restartConnectionLoop()
+    }
+
+    @Synchronized
     private fun restartConnectionLoop() {
         stopConnectionLocked("reconnect")
         if (!isForeground.get()) return
@@ -93,6 +106,7 @@ class SyncWebSocketManager @Inject constructor(
         heartbeatJob = null
         activeWebSocket?.close(1000, reason)
         activeWebSocket = null
+        activeEndpoint = null
         syncEngine.setWsConnected(false)
     }
 
@@ -112,6 +126,7 @@ class SyncWebSocketManager @Inject constructor(
             }
 
             val (host, port) = target
+            val formattedEndpoint = EndpointResolver.formatEndpoint(host, port)
             val closedSignal = CompletableDeferred<Boolean>()
             val openedOk = AtomicBoolean(false)
 
@@ -127,7 +142,10 @@ class SyncWebSocketManager @Inject constructor(
                 listener = object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         openedOk.set(true)
-                        syncEngine.setWsConnected(true)
+                        if (activeWebSocket === webSocket) {
+                            activeEndpoint = formattedEndpoint
+                            syncEngine.setWsConnected(true)
+                        }
                         Log.i(TAG, "WS connected to $host:$port")
                         startHeartbeat(webSocket)
                     }
@@ -142,30 +160,38 @@ class SyncWebSocketManager @Inject constructor(
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         Log.i(TAG, "WS closed code=$code reason=$reason")
-                        syncEngine.setWsConnected(false)
-                        heartbeatJob?.cancel()
+                        if (activeWebSocket === webSocket) {
+                            activeEndpoint = null
+                            syncEngine.setWsConnected(false)
+                            heartbeatJob?.cancel()
+                        }
                         closedSignal.complete(openedOk.get())
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         Log.w(TAG, "WS failure: ${t.message} (http=${response?.code})")
-                        syncEngine.setWsConnected(false)
-                        heartbeatJob?.cancel()
+                        if (activeWebSocket === webSocket) {
+                            activeEndpoint = null
+                            syncEngine.setWsConnected(false)
+                            heartbeatJob?.cancel()
+                        }
                         closedSignal.complete(openedOk.get())
                     }
                 },
             )
             activeWebSocket = ws
+            activeEndpoint = formattedEndpoint
 
             val wasConnected = try {
                 closedSignal.await()
             } finally {
-                heartbeatJob?.cancel()
-                heartbeatJob = null
                 if (activeWebSocket === ws) {
+                    heartbeatJob?.cancel()
+                    heartbeatJob = null
                     activeWebSocket = null
+                    activeEndpoint = null
+                    syncEngine.setWsConnected(false)
                 }
-                syncEngine.setWsConnected(false)
             }
 
             if (!isForeground.get()) break

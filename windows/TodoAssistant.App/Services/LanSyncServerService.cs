@@ -510,6 +510,18 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 
         using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
         var client = new ConnectedWsClient(Guid.NewGuid(), auth.Peer.DeviceId, auth.Peer.DeviceName, socket);
+
+        // Supersede any stale connection from the same peer device so each device keeps a single live socket.
+        foreach (ConnectedWsClient existing in _wsClients.Values)
+        {
+            if (string.Equals(existing.DeviceId, client.DeviceId, StringComparison.Ordinal) &&
+                existing.ConnectionId != client.ConnectionId &&
+                _wsClients.TryRemove(existing.ConnectionId, out _))
+            {
+                _ = CloseSingleWebSocketAsync(existing, "Superseded by newer connection", CancellationToken.None);
+            }
+        }
+
         _wsClients[client.ConnectionId] = client;
         UpdateWsClientCountUi();
 
