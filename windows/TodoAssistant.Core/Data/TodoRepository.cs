@@ -1,0 +1,2072 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using TodoAssistant.Core.Clock;
+using TodoAssistant.Core.Identity;
+using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
+
+namespace TodoAssistant.Core.Data;
+
+public sealed record OccurrenceActionResult(
+    Occurrence UpdatedOccurrence,
+    Occurrence? NextIntervalOccurrence = null);
+
+public sealed record TodayViewData(
+    IReadOnlyList<OccurrenceWithTask> ActiveTimers,
+    IReadOnlyList<OccurrenceWithTask> Overdue,
+    IReadOnlyList<OccurrenceWithTask> TodayActive,
+    IReadOnlyList<OccurrenceWithTask> TodayCompleted,
+    IReadOnlyList<OccurrenceWithTask> InboxPending);
+
+/// <summary>
+/// Single-device M1 repository with atomic SQLite transactions, monotonic local_seq,
+/// canonical HLC stamping, deterministic recurrence window expansion, and reminder state transitions.
+/// </summary>
+public sealed class TodoRepository
+{
+    private const long DayMs = 86_400_000L;
+
+    private readonly AppDatabase _database;
+    private readonly HlcClock _hlc;
+    private readonly UuidV7Generator _uuid;
+    private readonly HolidayCalendar _holidays;
+    private readonly TimeProvider _timeProvider;
+
+    public event EventHandler? DataChanged;
+
+    public HlcClock Clock => _hlc;
+    public AppDatabase Database => _database;
+
+    public TodoRepository(
+        AppDatabase database,
+        HlcClock hlc,
+        UuidV7Generator? uuid = null,
+        HolidayCalendar? holidays = null,
+        TimeProvider? timeProvider = null)
+    {
+        _database = database ?? throw new ArgumentNullException(nameof(database));
+        _hlc = hlc ?? throw new ArgumentNullException(nameof(hlc));
+        _uuid = uuid ?? UuidV7Generator.Shared;
+        _holidays = holidays ?? HolidayCalendar.Default;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        await _database.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        string? maxHlc = await _database.GetMaxHlcAsync(cancellationToken).ConfigureAwait(false);
+        _hlc.SeedFromExisting(maxHlc);
+    }
+
+    private long NowMs(long? explicitNowMs) =>
+        explicitNowMs ?? _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+
+    private void RaiseDataChanged() => DataChanged?.Invoke(this, EventArgs.Empty);
+
+    // =========================================================================
+    // Tasks CRUD
+    // =========================================================================
+
+    public async Task<TaskItem> CreateTaskAsync(
+        TaskItem task,
+        IReadOnlyList<string>? tagIds = null,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        string title = task.Title?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(title))
+        {
+            throw new ArgumentException("Task title cannot be empty.", nameof(task));
+        }
+
+        long now = NowMs(nowMs);
+        NormalizeTaskForSave(task, title);
+
+        if (string.IsNullOrWhiteSpace(task.Id))
+        {
+            task.Id = _uuid.NextString();
+        }
+
+        task.CreatedAtMs = task.CreatedAtMs > 0 ? task.CreatedAtMs : now;
+        task.UpdatedAtMs = now;
+        task.Deleted = false;
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            task.Hlc = _hlc.Tick(now);
+            task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await InsertTaskRowAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+
+            if (tagIds is not null && tagIds.Count > 0)
+            {
+                await ReconcileTaskTagsInTxAsync(conn, tx, task.Id, tagIds, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!task.Archived)
+            {
+                await EnsureInitialOccurrencesInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return task;
+    }
+
+    public async Task<TaskItem> UpdateTaskAsync(
+        TaskItem task,
+        IReadOnlyList<string>? tagIds = null,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        if (string.IsNullOrWhiteSpace(task.Id))
+        {
+            throw new ArgumentException("Task Id is required for update.", nameof(task));
+        }
+
+        string title = task.Title?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(title))
+        {
+            throw new ArgumentException("Task title cannot be empty.", nameof(task));
+        }
+
+        long now = NowMs(nowMs);
+        NormalizeTaskForSave(task, title);
+        task.UpdatedAtMs = now;
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            task.Hlc = _hlc.Tick(now);
+            task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateTaskRowAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+
+            if (tagIds is not null)
+            {
+                await ReconcileTaskTagsInTxAsync(conn, tx, task.Id, tagIds, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!task.Deleted && !task.Archived)
+            {
+                await ReconcileOccurrencesAfterTaskEditInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+            else if (task.Archived)
+            {
+                await ClearFutureFiresForTaskInTxAsync(conn, tx, task.Id, now, cancellationToken).ConfigureAwait(false);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return task;
+    }
+
+    public async Task SoftDeleteTaskAsync(
+        string taskId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        long now = NowMs(nowMs);
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            string hlc = _hlc.Tick(now);
+            long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    UPDATE tasks
+                    SET deleted = 1, updated_at_ms = $now, hlc = $hlc, local_seq = $seq
+                    WHERE id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.Parameters.AddWithValue("$hlc", hlc);
+                cmd.Parameters.AddWithValue("$seq", seq);
+                cmd.Parameters.AddWithValue("$id", taskId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Soft-delete non-deleted occurrences of this task individually so each row receives unique monotonic seq/hlc.
+            List<string> occIds = await GetActiveOccurrenceIdsForTaskInTxAsync(conn, tx, taskId, cancellationToken).ConfigureAwait(false);
+            foreach (string occId in occIds)
+            {
+                string occHlc = _hlc.Tick(now);
+                long occSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    UPDATE occurrences
+                    SET deleted = 1, next_fire_at_ms = NULL, updated_at_ms = $now, hlc = $hlc, local_seq = $seq
+                    WHERE id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.Parameters.AddWithValue("$hlc", occHlc);
+                cmd.Parameters.AddWithValue("$seq", occSeq);
+                cmd.Parameters.AddWithValue("$id", occId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Soft-delete task_tags
+            await ReconcileTaskTagsInTxAsync(conn, tx, taskId, [], now, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+    }
+
+    public async Task SetTaskArchivedAsync(
+        string taskId,
+        bool archived,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        long now = NowMs(nowMs);
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            TaskItem? task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: false, cancellationToken).ConfigureAwait(false);
+            if (task is null)
+            {
+                return;
+            }
+
+            task.Archived = archived;
+            task.UpdatedAtMs = now;
+            task.Hlc = _hlc.Tick(now);
+            task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateTaskRowAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+
+            if (archived)
+            {
+                await ClearFutureFiresForTaskInTxAsync(conn, tx, taskId, now, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await EnsureInitialOccurrencesInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+    }
+
+    public async Task<TaskItem?> GetTaskByIdAsync(
+        string taskId,
+        bool includeDeleted = false,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(
+            conn => GetTaskByIdInTxAsync(conn, null, taskId, includeDeleted, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<TaskItem> ToggleSubtaskAsync(
+        string taskId,
+        string subtaskId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subtaskId);
+        long now = NowMs(nowMs);
+
+        TaskItem updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            TaskItem task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: false, cancellationToken).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException($"Task '{taskId}' not found.");
+
+            var list = task.GetSubtasks().ToList();
+            int index = list.FindIndex(s => string.Equals(s.Id, subtaskId, StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                list[index] = list[index] with { Done = !list[index].Done };
+                task.SetSubtasks(list);
+                task.UpdatedAtMs = now;
+                task.Hlc = _hlc.Tick(now);
+                task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await UpdateTaskRowAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+            }
+
+            return task;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return updated;
+    }
+
+    public async Task<TaskItem> UpdateSubtasksAsync(
+        string taskId,
+        IReadOnlyList<SubtaskItem> subtasks,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentNullException.ThrowIfNull(subtasks);
+        long now = NowMs(nowMs);
+
+        TaskItem updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            TaskItem task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: false, cancellationToken).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException($"Task '{taskId}' not found.");
+
+            task.SetSubtasks(subtasks);
+            task.UpdatedAtMs = now;
+            task.Hlc = _hlc.Tick(now);
+            task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            await UpdateTaskRowAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+            return task;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return updated;
+    }
+
+    // =========================================================================
+    // Tags CRUD
+    // =========================================================================
+
+    public async Task<IReadOnlyList<TagItem>> GetTagsAsync(CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var list = new List<TagItem>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, name, color_hex, hlc, deleted, local_seq
+                FROM tags
+                WHERE deleted = 0
+                ORDER BY name COLLATE NOCASE ASC;
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list.Add(ReadTag(reader));
+            }
+
+            return (IReadOnlyList<TagItem>)list;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<TagItem> CreateOrGetTagAsync(
+        string name,
+        string colorHex = "#2563EB",
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        string trimmed = name?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            throw new ArgumentException("Tag name cannot be empty.", nameof(name));
+        }
+
+        string color = string.IsNullOrWhiteSpace(colorHex) ? "#2563EB" : colorHex.Trim();
+        long now = NowMs(nowMs);
+
+        TagItem result = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            await using (var findCmd = conn.CreateCommand())
+            {
+                findCmd.Transaction = tx;
+                findCmd.CommandText = """
+                    SELECT id, name, color_hex, hlc, deleted, local_seq
+                    FROM tags
+                    WHERE name = $name
+                    ORDER BY deleted ASC
+                    LIMIT 1;
+                    """;
+                findCmd.Parameters.AddWithValue("$name", trimmed);
+                await using var reader = await findCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    TagItem existing = ReadTag(reader);
+                    if (!existing.Deleted)
+                    {
+                        return existing;
+                    }
+
+                    // Revive previously soft-deleted tag.
+                    existing.Deleted = false;
+                    existing.ColorHex = color;
+                    existing.Hlc = _hlc.Tick(now);
+                    existing.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                    await reader.CloseAsync().ConfigureAwait(false);
+
+                    await using var reviveCmd = conn.CreateCommand();
+                    reviveCmd.Transaction = tx;
+                    reviveCmd.CommandText = """
+                        UPDATE tags
+                        SET deleted = 0, color_hex = $color, hlc = $hlc, local_seq = $seq
+                        WHERE id = $id;
+                        """;
+                    reviveCmd.Parameters.AddWithValue("$color", existing.ColorHex);
+                    reviveCmd.Parameters.AddWithValue("$hlc", existing.Hlc);
+                    reviveCmd.Parameters.AddWithValue("$seq", existing.LocalSeq);
+                    reviveCmd.Parameters.AddWithValue("$id", existing.Id);
+                    await reviveCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    return existing;
+                }
+            }
+
+            var tag = new TagItem
+            {
+                Id = _uuid.NextString(),
+                Name = trimmed,
+                ColorHex = color,
+                Hlc = _hlc.Tick(now),
+                Deleted = false,
+                LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false)
+            };
+
+            await using var insertCmd = conn.CreateCommand();
+            insertCmd.Transaction = tx;
+            insertCmd.CommandText = """
+                INSERT INTO tags (id, name, color_hex, hlc, deleted, local_seq)
+                VALUES ($id, $name, $color, $hlc, 0, $seq);
+                """;
+            insertCmd.Parameters.AddWithValue("$id", tag.Id);
+            insertCmd.Parameters.AddWithValue("$name", tag.Name);
+            insertCmd.Parameters.AddWithValue("$color", tag.ColorHex);
+            insertCmd.Parameters.AddWithValue("$hlc", tag.Hlc);
+            insertCmd.Parameters.AddWithValue("$seq", tag.LocalSeq);
+            await insertCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            return tag;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return result;
+    }
+
+    public async Task SoftDeleteTagAsync(
+        string tagId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tagId);
+        long now = NowMs(nowMs);
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            string hlc = _hlc.Tick(now);
+            long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    UPDATE tags SET deleted = 1, hlc = $hlc, local_seq = $seq WHERE id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$hlc", hlc);
+                cmd.Parameters.AddWithValue("$seq", seq);
+                cmd.Parameters.AddWithValue("$id", tagId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var linkedTasks = new List<string>();
+            await using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = "SELECT task_id FROM task_tags WHERE tag_id = $tagId AND deleted = 0;";
+                sel.Parameters.AddWithValue("$tagId", tagId);
+                await using var reader = await sel.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    linkedTasks.Add(reader.GetString(0));
+                }
+            }
+
+            foreach (string taskId in linkedTasks)
+            {
+                string linkHlc = _hlc.Tick(now);
+                long linkSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE task_tags SET deleted = 1, hlc = $hlc, local_seq = $seq
+                    WHERE task_id = $taskId AND tag_id = $tagId;
+                    """;
+                upd.Parameters.AddWithValue("$hlc", linkHlc);
+                upd.Parameters.AddWithValue("$seq", linkSeq);
+                upd.Parameters.AddWithValue("$taskId", taskId);
+                upd.Parameters.AddWithValue("$tagId", tagId);
+                await upd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+    }
+
+    public async Task SetTaskTagsAsync(
+        string taskId,
+        IReadOnlyList<string> tagIds,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentNullException.ThrowIfNull(tagIds);
+        long now = NowMs(nowMs);
+
+        await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            await ReconcileTaskTagsInTxAsync(conn, tx, taskId, tagIds, now, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+    }
+
+    public async Task<IReadOnlyList<TagItem>> GetTagsForTaskAsync(
+        string taskId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            Dictionary<string, List<TagItem>> map = await LoadTagsByTaskIdsAsync(conn, [taskId], cancellationToken).ConfigureAwait(false);
+            return map.TryGetValue(taskId, out List<TagItem>? tags)
+                ? (IReadOnlyList<TagItem>)tags
+                : [];
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // =========================================================================
+    // Window Expansion & Timer
+    // =========================================================================
+
+    public async Task<int> ExpandRecurringWindowAsync(
+        long? nowMs = null,
+        int pastDays = 2,
+        int futureDays = 60,
+        CancellationToken cancellationToken = default)
+    {
+        long now = NowMs(nowMs);
+        long windowStartMs = now - Math.Max(0, pastDays) * DayMs;
+        long windowEndMs = now + Math.Max(1, futureDays) * DayMs;
+
+        int insertedCount = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            var tasks = new List<TaskItem>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    SELECT * FROM tasks
+                    WHERE deleted = 0 AND archived = 0 AND trigger_type != 'timer';
+                    """;
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    tasks.Add(ReadTask(reader));
+                }
+            }
+
+            int totalInserted = 0;
+            foreach (TaskItem task in tasks)
+            {
+                if (task.TriggerType == TriggerType.Inbox)
+                {
+                    if (await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, null, now, cancellationToken).ConfigureAwait(false))
+                    {
+                        totalInserted++;
+                    }
+                    continue;
+                }
+
+                if (task.TriggerType == TriggerType.Interval)
+                {
+                    // Never generate multiple occurrences for interval tasks; only seed if completely missing any occurrence.
+                    bool hasAny = await TaskHasAnyOccurrenceInTxAsync(conn, tx, task.Id, cancellationToken).ConfigureAwait(false);
+                    if (!hasAny)
+                    {
+                        long initialMs = task.DueAtMs
+                            ?? RecurrenceEngine.ComputeNextIntervalMs(task, task.CreatedAtMs > 0 ? task.CreatedAtMs : now);
+                        if (await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, initialMs, now, cancellationToken).ConfigureAwait(false))
+                        {
+                            totalInserted++;
+                        }
+                    }
+                    continue;
+                }
+
+                long effectiveStart = EffectiveExpandStart(task, windowStartMs);
+                IReadOnlyList<long> timestamps = RecurrenceEngine.Expand(task, effectiveStart, windowEndMs, _holidays);
+                foreach (long scheduledAtMs in timestamps)
+                {
+                    if (await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, scheduledAtMs, now, cancellationToken).ConfigureAwait(false))
+                    {
+                        totalInserted++;
+                    }
+                }
+            }
+
+            return totalInserted;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (insertedCount > 0)
+        {
+            RaiseDataChanged();
+        }
+
+        return insertedCount;
+    }
+
+    public async Task<Occurrence> StartTimerAsync(
+        string taskId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        long now = NowMs(nowMs);
+
+        Occurrence created = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            TaskItem task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: false, cancellationToken).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException($"Timer task '{taskId}' not found.");
+
+            if (task.TriggerType != TriggerType.Timer)
+            {
+                throw new InvalidOperationException($"Task '{taskId}' is not a timer template.");
+            }
+
+            int minutes = Math.Max(1, task.TimerMinutes ?? 1);
+            long scheduledAtMs = RecurrenceEngine.ComputeTimerDueMs(now, minutes);
+
+            // Guard against rapid double-click within the same second producing an identical deterministic ID.
+            string occId = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Timer, scheduledAtMs);
+            while (await OccurrenceExistsInTxAsync(conn, tx, occId, cancellationToken).ConfigureAwait(false))
+            {
+                scheduledAtMs += 1000L;
+                occId = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Timer, scheduledAtMs);
+            }
+
+            var occ = new Occurrence
+            {
+                Id = occId,
+                TaskId = task.Id,
+                ScheduledAtMs = scheduledAtMs,
+                State = OccurrenceState.Pending,
+                SnoozeUntilMs = null,
+                NagCount = 0,
+                FiredLeadIndicesJson = "[]",
+                NextFireAtMs = scheduledAtMs,
+                LastFiredAtMs = null,
+                CompletedAtMs = null,
+                UpdatedAtMs = now,
+                Hlc = _hlc.Tick(now),
+                Deleted = false,
+                LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false)
+            };
+
+            await InsertOccurrenceRowAsync(conn, tx, occ, cancellationToken).ConfigureAwait(false);
+
+            string payload = JsonSerializer.Serialize(
+                new ActionLogPayload(TimerMinutes: minutes),
+                DomainJsonContext.Default.ActionLogPayload);
+
+            await InsertActionLogInTxAsync(
+                conn, tx, occ.Id, task.Id, ActionLogType.StartTimer, now, payload, cancellationToken).ConfigureAwait(false);
+
+            return occ;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return created;
+    }
+
+    // =========================================================================
+    // Occurrence State Machine Actions
+    // =========================================================================
+
+    public async Task<OccurrenceActionResult> MarkDoneAsync(
+        string occurrenceId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(nowMs);
+
+        OccurrenceActionResult result = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+
+            OccurrenceTransitionResult transition = ReminderStateMachine.OnDone(occ, now);
+            Occurrence updated = transition.Updated;
+            updated.Hlc = _hlc.Tick(now);
+            updated.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+
+            Occurrence? nextIntervalOcc = null;
+            if (task.TriggerType == TriggerType.Interval && !task.Deleted && !task.Archived)
+            {
+                nextIntervalOcc = await ScheduleNextIntervalOccurrenceInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new OccurrenceActionResult(updated, nextIntervalOcc);
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return result;
+    }
+
+    public async Task<OccurrenceActionResult> MarkSkippedAsync(
+        string occurrenceId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(nowMs);
+
+        OccurrenceActionResult result = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+
+            OccurrenceTransitionResult transition = ReminderStateMachine.OnSkip(occ, now);
+            Occurrence updated = transition.Updated;
+            updated.Hlc = _hlc.Tick(now);
+            updated.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+
+            Occurrence? nextIntervalOcc = null;
+            if (task.TriggerType == TriggerType.Interval && !task.Deleted && !task.Archived)
+            {
+                nextIntervalOcc = await ScheduleNextIntervalOccurrenceInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new OccurrenceActionResult(updated, nextIntervalOcc);
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return result;
+    }
+
+    public async Task<Occurrence> SnoozeOccurrenceAsync(
+        string occurrenceId,
+        long snoozeUntilMs,
+        long? nowMs = null,
+        int? snoozeMinutes = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(nowMs);
+
+        Occurrence updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+
+            OccurrenceTransitionResult transition = ReminderStateMachine.OnSnooze(occ, snoozeUntilMs, now);
+            Occurrence next = transition.Updated;
+            next.Hlc = _hlc.Tick(now);
+            next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
+
+            string payload = JsonSerializer.Serialize(
+                new ActionLogPayload(SnoozeMinutes: snoozeMinutes, SnoozeUntilMs: snoozeUntilMs),
+                DomainJsonContext.Default.ActionLogPayload);
+            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction, now, payload, cancellationToken).ConfigureAwait(false);
+
+            return next;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return updated;
+    }
+
+    public async Task<Occurrence> ReopenOccurrenceAsync(
+        string occurrenceId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(nowMs);
+
+        Occurrence updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+
+            OccurrenceTransitionResult transition = ReminderStateMachine.OnReopen(occ, task, now);
+            Occurrence next = transition.Updated;
+            next.Hlc = _hlc.Tick(now);
+            next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+
+            return next;
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return updated;
+    }
+
+    public async Task<FireTransitionResult?> ProcessFireAsync(
+        string occurrenceId,
+        long? firedAtMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(firedAtMs);
+
+        FireTransitionResult? result = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            Occurrence? occ = await GetOccurrenceByIdInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+            if (occ is null || occ.Deleted)
+            {
+                return null;
+            }
+
+            TaskItem? task = await GetTaskByIdInTxAsync(conn, tx, occ.TaskId, includeDeleted: false, cancellationToken).ConfigureAwait(false);
+            if (task is null || task.Archived)
+            {
+                return null;
+            }
+
+            FireTransitionResult transition = ReminderStateMachine.OnFire(occ, task, now);
+            if (transition.LogAction is null)
+            {
+                return transition;
+            }
+
+            Occurrence next = transition.Updated;
+            next.Hlc = _hlc.Tick(now);
+            next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
+
+            string payload = JsonSerializer.Serialize(
+                new ActionLogPayload(
+                    NagCount: transition.IsLeadReminder ? null : next.NagCount,
+                    LeadMinutes: transition.LeadMinutesFired),
+                DomainJsonContext.Default.ActionLogPayload);
+
+            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, payload, cancellationToken).ConfigureAwait(false);
+            return transition;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (result?.LogAction is not null)
+        {
+            RaiseDataChanged();
+        }
+
+        return result;
+    }
+
+    // =========================================================================
+    // Queries
+    // =========================================================================
+
+    public async Task<TodayViewData> GetTodayViewAsync(
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        long now = NowMs(nowMs);
+        TimeZoneInfo localTz = TimeZoneInfo.Local;
+        DateOnly localToday = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(now, localTz).DateTime);
+        (long todayStartMs, long todayEndMs) = TimeZoneHelper.GetLocalDayBoundsMs(localToday, localTz);
+
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                      AND (
+                          (t.trigger_type = 'timer' AND o.state IN ('pending', 'fired', 'snoozed'))
+                          OR (t.trigger_type = 'inbox' AND o.state = 'pending')
+                          OR (o.state IN ('pending', 'fired', 'snoozed', 'missed')
+                              AND (o.scheduled_at_ms <= $todayEnd OR (o.snooze_until_ms IS NOT NULL AND o.snooze_until_ms <= $todayEnd)))
+                          OR (o.state IN ('done', 'skipped')
+                              AND ((o.completed_at_ms BETWEEN $todayStart AND $todayEnd)
+                                   OR (o.scheduled_at_ms BETWEEN $todayStart AND $todayEnd)))
+                      )
+                    ORDER BY COALESCE(o.snooze_until_ms, o.scheduled_at_ms, t.created_at_ms) ASC;
+                    """;
+                cmd.Parameters.AddWithValue("$todayStart", todayStartMs);
+                cmd.Parameters.AddWithValue("$todayEnd", todayEndMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(
+                conn,
+                rows.Select(r => r.Task.Id).Distinct(StringComparer.Ordinal).ToList(),
+                cancellationToken).ConfigureAwait(false);
+
+            var activeTimers = new List<OccurrenceWithTask>();
+            var overdue = new List<OccurrenceWithTask>();
+            var todayActive = new List<OccurrenceWithTask>();
+            var todayCompleted = new List<OccurrenceWithTask>();
+            var inboxPending = new List<OccurrenceWithTask>();
+
+            foreach (var (occ, task) in rows)
+            {
+                IReadOnlyList<TagItem> tags = tagsMap.TryGetValue(task.Id, out List<TagItem>? tList) ? tList : [];
+                var item = new OccurrenceWithTask(occ, task, tags);
+
+                if (occ.State is OccurrenceState.Done or OccurrenceState.Skipped)
+                {
+                    todayCompleted.Add(item);
+                    continue;
+                }
+
+                if (task.TriggerType == TriggerType.Timer)
+                {
+                    activeTimers.Add(item);
+                    continue;
+                }
+
+                if (task.TriggerType == TriggerType.Inbox)
+                {
+                    inboxPending.Add(item);
+                    continue;
+                }
+
+                if (occ.State == OccurrenceState.Missed)
+                {
+                    overdue.Add(item);
+                    continue;
+                }
+
+                long effectiveMs = occ.State == OccurrenceState.Snoozed && occ.SnoozeUntilMs.HasValue
+                    ? occ.SnoozeUntilMs.Value
+                    : occ.ScheduledAtMs ?? todayStartMs;
+
+                if (effectiveMs < todayStartMs)
+                {
+                    overdue.Add(item);
+                }
+                else if (effectiveMs <= todayEndMs)
+                {
+                    todayActive.Add(item);
+                }
+            }
+
+            todayCompleted.Sort((a, b) =>
+                (b.Occurrence.CompletedAtMs ?? b.Occurrence.UpdatedAtMs)
+                .CompareTo(a.Occurrence.CompletedAtMs ?? a.Occurrence.UpdatedAtMs));
+
+            return new TodayViewData(activeTimers, overdue, todayActive, todayCompleted, inboxPending);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<TaskWithTags>> GetTasksAsync(
+        TriggerType? triggerType = null,
+        string? tagId = null,
+        string? searchQuery = null,
+        bool includeArchived = false,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var tasks = new List<TaskItem>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                var conditions = new List<string> { "t.deleted = 0" };
+                if (!includeArchived)
+                {
+                    conditions.Add("t.archived = 0");
+                }
+
+                if (triggerType.HasValue)
+                {
+                    conditions.Add("t.trigger_type = $triggerType");
+                    cmd.Parameters.AddWithValue("$triggerType", triggerType.Value.ToWireString());
+                }
+
+                if (!string.IsNullOrWhiteSpace(tagId))
+                {
+                    conditions.Add("""
+                        EXISTS (
+                            SELECT 1 FROM task_tags tt
+                            WHERE tt.task_id = t.id AND tt.tag_id = $tagId AND tt.deleted = 0
+                        )
+                        """);
+                    cmd.Parameters.AddWithValue("$tagId", tagId);
+                }
+
+                if (!string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    conditions.Add("(t.title LIKE $search OR t.notes LIKE $search)");
+                    cmd.Parameters.AddWithValue("$search", $"%{searchQuery.Trim()}%");
+                }
+
+                cmd.CommandText = $"""
+                    SELECT t.*
+                    FROM tasks t
+                    WHERE {string.Join(" AND ", conditions)}
+                    ORDER BY t.archived ASC, t.updated_at_ms DESC;
+                    """;
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    tasks.Add(ReadTask(reader));
+                }
+            }
+
+            if (tasks.Count == 0)
+            {
+                return (IReadOnlyList<TaskWithTags>)[];
+            }
+
+            List<string> ids = tasks.Select(t => t.Id).ToList();
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
+            Dictionary<string, Occurrence> nextOccMap = await LoadNextActiveOccurrenceByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
+
+            return (IReadOnlyList<TaskWithTags>)tasks.Select(t => new TaskWithTags(
+                t,
+                tagsMap.TryGetValue(t.Id, out List<TagItem>? list) ? list : [],
+                nextOccMap.TryGetValue(t.Id, out Occurrence? occ) ? occ : null)).ToList();
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<IReadOnlyList<TaskWithTags>> GetTimerTemplatesAsync(CancellationToken cancellationToken = default) =>
+        GetTasksAsync(triggerType: TriggerType.Timer, includeArchived: false, cancellationToken: cancellationToken);
+
+    public async Task<IReadOnlyList<OccurrenceWithTask>> GetActiveTimersAsync(CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.trigger_type = 'timer'
+                      AND o.state IN ('pending', 'fired', 'snoozed')
+                    ORDER BY COALESCE(o.snooze_until_ms, o.scheduled_at_ms) ASC;
+                    """;
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(
+                conn, rows.Select(r => r.Task.Id).Distinct(StringComparer.Ordinal).ToList(), cancellationToken).ConfigureAwait(false);
+
+            return (IReadOnlyList<OccurrenceWithTask>)rows.Select(r => new OccurrenceWithTask(
+                r.Occ,
+                r.Task,
+                tagsMap.TryGetValue(r.Task.Id, out List<TagItem>? list) ? list : [])).ToList();
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<OccurrenceWithTask>> GetActiveUpcomingFiresAsync(
+        long? maxFireAtMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                string extra = maxFireAtMs.HasValue ? "AND o.next_fire_at_ms <= $maxFire" : string.Empty;
+                cmd.CommandText = $"""
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                      AND o.next_fire_at_ms IS NOT NULL
+                      AND o.state IN ('pending', 'fired', 'snoozed')
+                      {extra}
+                    ORDER BY o.next_fire_at_ms ASC;
+                    """;
+                if (maxFireAtMs.HasValue)
+                {
+                    cmd.Parameters.AddWithValue("$maxFire", maxFireAtMs.Value);
+                }
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            return (IReadOnlyList<OccurrenceWithTask>)rows
+                .Select(r => new OccurrenceWithTask(r.Occ, r.Task, []))
+                .ToList();
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<IReadOnlyList<OccurrenceWithTask>> GetDueForFireAsync(
+        long nowMs,
+        CancellationToken cancellationToken = default) =>
+        GetActiveUpcomingFiresAsync(maxFireAtMs: nowMs, cancellationToken: cancellationToken);
+
+    public async Task<OccurrenceWithTask?> GetOccurrenceWithTaskAsync(
+        string occurrenceId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT
+                    o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                    o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                    o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                    t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                    t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                    t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                    t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                    t.hlc, t.deleted, t.local_seq
+                FROM occurrences o
+                INNER JOIN tasks t ON t.id = o.task_id
+                WHERE o.id = $id
+                LIMIT 1;
+                """;
+            cmd.Parameters.AddWithValue("$id", occurrenceId);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            Occurrence occ = ReadOccurrence(reader, 0);
+            TaskItem task = ReadTask(reader, 14);
+            await reader.CloseAsync().ConfigureAwait(false);
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(conn, [task.Id], cancellationToken).ConfigureAwait(false);
+            return new OccurrenceWithTask(occ, task, tagsMap.TryGetValue(task.Id, out List<TagItem>? list) ? list : []);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<Occurrence>> GetOccurrencesForTaskAsync(
+        string taskId,
+        bool includeDeleted = false,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var list = new List<Occurrence>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = includeDeleted
+                ? "SELECT * FROM occurrences WHERE task_id = $taskId ORDER BY scheduled_at_ms ASC;"
+                : "SELECT * FROM occurrences WHERE task_id = $taskId AND deleted = 0 ORDER BY scheduled_at_ms ASC;";
+            cmd.Parameters.AddWithValue("$taskId", taskId);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list.Add(ReadOccurrence(reader));
+            }
+
+            return (IReadOnlyList<Occurrence>)list;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ActionLog>> GetActionLogsForOccurrenceAsync(
+        string occurrenceId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var list = new List<ActionLog>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, occurrence_id, task_id, action, device_id, at_ms, payload_json, local_seq
+                FROM action_logs
+                WHERE occurrence_id = $occId
+                ORDER BY at_ms ASC, local_seq ASC;
+                """;
+            cmd.Parameters.AddWithValue("$occId", occurrenceId);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list.Add(new ActionLog
+                {
+                    Id = reader.GetString(0),
+                    OccurrenceId = reader.GetString(1),
+                    TaskId = reader.GetString(2),
+                    Action = EnumWireExtensions.ParseActionLogType(reader.GetString(3)),
+                    DeviceId = reader.GetString(4),
+                    AtMs = reader.GetInt64(5),
+                    PayloadJson = reader.IsDBNull(6) ? null : reader.GetString(6),
+                    LocalSeq = reader.GetInt64(7)
+                });
+            }
+
+            return (IReadOnlyList<ActionLog>)list;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // =========================================================================
+    // Internal Transaction Helpers
+    // =========================================================================
+
+    private static void NormalizeTaskForSave(TaskItem task, string trimmedTitle)
+    {
+        task.Title = trimmedTitle;
+        task.Notes ??= string.Empty;
+        task.Timezone = string.IsNullOrWhiteSpace(task.Timezone)
+            ? TimeZoneHelper.GetDefaultIanaTimeZoneId()
+            : task.Timezone.Trim();
+        task.NagPolicyJson = task.GetNagPolicy().ToJson();
+        task.SetLeadReminders(task.GetLeadReminders());
+        task.SetSubtasks(task.GetSubtasks());
+
+        if (task.TriggerType == TriggerType.RRule && !string.IsNullOrWhiteSpace(task.RRule))
+        {
+            string r = task.RRule.Trim();
+            if (r.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
+            {
+                r = r["RRULE:".Length..].Trim();
+            }
+
+            task.RRule = r;
+        }
+    }
+
+    private async Task EnsureInitialOccurrencesInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long now,
+        CancellationToken ct)
+    {
+        switch (task.TriggerType)
+        {
+            case TriggerType.Timer:
+                // Templates do not auto-create occurrences.
+                break;
+
+            case TriggerType.Inbox:
+                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, null, now, ct).ConfigureAwait(false);
+                break;
+
+            case TriggerType.Once:
+            case TriggerType.Deadline:
+                if (task.DueAtMs.HasValue)
+                {
+                    await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, task.DueAtMs.Value, now, ct).ConfigureAwait(false);
+                }
+                break;
+
+            case TriggerType.Interval:
+                if (!await TaskHasAnyOccurrenceInTxAsync(conn, tx, task.Id, ct).ConfigureAwait(false))
+                {
+                    long initialMs = task.DueAtMs ?? RecurrenceEngine.ComputeNextIntervalMs(task, now);
+                    await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, initialMs, now, ct).ConfigureAwait(false);
+                }
+                break;
+
+            case TriggerType.RRule:
+            case TriggerType.Lunar:
+            case TriggerType.Workday:
+                IReadOnlyList<long> expanded = RecurrenceEngine.Expand(
+                    task,
+                    EffectiveExpandStart(task, now - 2 * DayMs),
+                    now + 60 * DayMs,
+                    _holidays);
+                foreach (long ts in expanded)
+                {
+                    await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, ts, now, ct).ConfigureAwait(false);
+                }
+                break;
+        }
+    }
+
+    private static long EffectiveExpandStart(TaskItem task, long windowStartMs)
+    {
+        if (task.TriggerType is TriggerType.Workday or TriggerType.Lunar && task.CreatedAtMs > 0)
+        {
+            return Math.Max(windowStartMs, task.CreatedAtMs);
+        }
+
+        return windowStartMs;
+    }
+
+    private async Task ReconcileOccurrencesAfterTaskEditInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long now,
+        CancellationToken ct)
+    {
+        // Load existing non-deleted pending occurrences for this task.
+        var existingPending = new List<Occurrence>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT * FROM occurrences
+                WHERE task_id = $taskId AND deleted = 0 AND state = 'pending';
+                """;
+            cmd.Parameters.AddWithValue("$taskId", task.Id);
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                existingPending.Add(ReadOccurrence(reader));
+            }
+        }
+
+        if (task.TriggerType is TriggerType.Once or TriggerType.Deadline)
+        {
+            string? targetId = task.DueAtMs.HasValue
+                ? RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, task.DueAtMs.Value)
+                : null;
+
+            foreach (Occurrence occ in existingPending)
+            {
+                if (!string.Equals(occ.Id, targetId, StringComparison.Ordinal))
+                {
+                    await SoftDeleteOccurrenceInTxAsync(conn, tx, occ.Id, now, ct).ConfigureAwait(false);
+                }
+                else if (task.DueAtMs.HasValue)
+                {
+                    // Refresh nextFireAtMs in case lead reminders changed.
+                    long? newNextFire = ReminderStateMachine.ComputeInitialNextFireAt(
+                        task, task.DueAtMs.Value, now, occ.GetFiredLeadIndices());
+                    if (occ.NextFireAtMs != newNextFire)
+                    {
+                        occ.NextFireAtMs = newNextFire;
+                        occ.UpdatedAtMs = now;
+                        occ.Hlc = _hlc.Tick(now);
+                        occ.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+                        await UpdateOccurrenceRowAsync(conn, tx, occ, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            if (task.DueAtMs.HasValue)
+            {
+                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, task.DueAtMs.Value, now, ct).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (task.TriggerType is TriggerType.RRule or TriggerType.Lunar or TriggerType.Workday)
+        {
+            IReadOnlyList<long> desired = RecurrenceEngine.Expand(
+                task,
+                EffectiveExpandStart(task, now - 2 * DayMs),
+                now + 60 * DayMs,
+                _holidays);
+            var desiredIds = desired
+                .Select(ts => RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, ts))
+                .ToHashSet(StringComparer.Ordinal);
+
+            // Soft-delete obsolete future pending occurrences.
+            foreach (Occurrence occ in existingPending)
+            {
+                if (occ.ScheduledAtMs.HasValue && occ.ScheduledAtMs.Value > now && !desiredIds.Contains(occ.Id))
+                {
+                    await SoftDeleteOccurrenceInTxAsync(conn, tx, occ.Id, now, ct).ConfigureAwait(false);
+                }
+            }
+
+            foreach (long ts in desired)
+            {
+                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, ts, now, ct).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (task.TriggerType == TriggerType.Interval)
+        {
+            if (existingPending.Count == 0 && !await TaskHasActiveOccurrenceInTxAsync(conn, tx, task.Id, ct).ConfigureAwait(false))
+            {
+                long nextMs = task.DueAtMs ?? RecurrenceEngine.ComputeNextIntervalMs(task, now);
+                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, nextMs, now, ct).ConfigureAwait(false);
+            }
+            return;
+        }
+
+        if (task.TriggerType == TriggerType.Inbox)
+        {
+            await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, null, now, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<Occurrence?> ScheduleNextIntervalOccurrenceInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long anchorMs,
+        CancellationToken ct)
+    {
+        long nextMs = RecurrenceEngine.ComputeNextIntervalMs(task, anchorMs);
+        string nextId = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Interval, nextMs);
+        if (await OccurrenceExistsInTxAsync(conn, tx, nextId, ct).ConfigureAwait(false))
+        {
+            return await GetOccurrenceByIdInTxAsync(conn, tx, nextId, ct).ConfigureAwait(false);
+        }
+
+        var nextOcc = new Occurrence
+        {
+            Id = nextId,
+            TaskId = task.Id,
+            ScheduledAtMs = nextMs,
+            State = OccurrenceState.Pending,
+            SnoozeUntilMs = null,
+            NagCount = 0,
+            FiredLeadIndicesJson = "[]",
+            NextFireAtMs = nextMs,
+            LastFiredAtMs = null,
+            CompletedAtMs = null,
+            UpdatedAtMs = anchorMs,
+            Hlc = _hlc.Tick(anchorMs),
+            Deleted = false,
+            LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false)
+        };
+
+        await InsertOccurrenceRowAsync(conn, tx, nextOcc, ct).ConfigureAwait(false);
+        return nextOcc;
+    }
+
+    private async Task<bool> InsertOccurrenceIfMissingInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long? scheduledAtMs,
+        long now,
+        CancellationToken ct)
+    {
+        string occId = RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, scheduledAtMs);
+        if (await OccurrenceExistsInTxAsync(conn, tx, occId, ct).ConfigureAwait(false))
+        {
+            // Strict spec/recurrence.md §1 rule: NEVER overwrite or duplicate an existing occurrence (even if done/skipped/snoozed/missed/deleted).
+            return false;
+        }
+
+        long? nextFire = ReminderStateMachine.ComputeInitialNextFireAt(task, scheduledAtMs, now);
+        var occ = new Occurrence
+        {
+            Id = occId,
+            TaskId = task.Id,
+            ScheduledAtMs = scheduledAtMs,
+            State = OccurrenceState.Pending,
+            SnoozeUntilMs = null,
+            NagCount = 0,
+            FiredLeadIndicesJson = "[]",
+            NextFireAtMs = nextFire,
+            LastFiredAtMs = null,
+            CompletedAtMs = null,
+            UpdatedAtMs = now,
+            Hlc = _hlc.Tick(now),
+            Deleted = false,
+            LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false)
+        };
+
+        await InsertOccurrenceRowAsync(conn, tx, occ, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task ClearFutureFiresForTaskInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        long now,
+        CancellationToken ct)
+    {
+        var ids = new List<string>();
+        await using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = """
+                SELECT id FROM occurrences
+                WHERE task_id = $taskId AND deleted = 0 AND next_fire_at_ms IS NOT NULL;
+                """;
+            sel.Parameters.AddWithValue("$taskId", taskId);
+            await using var reader = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                ids.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (string id in ids)
+        {
+            string hlc = _hlc.Tick(now);
+            long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+            await using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE occurrences
+                SET next_fire_at_ms = NULL, updated_at_ms = $now, hlc = $hlc, local_seq = $seq
+                WHERE id = $id;
+                """;
+            upd.Parameters.AddWithValue("$now", now);
+            upd.Parameters.AddWithValue("$hlc", hlc);
+            upd.Parameters.AddWithValue("$seq", seq);
+            upd.Parameters.AddWithValue("$id", id);
+            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task SoftDeleteOccurrenceInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string occurrenceId,
+        long now,
+        CancellationToken ct)
+    {
+        string hlc = _hlc.Tick(now);
+        long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE occurrences
+            SET deleted = 1, next_fire_at_ms = NULL, updated_at_ms = $now, hlc = $hlc, local_seq = $seq
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$hlc", hlc);
+        cmd.Parameters.AddWithValue("$seq", seq);
+        cmd.Parameters.AddWithValue("$id", occurrenceId);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task ReconcileTaskTagsInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        IReadOnlyList<string> desiredTagIds,
+        long now,
+        CancellationToken ct)
+    {
+        var desired = new HashSet<string>(desiredTagIds.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.Ordinal);
+        var existing = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        await using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT tag_id, deleted FROM task_tags WHERE task_id = $taskId;";
+            sel.Parameters.AddWithValue("$taskId", taskId);
+            await using var reader = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                existing[reader.GetString(0)] = reader.GetInt64(1) != 0;
+            }
+        }
+
+        // Upsert desired tags
+        foreach (string tagId in desired)
+        {
+            if (existing.TryGetValue(tagId, out bool isDeleted) && !isDeleted)
+            {
+                continue;
+            }
+
+            string hlc = _hlc.Tick(now);
+            long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO task_tags (task_id, tag_id, hlc, deleted, local_seq)
+                VALUES ($taskId, $tagId, $hlc, 0, $seq)
+                ON CONFLICT(task_id, tag_id) DO UPDATE SET deleted = 0, hlc = $hlc, local_seq = $seq;
+                """;
+            cmd.Parameters.AddWithValue("$taskId", taskId);
+            cmd.Parameters.AddWithValue("$tagId", tagId);
+            cmd.Parameters.AddWithValue("$hlc", hlc);
+            cmd.Parameters.AddWithValue("$seq", seq);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        // Soft-delete removed tags
+        foreach (var (tagId, isDeleted) in existing)
+        {
+            if (isDeleted || desired.Contains(tagId))
+            {
+                continue;
+            }
+
+            string hlc = _hlc.Tick(now);
+            long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE task_tags SET deleted = 1, hlc = $hlc, local_seq = $seq
+                WHERE task_id = $taskId AND tag_id = $tagId;
+                """;
+            cmd.Parameters.AddWithValue("$taskId", taskId);
+            cmd.Parameters.AddWithValue("$tagId", tagId);
+            cmd.Parameters.AddWithValue("$hlc", hlc);
+            cmd.Parameters.AddWithValue("$seq", seq);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task InsertActionLogInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string occurrenceId,
+        string taskId,
+        ActionLogType action,
+        long atMs,
+        string? payloadJson,
+        CancellationToken ct)
+    {
+        long seq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO action_logs (id, occurrence_id, task_id, action, device_id, at_ms, payload_json, local_seq)
+            VALUES ($id, $occId, $taskId, $action, $deviceId, $atMs, $payload, $seq);
+            """;
+        cmd.Parameters.AddWithValue("$id", _uuid.NextString());
+        cmd.Parameters.AddWithValue("$occId", occurrenceId);
+        cmd.Parameters.AddWithValue("$taskId", taskId);
+        cmd.Parameters.AddWithValue("$action", action.ToWireString());
+        cmd.Parameters.AddWithValue("$deviceId", _hlc.DeviceId);
+        cmd.Parameters.AddWithValue("$atMs", atMs);
+        cmd.Parameters.AddWithValue("$payload", (object?)payloadJson ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$seq", seq);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> OccurrenceExistsInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string occurrenceId,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM occurrences WHERE id = $id LIMIT 1;";
+        cmd.Parameters.AddWithValue("$id", occurrenceId);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+    }
+
+    private static async Task<bool> TaskHasAnyOccurrenceInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM occurrences WHERE task_id = $taskId AND deleted = 0 LIMIT 1;";
+        cmd.Parameters.AddWithValue("$taskId", taskId);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+    }
+
+    private static async Task<bool> TaskHasActiveOccurrenceInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT 1 FROM occurrences
+            WHERE task_id = $taskId AND deleted = 0 AND state IN ('pending', 'fired', 'snoozed')
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$taskId", taskId);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+    }
+
+    private static async Task<List<string>> GetActiveOccurrenceIdsForTaskInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        CancellationToken ct)
+    {
+        var ids = new List<string>();
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT id FROM occurrences WHERE task_id = $taskId AND deleted = 0;";
+        cmd.Parameters.AddWithValue("$taskId", taskId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            ids.Add(reader.GetString(0));
+        }
+
+        return ids;
+    }
+
+    private static async Task<(Occurrence Occ, TaskItem Task)> GetOccurrenceAndTaskRequiredInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string occurrenceId,
+        CancellationToken ct)
+    {
+        Occurrence occ = await GetOccurrenceByIdInTxAsync(conn, tx, occurrenceId, ct).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Occurrence '{occurrenceId}' not found.");
+        TaskItem task = await GetTaskByIdInTxAsync(conn, tx, occ.TaskId, includeDeleted: true, ct).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Task '{occ.TaskId}' not found.");
+        return (occ, task);
+    }
+
+    private static async Task<TaskItem?> GetTaskByIdInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        string taskId,
+        bool includeDeleted,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = includeDeleted
+            ? "SELECT * FROM tasks WHERE id = $id LIMIT 1;"
+            : "SELECT * FROM tasks WHERE id = $id AND deleted = 0 LIMIT 1;";
+        cmd.Parameters.AddWithValue("$id", taskId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadTask(reader) : null;
+    }
+
+    private static async Task<Occurrence?> GetOccurrenceByIdInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        string occurrenceId,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT * FROM occurrences WHERE id = $id LIMIT 1;";
+        cmd.Parameters.AddWithValue("$id", occurrenceId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadOccurrence(reader) : null;
+    }
+
+    private static async Task InsertTaskRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO tasks (
+                id, title, notes, trigger_type, rrule, interval_days, timer_minutes,
+                due_at_ms, time_of_day_minutes, timezone, lead_reminders_json,
+                lunar_month, lunar_day, lunar_is_leap, ack_mode, nag_policy_json,
+                calendar_mode, subtasks_json, archived, created_at_ms, updated_at_ms,
+                hlc, deleted, local_seq
+            ) VALUES (
+                $id, $title, $notes, $trigger_type, $rrule, $interval_days, $timer_minutes,
+                $due_at_ms, $time_of_day_minutes, $timezone, $lead_reminders_json,
+                $lunar_month, $lunar_day, $lunar_is_leap, $ack_mode, $nag_policy_json,
+                $calendar_mode, $subtasks_json, $archived, $created_at_ms, $updated_at_ms,
+                $hlc, $deleted, $local_seq
+            );
+            """;
+        BindTaskParameters(cmd, task);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task UpdateTaskRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE tasks SET
+                title = $title,
+                notes = $notes,
+                trigger_type = $trigger_type,
+                rrule = $rrule,
+                interval_days = $interval_days,
+                timer_minutes = $timer_minutes,
+                due_at_ms = $due_at_ms,
+                time_of_day_minutes = $time_of_day_minutes,
+                timezone = $timezone,
+                lead_reminders_json = $lead_reminders_json,
+                lunar_month = $lunar_month,
+                lunar_day = $lunar_day,
+                lunar_is_leap = $lunar_is_leap,
+                ack_mode = $ack_mode,
+                nag_policy_json = $nag_policy_json,
+                calendar_mode = $calendar_mode,
+                subtasks_json = $subtasks_json,
+                archived = $archived,
+                updated_at_ms = $updated_at_ms,
+                hlc = $hlc,
+                deleted = $deleted,
+                local_seq = $local_seq
+            WHERE id = $id;
+            """;
+        BindTaskParameters(cmd, task);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static void BindTaskParameters(SqliteCommand cmd, TaskItem t)
+    {
+        cmd.Parameters.AddWithValue("$id", t.Id);
+        cmd.Parameters.AddWithValue("$title", t.Title);
+        cmd.Parameters.AddWithValue("$notes", t.Notes);
+        cmd.Parameters.AddWithValue("$trigger_type", t.TriggerType.ToWireString());
+        cmd.Parameters.AddWithValue("$rrule", (object?)t.RRule ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$interval_days", (object?)t.IntervalDays ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$timer_minutes", (object?)t.TimerMinutes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$due_at_ms", (object?)t.DueAtMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$time_of_day_minutes", (object?)t.TimeOfDayMinutes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$timezone", t.Timezone);
+        cmd.Parameters.AddWithValue("$lead_reminders_json", t.LeadRemindersJson);
+        cmd.Parameters.AddWithValue("$lunar_month", (object?)t.LunarMonth ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$lunar_day", (object?)t.LunarDay ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$lunar_is_leap", t.LunarIsLeap ? 1 : 0);
+        cmd.Parameters.AddWithValue("$ack_mode", t.AckMode.ToWireString());
+        cmd.Parameters.AddWithValue("$nag_policy_json", t.NagPolicyJson);
+        cmd.Parameters.AddWithValue("$calendar_mode", t.CalendarMode.ToWireString());
+        cmd.Parameters.AddWithValue("$subtasks_json", t.SubtasksJson);
+        cmd.Parameters.AddWithValue("$archived", t.Archived ? 1 : 0);
+        cmd.Parameters.AddWithValue("$created_at_ms", t.CreatedAtMs);
+        cmd.Parameters.AddWithValue("$updated_at_ms", t.UpdatedAtMs);
+        cmd.Parameters.AddWithValue("$hlc", t.Hlc);
+        cmd.Parameters.AddWithValue("$deleted", t.Deleted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$local_seq", t.LocalSeq);
+    }
+
+    private static async Task InsertOccurrenceRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Occurrence occ,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO occurrences (
+                id, task_id, scheduled_at_ms, state, snooze_until_ms, nag_count,
+                fired_lead_indices_json, next_fire_at_ms, last_fired_at_ms,
+                completed_at_ms, updated_at_ms, hlc, deleted, local_seq
+            ) VALUES (
+                $id, $task_id, $scheduled_at_ms, $state, $snooze_until_ms, $nag_count,
+                $fired_lead_indices_json, $next_fire_at_ms, $last_fired_at_ms,
+                $completed_at_ms, $updated_at_ms, $hlc, $deleted, $local_seq
+            );
+            """;
+        BindOccurrenceParameters(cmd, occ);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task UpdateOccurrenceRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Occurrence occ,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE occurrences SET
+                scheduled_at_ms = $scheduled_at_ms,
+                state = $state,
+                snooze_until_ms = $snooze_until_ms,
+                nag_count = $nag_count,
+                fired_lead_indices_json = $fired_lead_indices_json,
+                next_fire_at_ms = $next_fire_at_ms,
+                last_fired_at_ms = $last_fired_at_ms,
+                completed_at_ms = $completed_at_ms,
+                updated_at_ms = $updated_at_ms,
+                hlc = $hlc,
+                deleted = $deleted,
+                local_seq = $local_seq
+            WHERE id = $id;
+            """;
+        BindOccurrenceParameters(cmd, occ);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static void BindOccurrenceParameters(SqliteCommand cmd, Occurrence o)
+    {
+        cmd.Parameters.AddWithValue("$id", o.Id);
+        cmd.Parameters.AddWithValue("$task_id", o.TaskId);
+        cmd.Parameters.AddWithValue("$scheduled_at_ms", (object?)o.ScheduledAtMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$state", o.State.ToWireString());
+        cmd.Parameters.AddWithValue("$snooze_until_ms", (object?)o.SnoozeUntilMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$nag_count", o.NagCount);
+        cmd.Parameters.AddWithValue("$fired_lead_indices_json", o.FiredLeadIndicesJson);
+        cmd.Parameters.AddWithValue("$next_fire_at_ms", (object?)o.NextFireAtMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$last_fired_at_ms", (object?)o.LastFiredAtMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$completed_at_ms", (object?)o.CompletedAtMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$updated_at_ms", o.UpdatedAtMs);
+        cmd.Parameters.AddWithValue("$hlc", o.Hlc);
+        cmd.Parameters.AddWithValue("$deleted", o.Deleted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$local_seq", o.LocalSeq);
+    }
+
+    private static async Task<Dictionary<string, List<TagItem>>> LoadTagsByTaskIdsAsync(
+        SqliteConnection conn,
+        IReadOnlyList<string> taskIds,
+        CancellationToken ct)
+    {
+        var map = new Dictionary<string, List<TagItem>>(StringComparer.Ordinal);
+        if (taskIds.Count == 0)
+        {
+            return map;
+        }
+
+        await using var cmd = conn.CreateCommand();
+        var paramNames = new List<string>(taskIds.Count);
+        for (int i = 0; i < taskIds.Count; i++)
+        {
+            string p = $"$t{i}";
+            paramNames.Add(p);
+            cmd.Parameters.AddWithValue(p, taskIds[i]);
+        }
+
+        cmd.CommandText = $"""
+            SELECT tt.task_id, tg.id, tg.name, tg.color_hex, tg.hlc, tg.deleted, tg.local_seq
+            FROM task_tags tt
+            INNER JOIN tags tg ON tg.id = tt.tag_id
+            WHERE tt.deleted = 0 AND tg.deleted = 0
+              AND tt.task_id IN ({string.Join(",", paramNames)})
+            ORDER BY tg.name COLLATE NOCASE ASC;
+            """;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            string taskId = reader.GetString(0);
+            TagItem tag = ReadTag(reader, 1);
+            if (!map.TryGetValue(taskId, out List<TagItem>? list))
+            {
+                list = [];
+                map[taskId] = list;
+            }
+
+            list.Add(tag);
+        }
+
+        return map;
+    }
+
+    private static async Task<Dictionary<string, Occurrence>> LoadNextActiveOccurrenceByTaskIdsAsync(
+        SqliteConnection conn,
+        IReadOnlyList<string> taskIds,
+        CancellationToken ct)
+    {
+        var map = new Dictionary<string, Occurrence>(StringComparer.Ordinal);
+        if (taskIds.Count == 0)
+        {
+            return map;
+        }
+
+        await using var cmd = conn.CreateCommand();
+        var paramNames = new List<string>(taskIds.Count);
+        for (int i = 0; i < taskIds.Count; i++)
+        {
+            string p = $"$t{i}";
+            paramNames.Add(p);
+            cmd.Parameters.AddWithValue(p, taskIds[i]);
+        }
+
+        cmd.CommandText = $"""
+            SELECT * FROM occurrences
+            WHERE deleted = 0
+              AND state IN ('pending', 'fired', 'snoozed', 'missed')
+              AND task_id IN ({string.Join(",", paramNames)})
+            ORDER BY COALESCE(snooze_until_ms, scheduled_at_ms, 9223372036854775807) ASC;
+            """;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            Occurrence occ = ReadOccurrence(reader);
+            map.TryAdd(occ.TaskId, occ);
+        }
+
+        return map;
+    }
+
+    private static TaskItem ReadTask(SqliteDataReader r, int offset = 0) => new()
+    {
+        Id = r.GetString(offset + 0),
+        Title = r.GetString(offset + 1),
+        Notes = r.GetString(offset + 2),
+        TriggerType = EnumWireExtensions.ParseTriggerType(r.GetString(offset + 3)),
+        RRule = r.IsDBNull(offset + 4) ? null : r.GetString(offset + 4),
+        IntervalDays = r.IsDBNull(offset + 5) ? null : r.GetInt32(offset + 5),
+        TimerMinutes = r.IsDBNull(offset + 6) ? null : r.GetInt32(offset + 6),
+        DueAtMs = r.IsDBNull(offset + 7) ? null : r.GetInt64(offset + 7),
+        TimeOfDayMinutes = r.IsDBNull(offset + 8) ? null : r.GetInt32(offset + 8),
+        Timezone = r.GetString(offset + 9),
+        LeadRemindersJson = r.GetString(offset + 10),
+        LunarMonth = r.IsDBNull(offset + 11) ? null : r.GetInt32(offset + 11),
+        LunarDay = r.IsDBNull(offset + 12) ? null : r.GetInt32(offset + 12),
+        LunarIsLeap = r.GetInt64(offset + 13) != 0,
+        AckMode = EnumWireExtensions.ParseAckMode(r.GetString(offset + 14)),
+        NagPolicyJson = r.GetString(offset + 15),
+        CalendarMode = EnumWireExtensions.ParseCalendarMode(r.GetString(offset + 16)),
+        SubtasksJson = r.GetString(offset + 17),
+        Archived = r.GetInt64(offset + 18) != 0,
+        CreatedAtMs = r.GetInt64(offset + 19),
+        UpdatedAtMs = r.GetInt64(offset + 20),
+        Hlc = r.GetString(offset + 21),
+        Deleted = r.GetInt64(offset + 22) != 0,
+        LocalSeq = r.GetInt64(offset + 23)
+    };
+
+    private static Occurrence ReadOccurrence(SqliteDataReader r, int offset = 0) => new()
+    {
+        Id = r.GetString(offset + 0),
+        TaskId = r.GetString(offset + 1),
+        ScheduledAtMs = r.IsDBNull(offset + 2) ? null : r.GetInt64(offset + 2),
+        State = EnumWireExtensions.ParseOccurrenceState(r.GetString(offset + 3)),
+        SnoozeUntilMs = r.IsDBNull(offset + 4) ? null : r.GetInt64(offset + 4),
+        NagCount = r.GetInt32(offset + 5),
+        FiredLeadIndicesJson = r.GetString(offset + 6),
+        NextFireAtMs = r.IsDBNull(offset + 7) ? null : r.GetInt64(offset + 7),
+        LastFiredAtMs = r.IsDBNull(offset + 8) ? null : r.GetInt64(offset + 8),
+        CompletedAtMs = r.IsDBNull(offset + 9) ? null : r.GetInt64(offset + 9),
+        UpdatedAtMs = r.GetInt64(offset + 10),
+        Hlc = r.GetString(offset + 11),
+        Deleted = r.GetInt64(offset + 12) != 0,
+        LocalSeq = r.GetInt64(offset + 13)
+    };
+
+    private static TagItem ReadTag(SqliteDataReader r, int offset = 0) => new()
+    {
+        Id = r.GetString(offset + 0),
+        Name = r.GetString(offset + 1),
+        ColorHex = r.GetString(offset + 2),
+        Hlc = r.GetString(offset + 3),
+        Deleted = r.GetInt64(offset + 4) != 0,
+        LocalSeq = r.GetInt64(offset + 5)
+    };
+}

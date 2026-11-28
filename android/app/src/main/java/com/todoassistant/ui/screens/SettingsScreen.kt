@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,15 +17,21 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,6 +48,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.todoassistant.BuildConfig
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.domain.AckMode
+import com.todoassistant.domain.CalendarMode
+import com.todoassistant.domain.DefaultReminderSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +68,13 @@ class SettingsViewModel @Inject constructor(
         initialValue = null,
     )
 
+    val defaultReminderSettings: StateFlow<DefaultReminderSettings> =
+        preferencesRepository.defaultReminderSettingsFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = DefaultReminderSettings(),
+        )
+
     val deviceName: String = preferencesRepository.deviceName
 
     init {
@@ -64,14 +82,32 @@ class SettingsViewModel @Inject constructor(
             preferencesRepository.getOrCreateDeviceId()
         }
     }
+
+    fun setDefaultAckMode(mode: AckMode) {
+        viewModelScope.launch { preferencesRepository.setDefaultAckMode(mode) }
+    }
+
+    fun setDefaultNagInterval(minutes: Int) {
+        viewModelScope.launch { preferencesRepository.setDefaultNagIntervalMinutes(minutes) }
+    }
+
+    fun setDefaultNagMaxCount(maxCount: Int) {
+        viewModelScope.launch { preferencesRepository.setDefaultNagMaxCount(maxCount) }
+    }
+
+    fun setDefaultCalendarMode(mode: CalendarMode) {
+        viewModelScope.launch { preferencesRepository.setDefaultCalendarMode(mode) }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onOpenDiagnostics: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val deviceId by viewModel.deviceId.collectAsStateWithLifecycle()
+    val reminderSettings by viewModel.defaultReminderSettings.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -90,7 +126,105 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item {
+            // Default Reminder Settings
+            item(key = "default_reminder_settings") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "默认提醒设置",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        Text(
+                            text = "新建待办的默认确认方式",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            AckMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = reminderSettings.defaultAckMode == mode,
+                                    onClick = { viewModel.setDefaultAckMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, AckMode.entries.size),
+                                    label = { Text(mode.labelZh) },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "默认追提醒间隔（需确认 / 强提醒）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(5, 10, 15, 30).forEach { minutes ->
+                                FilterChip(
+                                    selected = reminderSettings.defaultNagIntervalMinutes == minutes,
+                                    onClick = { viewModel.setDefaultNagInterval(minutes) },
+                                    label = { Text("${minutes} 分钟") },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "默认最多提醒次数",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3 to "3 次", 6 to "6 次", 10 to "10 次", 0 to "不限").forEach { (count, label) ->
+                                FilterChip(
+                                    selected = reminderSettings.defaultNagMaxCount == count,
+                                    onClick = { viewModel.setDefaultNagMaxCount(count) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Text(
+                            text = "默认系统日历策略（M3）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            CalendarMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = reminderSettings.defaultCalendarMode == mode,
+                                    onClick = { viewModel.setDefaultCalendarMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, CalendarMode.entries.size),
+                                    label = { Text(mode.labelZh) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Diagnostics / M0 Spikes Entry (kept intact)
+            item(key = "diagnostics_entry") {
                 ElevatedCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -130,7 +264,8 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            // Device Identity & Info
+            item(key = "device_info") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(

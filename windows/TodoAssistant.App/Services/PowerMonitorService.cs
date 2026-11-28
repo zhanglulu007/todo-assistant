@@ -27,6 +27,8 @@ public sealed class PowerMonitorService : IDisposable
     private SubclassProc? _subclassProc;
     private bool _attached;
 
+    public event EventHandler? SystemResumed;
+
     public PowerMonitorService(
         IReminderScheduler scheduler,
         AppDatabase database,
@@ -107,6 +109,7 @@ public sealed class PowerMonitorService : IDisposable
         {
             _scheduler.TriggerDueCheck();
             _diagnostics.RefreshLanAddresses();
+            SystemResumed?.Invoke(this, EventArgs.Empty);
         }
 
         _ = Task.Run(async () =>

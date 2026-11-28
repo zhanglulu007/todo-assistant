@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "occurrenceIdCases": [
+    {
+      "name": "scheduled_occurrence_id",
+      "taskId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "triggerType": "rrule",
+      "scheduledAtIso": "2026-12-01T09:00:00+08:00",
+      "expectedId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192@1796086800000"
+    },
+    {
+      "name": "inbox_occurrence_id",
+      "taskId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "triggerType": "inbox",
+      "scheduledAtIso": null,
+      "expectedId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192@inbox"
+    }
+  ],
+  "expandCases": [
+    {
+      "name": "once_inside_window",
+      "task": {
+        "triggerType": "once",
+        "dueAtIso": "2026-12-02T15:00:00+08:00",
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-12-01T00:00:00+08:00",
+      "windowEndIso": "2026-12-07T23:59:59+08:00",
+      "expectedIso": [
+        "2026-12-02T15:00:00+08:00"
+      ]
+    },
+    {
+      "name": "rrule_weekly_mon_wed_fri",
+      "task": {
+        "triggerType": "rrule",
+        "dueAtIso": "2026-11-30T20:00:00+08:00",
+        "rrule": "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-11-30T00:00:00+08:00",
+      "windowEndIso": "2026-12-07T23:59:59+08:00",
+      "expectedIso": [
+        "2026-11-30T20:00:00+08:00",
+        "2026-12-02T20:00:00+08:00",
+        "2026-12-04T20:00:00+08:00",
+        "2026-12-07T20:00:00+08:00"
+      ]
+    },
+    {
+      "name": "rrule_monthly_10th_with_count",
+      "task": {
+        "triggerType": "rrule",
+        "dueAtIso": "2026-12-10T10:00:00+08:00",
+        "rrule": "FREQ=MONTHLY;BYMONTHDAY=10;COUNT=3",
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-12-01T00:00:00+08:00",
+      "windowEndIso": "2027-06-01T00:00:00+08:00",
+      "expectedIso": [
+        "2026-12-10T10:00:00+08:00",
+        "2027-01-10T10:00:00+08:00",
+        "2027-02-10T10:00:00+08:00"
+      ]
+    },
+    {
+      "name": "rrule_biweekly_wednesday",
+      "task": {
+        "triggerType": "rrule",
+        "dueAtIso": "2026-12-02T20:00:00+08:00",
+        "rrule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=WE",
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-12-01T00:00:00+08:00",
+      "windowEndIso": "2027-01-05T00:00:00+08:00",
+      "expectedIso": [
+        "2026-12-02T20:00:00+08:00",
+        "2026-12-16T20:00:00+08:00",
+        "2026-12-30T20:00:00+08:00"
+      ]
+    },
+    {
+      "name": "lunar_mid_autumn_2026_and_2027",
+      "task": {
+        "triggerType": "lunar",
+        "lunarMonth": 8,
+        "lunarDay": 15,
+        "lunarIsLeap": false,
+        "timeOfDayMinutes": 540,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-01-01T00:00:00+08:00",
+      "windowEndIso": "2027-12-31T23:59:59+08:00",
+      "expectedIso": [
+        "2026-09-25T09:00:00+08:00",
+        "2027-09-15T09:00:00+08:00"
+      ]
+    },
+    {
+      "name": "lunar_day_30_clamps_to_29_in_short_month",
+      "task": {
+        "triggerType": "lunar",
+        "lunarMonth": 12,
+        "lunarDay": 30,
+        "lunarIsLeap": false,
+        "timeOfDayMinutes": 1080,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-01-01T00:00:00+08:00",
+      "windowEndIso": "2027-12-31T23:59:59+08:00",
+      "expectedIso": [
+        "2026-02-16T18:00:00+08:00",
+        "2027-02-05T18:00:00+08:00"
+      ]
+    },
+    {
+      "name": "lunar_leap_month_falls_back_when_absent",
+      "task": {
+        "triggerType": "lunar",
+        "lunarMonth": 8,
+        "lunarDay": 15,
+        "lunarIsLeap": true,
+        "timeOfDayMinutes": 600,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-01-01T00:00:00+08:00",
+      "windowEndIso": "2027-12-31T23:59:59+08:00",
+      "expectedIso": [
+        "2026-09-25T10:00:00+08:00",
+        "2027-09-15T10:00:00+08:00"
+      ]
+    },
+    {
+      "name": "workday_spring_festival_2026_skip_and_makeup_saturdays",
+      "task": {
+        "triggerType": "workday",
+        "timeOfDayMinutes": 540,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-02-13T00:00:00+08:00",
+      "windowEndIso": "2026-03-01T23:59:59+08:00",
+      "expectedIso": [
+        "2026-02-13T09:00:00+08:00",
+        "2026-02-14T09:00:00+08:00",
+        "2026-02-24T09:00:00+08:00",
+        "2026-02-25T09:00:00+08:00",
+        "2026-02-26T09:00:00+08:00",
+        "2026-02-27T09:00:00+08:00",
+        "2026-02-28T09:00:00+08:00"
+      ]
+    },
+    {
+      "name": "workday_national_day_2026_makeup_sunday_and_saturday",
+      "task": {
+        "triggerType": "workday",
+        "timeOfDayMinutes": 510,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-09-19T00:00:00+08:00",
+      "windowEndIso": "2026-10-11T23:59:59+08:00",
+      "expectedIso": [
+        "2026-09-20T08:30:00+08:00",
+        "2026-09-21T08:30:00+08:00",
+        "2026-09-22T08:30:00+08:00",
+        "2026-09-23T08:30:00+08:00",
+        "2026-09-24T08:30:00+08:00",
+        "2026-09-28T08:30:00+08:00",
+        "2026-09-29T08:30:00+08:00",
+        "2026-09-30T08:30:00+08:00",
+        "2026-10-08T08:30:00+08:00",
+        "2026-10-09T08:30:00+08:00",
+        "2026-10-10T08:30:00+08:00"
+      ]
+    },
+    {
+      "name": "workday_may_day_2027_and_makeup_saturday",
+      "task": {
+        "triggerType": "workday",
+        "timeOfDayMinutes": 540,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2027-04-30T00:00:00+08:00",
+      "windowEndIso": "2027-05-09T23:59:59+08:00",
+      "expectedIso": [
+        "2027-04-30T09:00:00+08:00",
+        "2027-05-06T09:00:00+08:00",
+        "2027-05-07T09:00:00+08:00",
+        "2027-05-08T09:00:00+08:00"
+      ]
+    },
+    {
+      "name": "timer_template_never_auto_expands",
+      "task": {
+        "triggerType": "timer",
+        "timerMinutes": 45,
+        "timezone": "Asia/Shanghai"
+      },
+      "windowStartIso": "2026-12-01T00:00:00+08:00",
+      "windowEndIso": "2026-12-31T23:59:59+08:00",
+      "expectedIso": []
+    }
+  ],
+  "intervalNextCases": [
+    {
+      "name": "completed_evening_next_in_7_days_at_configured_time",
+      "intervalDays": 7,
+      "timeOfDayMinutes": 600,
+      "timezone": "Asia/Shanghai",
+      "completedAtIso": "2026-11-28T22:45:12+08:00",
+      "expectedNextIso": "2026-12-05T10:00:00+08:00"
+    },
+    {
+      "name": "month_rollover_interval",
+      "intervalDays": 14,
+      "timeOfDayMinutes": 540,
+      "timezone": "Asia/Shanghai",
+      "completedAtIso": "2026-12-25T14:20:00+08:00",
+      "expectedNextIso": "2027-01-08T09:00:00+08:00"
+    }
+  ],
+  "deadlineLeadCases": [
+    {
+      "name": "dedup_and_sort_lead_reminders_with_final_due",
+      "dueAtIso": "2026-12-10T18:00:00+08:00",
+      "leadRemindersMinutes": [120, 4320, 1440, 120, 0, -30],
+      "expectedFireIso": [
+        "2026-12-07T18:00:00+08:00",
+        "2026-12-09T18:00:00+08:00",
+        "2026-12-10T16:00:00+08:00",
+        "2026-12-10T18:00:00+08:00"
+      ]
+    }
+  ]
+}

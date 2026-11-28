@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TodoAssistant.Core.Identity;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Protocol;
 
 namespace TodoAssistant.Core.Settings;
@@ -12,6 +13,13 @@ public sealed class AppSettings
     public int SyncPort { get; set; } = ProtocolConstants.DefaultHttpPort;
     public int UdpDiscoveryPort { get; set; } = ProtocolConstants.DefaultUdpDiscoveryPort;
     public bool StartWithWindows { get; set; }
+
+    // M1 user reminder & hotkey preferences
+    public string DefaultAckMode { get; set; } = "notify";
+    public int DefaultNagIntervalMinutes { get; set; } = 10;
+    public int DefaultNagMaxCount { get; set; } = 6;
+    public string DefaultCalendarMode { get; set; } = "display";
+    public bool QuickAddHotkeyEnabled { get; set; } = true;
 }
 
 [JsonSourceGenerationOptions(
@@ -99,6 +107,38 @@ public sealed class SettingsStore
             {
                 settings.UdpDiscoveryPort = ProtocolConstants.DefaultUdpDiscoveryPort;
                 needsSave = true;
+            }
+
+            if (!EnumWireExtensions.TryParseAckMode(settings.DefaultAckMode, out AckMode parsedAck))
+            {
+                settings.DefaultAckMode = AckMode.Notify.ToWireString();
+                needsSave = true;
+            }
+            else
+            {
+                settings.DefaultAckMode = parsedAck.ToWireString();
+            }
+
+            if (settings.DefaultNagIntervalMinutes is < 1 or > 240)
+            {
+                settings.DefaultNagIntervalMinutes = 10;
+                needsSave = true;
+            }
+
+            if (settings.DefaultNagMaxCount is < 0 or > 100)
+            {
+                settings.DefaultNagMaxCount = 6;
+                needsSave = true;
+            }
+
+            if (!EnumWireExtensions.TryParseCalendarMode(settings.DefaultCalendarMode, out CalendarMode parsedCal))
+            {
+                settings.DefaultCalendarMode = CalendarMode.Display.ToWireString();
+                needsSave = true;
+            }
+            else
+            {
+                settings.DefaultCalendarMode = parsedCal.ToWireString();
             }
 
             if (needsSave)

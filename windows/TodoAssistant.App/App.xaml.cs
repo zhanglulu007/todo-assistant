@@ -7,6 +7,7 @@ using Microsoft.Windows.AppLifecycle;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.App.Views;
+using TodoAssistant.Core.Clock;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Scheduling;
 using TodoAssistant.Core.Settings;
@@ -19,6 +20,7 @@ public partial class App : Application
 
     private IHost? _host;
     private MainWindow? _mainWindow;
+    private QuickAddWindow? _quickAddWindow;
     private bool _isExiting;
 
     public static IServiceProvider Services =>
@@ -26,6 +28,8 @@ public partial class App : Application
         ?? throw new InvalidOperationException("Application host has not been initialized.");
 
     public static MainWindow? MainWindowInstance => s_current?._mainWindow;
+
+    public static void ShowQuickAddGlobal() => s_current?.ShowQuickAddWindow();
 
     public App()
     {
@@ -48,19 +52,22 @@ public partial class App : Application
             SettingsStore settingsStore = Services.GetRequiredService<SettingsStore>();
             AppSettings settings = Services.GetRequiredService<AppSettings>();
             AppDatabase database = Services.GetRequiredService<AppDatabase>();
+            TodoRepository repository = Services.GetRequiredService<TodoRepository>();
             IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
             NotificationService notificationService = Services.GetRequiredService<NotificationService>();
+            ReminderOrchestratorService orchestrator = Services.GetRequiredService<ReminderOrchestratorService>();
             FirewallService firewallService = Services.GetRequiredService<FirewallService>();
             TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
             PowerMonitorService powerMonitor = Services.GetRequiredService<PowerMonitorService>();
+            GlobalHotkeyService hotkeyService = Services.GetRequiredService<GlobalHotkeyService>();
 
             diagnostics.DeviceId = settings.DeviceId;
             diagnostics.DeviceName = settings.DeviceName;
             diagnostics.SettingsPath = settingsStore.SettingsFilePath;
             diagnostics.DatabasePath = database.DatabasePath;
 
-            // Initialize SQLite (WAL mode + spike_event_log table) and load recent log history.
-            await database.InitializeAsync();
+            // Initialize SQLite (WAL mode + M0 spike_event_log + M1 domain tables) & seed HLC clock.
+            await repository.InitializeAsync();
             diagnostics.DatabaseJournalMode = (await database.GetJournalModeAsync()).ToUpperInvariant();
             IReadOnlyList<SpikeEventRecord> recentEvents = await database.GetRecentSpikeEventsAsync(200);
             diagnostics.SetSpikeEvents(recentEvents);
@@ -72,6 +79,9 @@ public partial class App : Application
             notificationService.SetShowMainWindowCallback(ShowMainWindow);
             notificationService.MarkColdStartFromToast(Program.StartedFromToast);
             notificationService.Initialize();
+
+            // Start M1 Reminder Orchestrator (initial window expansion, catch-up, scheduler load).
+            await orchestrator.StartAsync();
 
             // Refresh firewall status and LAN IPs.
             FirewallStatusSnapshot fw = firewallService.CheckStatus();
@@ -101,14 +111,14 @@ public partial class App : Application
                 return false;
             };
 
+            // Attach global Alt+Shift+Space hotkey on main HWND (distinct subclass ID from PowerMonitorService).
+            hotkeyService.HotkeyPressed += (_, _) => ShowQuickAddWindow();
+            hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled);
+
             // Initialize system tray icon immediately so background mode always has tray access.
             trayIcon.Initialize(
                 onOpenWindow: ShowMainWindow,
-                onQuickAdd: () =>
-                {
-                    ShowMainWindow();
-                    _mainWindow?.ShowQuickAddPlaceholder();
-                },
+                onQuickAdd: ShowQuickAddWindow,
                 onExit: () => _ = ExitApplicationAsync());
 
             // Start Generic Host (starts embedded Kestrel LAN sync server + mDNS advertisement).
@@ -159,6 +169,31 @@ public partial class App : Application
         diagnostics.RunOnUi(() => _mainWindow.ShowAndActivate());
     }
 
+    public void ShowQuickAddWindow()
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        DiagnosticsState diagnostics = Services.GetRequiredService<DiagnosticsState>();
+        diagnostics.RunOnUi(() =>
+        {
+            if (_quickAddWindow is not null)
+            {
+                _quickAddWindow.FocusInputAndBringToFront();
+                return;
+            }
+
+            TodoRepository repo = Services.GetRequiredService<TodoRepository>();
+            AppSettings settings = Services.GetRequiredService<AppSettings>();
+            var win = new QuickAddWindow(repo, settings);
+            win.Closed += (_, _) => _quickAddWindow = null;
+            _quickAddWindow = win;
+            win.FocusInputAndBringToFront();
+        });
+    }
+
     public async Task ExitApplicationAsync()
     {
         if (_isExiting)
@@ -170,8 +205,17 @@ public partial class App : Application
 
         try
         {
+            _quickAddWindow?.Close();
+            _quickAddWindow = null;
+
             if (_host is not null)
             {
+                GlobalHotkeyService hotkey = Services.GetRequiredService<GlobalHotkeyService>();
+                hotkey.Dispose();
+
+                ReminderOrchestratorService orchestrator = Services.GetRequiredService<ReminderOrchestratorService>();
+                orchestrator.Dispose();
+
                 TrayIconService tray = Services.GetRequiredService<TrayIconService>();
                 tray.Dispose();
 
@@ -221,19 +265,26 @@ public partial class App : Application
         builder.Services.AddSingleton(_ => new SettingsStore());
         builder.Services.AddSingleton(sp => sp.GetRequiredService<SettingsStore>().LoadOrCreate());
         builder.Services.AddSingleton(_ => new AppDatabase());
+        builder.Services.AddSingleton(sp => new HlcClock(sp.GetRequiredService<AppSettings>().DeviceId));
+        builder.Services.AddSingleton<TodoRepository>();
         builder.Services.AddSingleton<IReminderScheduler>(_ => new InAppReminderScheduler());
 
         builder.Services.AddSingleton<DiagnosticsState>();
         builder.Services.AddSingleton<AutostartService>();
         builder.Services.AddSingleton<FirewallService>();
         builder.Services.AddSingleton<PowerMonitorService>();
+        builder.Services.AddSingleton<GlobalHotkeyService>();
         builder.Services.AddSingleton<NotificationService>();
+        builder.Services.AddSingleton<ReminderOrchestratorService>();
         builder.Services.AddSingleton<MdnsAdvertiserService>();
         builder.Services.AddSingleton<TrayIconService>();
 
         builder.Services.AddSingleton<LanSyncServerService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<LanSyncServerService>());
 
+        builder.Services.AddTransient<TodayViewModel>();
+        builder.Services.AddTransient<AllTasksViewModel>();
+        builder.Services.AddTransient<TimerViewModel>();
         builder.Services.AddTransient<DiagnosticsViewModel>();
         builder.Services.AddTransient<SettingsViewModel>();
 

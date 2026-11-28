@@ -17,6 +17,8 @@ public sealed partial class MainWindow : Window
     private readonly PowerMonitorService _powerMonitor;
     private bool _forceClosing;
 
+    public IntPtr WindowHandle => _hwnd;
+
     /// <summary>
     /// Returns true if the application is genuinely exiting; false means hide to tray.
     /// </summary>
@@ -74,10 +76,7 @@ public sealed partial class MainWindow : Window
 
     public void ShowQuickAddPlaceholder()
     {
-        NavigateToTag("today");
-        ShellInfoBar.Title = "快速添加（占位）";
-        ShellInfoBar.Message = "全局热键与快速添加待办弹窗将在 M1 阶段实现。当前可在“诊断”页验证通知与局域网同步。";
-        ShellInfoBar.IsOpen = true;
+        App.ShowQuickAddGlobal();
     }
 
     public void ForceClose()

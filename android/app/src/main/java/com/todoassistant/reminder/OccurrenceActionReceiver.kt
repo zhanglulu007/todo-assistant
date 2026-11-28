@@ -1,0 +1,69 @@
+package com.todoassistant.reminder
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.util.Log
+import com.todoassistant.data.ApplicationScope
+import com.todoassistant.data.TodoRepository
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.time.ZoneId
+import javax.inject.Inject
+
+@AndroidEntryPoint
+class OccurrenceActionReceiver : BroadcastReceiver() {
+
+    @Inject
+    lateinit var todoRepository: TodoRepository
+
+    @Inject
+    @ApplicationScope
+    lateinit var appScope: CoroutineScope
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        val occurrenceId = intent.getStringExtra(AlarmConstants.EXTRA_OCCURRENCE_ID).orEmpty()
+        if (occurrenceId.isBlank()) {
+            Log.w(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_IGNORED action=$action missing occurrenceId")
+            return
+        }
+        val timezone = intent.getStringExtra(AlarmConstants.EXTRA_TIMEZONE)
+            ?.ifBlank { null }
+            ?: ZoneId.systemDefault().id
+
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        val wakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "TodoAssistant:OccAction#$occurrenceId",
+        ).apply {
+            setReferenceCounted(false)
+            acquire(10_000L)
+        }
+
+        val pendingResult = goAsync()
+        appScope.launch {
+            try {
+                val nowMs = System.currentTimeMillis()
+                when (action) {
+                    AlarmConstants.ACTION_OCCURRENCE_DONE -> todoRepository.markDone(occurrenceId, nowMs)
+                    AlarmConstants.ACTION_OCCURRENCE_SNOOZE_10M -> todoRepository.snoozeMinutes(occurrenceId, 10, nowMs)
+                    AlarmConstants.ACTION_OCCURRENCE_SNOOZE_1H -> todoRepository.snoozeMinutes(occurrenceId, 60, nowMs)
+                    AlarmConstants.ACTION_OCCURRENCE_SNOOZE_TONIGHT -> todoRepository.snoozeTonight(occurrenceId, nowMs, timezone)
+                    AlarmConstants.ACTION_OCCURRENCE_SKIP -> todoRepository.markSkipped(occurrenceId, nowMs)
+                    else -> Log.w(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_UNKNOWN action=$action occId=$occurrenceId")
+                }
+                Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_HANDLED action=$action occId=$occurrenceId")
+            } catch (t: Throwable) {
+                Log.e(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_ERROR action=$action occId=$occurrenceId err=${t.message}", t)
+            } finally {
+                if (wakeLock.isHeld) {
+                    wakeLock.release()
+                }
+                pendingResult.finish()
+            }
+        }
+    }
+}

@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "formatCases": [
+    {
+      "name": "zero_padded_physical_ms_and_hex_counter",
+      "physicalMs": 1764316800000,
+      "counter": 0,
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expected": "001764316800000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+    },
+    {
+      "name": "uppercase_hex_counter",
+      "physicalMs": 1764316800000,
+      "counter": 2748,
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expected": "001764316800000-0ABC-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+    }
+  ],
+  "orderingCases": [
+    {
+      "name": "later_physical_ms_wins",
+      "a": "001764316800000-FFFF-ffffffff-ffff-7fff-bfff-ffffffffffff",
+      "b": "001764316800001-0000-00000000-0000-7000-8000-000000000000",
+      "expectedSign": -1
+    },
+    {
+      "name": "higher_counter_wins_at_same_ms",
+      "a": "001764316800000-0009-ffffffff-ffff-7fff-bfff-ffffffffffff",
+      "b": "001764316800000-000A-00000000-0000-7000-8000-000000000000",
+      "expectedSign": -1
+    },
+    {
+      "name": "device_id_tiebreaker",
+      "a": "001764316800000-0005-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708191",
+      "b": "001764316800000-0005-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedSign": -1
+    }
+  ],
+  "sequenceCases": [
+    {
+      "name": "local_ticks_and_remote_clock_ahead",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "initialPhysicalMs": 0,
+      "initialCounter": 0,
+      "steps": [
+        {
+          "op": "tick",
+          "nowMs": 1764316800000,
+          "expected": "001764316800000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        },
+        {
+          "op": "tick",
+          "nowMs": 1764316800000,
+          "expected": "001764316800000-0001-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        },
+        {
+          "op": "tick",
+          "nowMs": 1764316799000,
+          "expected": "001764316800000-0002-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        },
+        {
+          "op": "receive",
+          "nowMs": 1764316800500,
+          "remoteHlc": "001764316805000-0003-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "expected": "001764316805000-0004-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        },
+        {
+          "op": "receive",
+          "nowMs": 1764316800600,
+          "remoteHlc": "001764316805000-000A-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "expected": "001764316805000-000B-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        },
+        {
+          "op": "tick",
+          "nowMs": 1764316809000,
+          "expected": "001764316809000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        }
+      ]
+    },
+    {
+      "name": "counter_overflow_advances_physical_ms",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "initialPhysicalMs": 1764316800000,
+      "initialCounter": 65535,
+      "steps": [
+        {
+          "op": "tick",
+          "nowMs": 1764316800000,
+          "expected": "001764316800001-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192"
+        }
+      ]
+    }
+  ]
+}

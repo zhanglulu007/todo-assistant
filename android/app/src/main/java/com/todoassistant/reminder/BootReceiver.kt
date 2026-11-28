@@ -8,6 +8,7 @@ import android.os.PowerManager
 import android.os.UserManager
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
+import com.todoassistant.data.TodoRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -19,6 +20,12 @@ class BootReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var schedulerProvider: Provider<SpikeAlarmScheduler>
+
+    @Inject
+    lateinit var todoRepositoryProvider: Provider<TodoRepository>
+
+    @Inject
+    lateinit var occurrenceAlarmSchedulerProvider: Provider<OccurrenceAlarmScheduler>
 
     @Inject
     @ApplicationScope
@@ -52,7 +59,16 @@ class BootReceiver : BroadcastReceiver() {
         appScope.launch {
             try {
                 ReminderNotificationHelper.ensureChannels(context.applicationContext)
+                // M0 spike alarms
                 schedulerProvider.get().rescheduleAllPending(reason = action)
+                // M1 production recurring expansion & exact alarm rescheduling
+                val nowMs = System.currentTimeMillis()
+                val expanded = todoRepositoryProvider.get().initializeAndExpand(nowMs)
+                val synced = occurrenceAlarmSchedulerProvider.get().syncAllAlarms(nowMs)
+                Log.i(
+                    AlarmConstants.PROD_LOG_TAG,
+                    "BOOT_SYNC action=$action expanded=$expanded syncedAlarms=$synced",
+                )
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.LOG_TAG, "BOOT_RESCHEDULE_ERROR action=$action error=${t.message}", t)
             } finally {

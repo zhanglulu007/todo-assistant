@@ -2,7 +2,12 @@ package com.todoassistant.data
 
 import android.content.Context
 import androidx.room.Room
+import com.todoassistant.data.local.ActionLogDao
+import com.todoassistant.data.local.MetaDao
+import com.todoassistant.data.local.OccurrenceDao
 import com.todoassistant.data.local.SpikeAlarmLogDao
+import com.todoassistant.data.local.TagDao
+import com.todoassistant.data.local.TaskDao
 import com.todoassistant.data.local.TodoDatabase
 import com.todoassistant.domain.PingProtocol
 import dagger.Module
@@ -34,11 +39,33 @@ object DataModule {
             context,
             TodoDatabase::class.java,
             "todo_assistant.db",
-        ).build()
+        )
+            .addMigrations(TodoDatabase.MIGRATION_1_2)
+            .build()
 
     @Provides
     fun provideSpikeAlarmLogDao(database: TodoDatabase): SpikeAlarmLogDao =
         database.spikeAlarmLogDao()
+
+    @Provides
+    fun provideMetaDao(database: TodoDatabase): MetaDao =
+        database.metaDao()
+
+    @Provides
+    fun provideTaskDao(database: TodoDatabase): TaskDao =
+        database.taskDao()
+
+    @Provides
+    fun provideOccurrenceDao(database: TodoDatabase): OccurrenceDao =
+        database.occurrenceDao()
+
+    @Provides
+    fun provideActionLogDao(database: TodoDatabase): ActionLogDao =
+        database.actionLogDao()
+
+    @Provides
+    fun provideTagDao(database: TodoDatabase): TagDao =
+        database.tagDao()
 
     @Provides
     @Singleton

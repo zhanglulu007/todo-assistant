@@ -56,6 +56,14 @@
             android:exported="false" />
 
         <receiver
+            android:name=".reminder.OccurrenceAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".reminder.OccurrenceActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".reminder.BootReceiver"
             android:directBootAware="true"
             android:exported="true">

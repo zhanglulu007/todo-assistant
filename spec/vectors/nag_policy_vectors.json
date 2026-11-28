@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "stateTransitionCases": [
+    {
+      "name": "notify_fires_once_no_nag",
+      "ackMode": "notify",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 3, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-01T09:00:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T09:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": null
+        }
+      ]
+    },
+    {
+      "name": "confirm_nags_until_max_count_then_missed",
+      "ackMode": "confirm",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 3, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-01T09:00:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T09:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-01T09:10:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T09:10:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 2,
+          "expectNextFireIso": "2026-12-01T09:20:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T09:20:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 3,
+          "expectNextFireIso": "2026-12-01T09:30:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T09:30:00+08:00",
+          "expectNotify": false,
+          "expectState": "missed",
+          "expectNagCount": 3,
+          "expectNextFireIso": null
+        }
+      ]
+    },
+    {
+      "name": "confirm_snooze_resets_nag_cycle_then_done",
+      "ackMode": "alarm",
+      "nagPolicy": { "intervalMinutes": 5, "maxCount": 3, "graceMinutes": 60 },
+      "scheduledAtIso": "2026-12-01T20:00:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T20:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-01T20:05:00+08:00"
+        },
+        {
+          "op": "snooze",
+          "atIso": "2026-12-01T20:02:00+08:00",
+          "snoozeUntilIso": "2026-12-01T20:12:00+08:00",
+          "expectNotify": false,
+          "expectState": "snoozed",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-01T20:12:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T20:12:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-01T20:17:00+08:00"
+        },
+        {
+          "op": "done",
+          "atIso": "2026-12-01T20:13:00+08:00",
+          "expectNotify": false,
+          "expectState": "done",
+          "expectNagCount": 1,
+          "expectNextFireIso": null
+        }
+      ]
+    },
+    {
+      "name": "confirm_unlimited_respects_grace_minutes",
+      "ackMode": "confirm",
+      "nagPolicy": { "intervalMinutes": 30, "maxCount": 0, "graceMinutes": 60 },
+      "scheduledAtIso": "2026-12-01T10:00:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T10:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-01T10:30:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T10:30:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 2,
+          "expectNextFireIso": "2026-12-01T11:00:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T11:00:00+08:00",
+          "expectNotify": false,
+          "expectState": "missed",
+          "expectNagCount": 2,
+          "expectNextFireIso": null
+        }
+      ]
+    }
+  ],
+  "snoozeTonightCases": [
+    {
+      "name": "afternoon_snoozes_to_tonight_20_00",
+      "nowIso": "2026-12-01T15:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-01T20:00:00+08:00"
+    },
+    {
+      "name": "after_19_30_snoozes_to_tomorrow_09_00",
+      "nowIso": "2026-12-01T19:30:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-02T09:00:00+08:00"
+    }
+  ]
+}

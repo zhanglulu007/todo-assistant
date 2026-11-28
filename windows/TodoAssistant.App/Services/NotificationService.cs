@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
 using System.Security;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Identity;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Scheduling;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
@@ -10,14 +13,17 @@ using Windows.UI.Notifications;
 namespace TodoAssistant.App.Services;
 
 /// <summary>
-/// Spike A: Native Windows Toast notifications with action buttons ("完成", "10分钟后")
-/// backed by WinRT ToastNotificationManager + explicit short AUMID ("TodoAssistant.App")
-/// + in-process COM INotificationActivationCallback so notifications and cold-start
-/// activations work reliably for unpackaged WinUI 3 apps (including elevated / EnableLUA=0).
+/// Native Windows Toast notifications with action buttons backed by WinRT ToastNotificationManager
+/// + explicit short AUMID ("TodoAssistant.App") + in-process COM INotificationActivationCallback so
+/// notifications and cold-start activations work reliably for unpackaged WinUI 3 apps (including
+/// elevated / EnableLUA=0). Supports both M0 diagnostic test toasts and M1 real occurrence toasts.
 /// </summary>
 public sealed class NotificationService : IDisposable
 {
     private const string ReminderGroup = "todoassistant-reminders";
+    private const string OccurrenceGroup = "todoassistant-occurrences";
+    private const string CatchUpTag = "catchup-summary";
+    public const string OccurrenceSchedulerPrefix = "occ:";
 
     private readonly IReminderScheduler _scheduler;
     private readonly AppDatabase _database;
@@ -28,6 +34,7 @@ public sealed class NotificationService : IDisposable
 
     private ToastNotifier? _notifier;
     private Action? _showMainWindowCallback;
+    private Func<string, string, bool, Task<bool>>? _occurrenceActionHandler;
     private bool _initialized;
     private bool _pendingColdStartFromToast;
 
@@ -50,6 +57,11 @@ public sealed class NotificationService : IDisposable
     public void SetShowMainWindowCallback(Action showMainWindowCallback)
     {
         _showMainWindowCallback = showMainWindowCallback;
+    }
+
+    public void SetOccurrenceActionHandler(Func<string, string, bool, Task<bool>> handler)
+    {
+        _occurrenceActionHandler = handler;
     }
 
     public void MarkColdStartFromToast(bool startedFromToast)
@@ -105,6 +117,160 @@ public sealed class NotificationService : IDisposable
             _ = LogEventAsync("notification", "register_failed", "WinRT Toast 注册失败", details: ex.Message);
         }
     }
+
+    // =========================================================================
+    // M1 Real Occurrence & Catch-Up Notifications
+    // =========================================================================
+
+    public async Task<bool> SendOccurrenceNotificationAsync(
+        Occurrence occurrence,
+        TaskItem task,
+        bool isLeadReminder,
+        int? leadMinutesFired)
+    {
+        if (!IsRegistered || _notifier is null)
+        {
+            await LogEventAsync("notification", "occ_send_failed", $"通知未注册，无法发送：{task.Title}", occurrence.Id).ConfigureAwait(false);
+            return false;
+        }
+
+        try
+        {
+            NotificationSetting setting = _notifier.Setting;
+            if (setting != NotificationSetting.Enabled)
+            {
+                string blockedMsg = $"系统当前阻止了本应用通知：{DescribeSetting(setting)}";
+                _diagnostics.RunOnUi(() => _diagnostics.ToastStatusText = blockedMsg);
+                await LogEventAsync("notification", "blocked", blockedMsg, occurrence.Id, $"setting={setting}").ConfigureAwait(false);
+                return false;
+            }
+
+            string scenario = isLeadReminder
+                ? "reminder"
+                : task.AckMode switch
+                {
+                    AckMode.Alarm => "alarm",
+                    AckMode.Confirm => "reminder",
+                    _ => "default"
+                };
+
+            string title = task.TriggerType == TriggerType.Timer && !isLeadReminder
+                ? $"计时结束 · {task.Title}"
+                : task.Title;
+
+            string subtitle = BuildOccurrenceSubtitle(occurrence, task, isLeadReminder, leadMinutesFired);
+            string? notesPreview = string.IsNullOrWhiteSpace(task.Notes)
+                ? null
+                : task.Notes.Trim().Length > 90
+                    ? task.Notes.Trim()[..90] + "…"
+                    : task.Notes.Trim();
+
+            string xmlPayload = BuildOccurrenceToastXml(occurrence.Id, title, subtitle, notesPreview, scenario);
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(xmlPayload);
+
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = ToOccurrenceToastTag(occurrence.Id),
+                Group = OccurrenceGroup
+            };
+
+            toast.Activated += OnToastObjectActivated;
+            toast.Failed += OnToastFailed;
+
+            _notifier.Show(toast);
+
+            await LogEventAsync(
+                category: "notification",
+                action: isLeadReminder ? "occ_lead_sent" : "occ_sent",
+                summary: $"已提醒：{title}（{subtitle}）",
+                reminderId: occurrence.Id,
+                details: $"ack={task.AckMode.ToWireString()}, nag={occurrence.NagCount}, scenario={scenario}").ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to show occurrence toast for {OccurrenceId}.", occurrence.Id);
+            await LogEventAsync("notification", "occ_send_failed", $"发送提醒失败：{ex.Message}", occurrence.Id).ConfigureAwait(false);
+            return false;
+        }
+    }
+
+    public async Task<bool> SendCatchUpSummaryNotificationAsync(
+        int missedCount,
+        IReadOnlyList<string> topTitles)
+    {
+        if (missedCount <= 0 || !IsRegistered || _notifier is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_notifier.Setting != NotificationSetting.Enabled)
+            {
+                return false;
+            }
+
+            string title = $"休眠期间错过了 {missedCount} 条待办提醒";
+            string preview = topTitles.Count == 0
+                ? "请打开应用查看并处理。"
+                : string.Join("、", topTitles.Take(4)) + (missedCount > 4 ? $" 等 {missedCount} 项" : string.Empty);
+
+            string xmlPayload = BuildCatchUpToastXml(title, preview);
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(xmlPayload);
+
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = CatchUpTag,
+                Group = OccurrenceGroup
+            };
+
+            toast.Activated += OnToastObjectActivated;
+            toast.Failed += OnToastFailed;
+
+            _notifier.Show(toast);
+
+            await LogEventAsync(
+                category: "notification",
+                action: "catchup_summary_sent",
+                summary: title,
+                details: preview).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to show catch-up summary toast.");
+            return false;
+        }
+    }
+
+    public void RemoveOccurrenceToast(string occurrenceId)
+    {
+        if (string.IsNullOrWhiteSpace(occurrenceId))
+        {
+            return;
+        }
+
+        try
+        {
+            ToastNotificationManager.History.Remove(
+                ToOccurrenceToastTag(occurrenceId),
+                OccurrenceGroup,
+                ToastComActivator.AppUserModelId);
+        }
+        catch
+        {
+            // Non-fatal cleanup.
+        }
+    }
+
+    // =========================================================================
+    // M0 Diagnostic Test Notifications (Preserved Intact)
+    // =========================================================================
 
     public async Task<(bool Ok, string ReminderId, string Message)> SendTestReminderAsync(
         string? title = null,
@@ -222,6 +388,19 @@ public sealed class NotificationService : IDisposable
         _recentActivations[dedupKey] = now;
         PruneOldActivations(now);
 
+        // Route M1 occurrence actions to ReminderOrchestratorService.
+        if (action.StartsWith("occ_", StringComparison.OrdinalIgnoreCase))
+        {
+            Func<string, string, bool, Task<bool>>? handler = _occurrenceActionHandler;
+            if (handler is not null)
+            {
+                return await handler(action.ToLowerInvariant(), reminderId, isColdStart).ConfigureAwait(false);
+            }
+
+            return string.Equals(action, "occ_open", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Preserve M0 diagnostic test toast callbacks intact.
         string sourceTag = isColdStart ? "冷启动唤起" : "运行中回调";
 
         if (string.Equals(action, "done", StringComparison.OrdinalIgnoreCase))
@@ -237,7 +416,6 @@ public sealed class NotificationService : IDisposable
                 reminderId: reminderId,
                 details: rawArgument).ConfigureAwait(false);
 
-            // Background action stays unobtrusively in tray.
             return false;
         }
 
@@ -313,6 +491,12 @@ public sealed class NotificationService : IDisposable
 
     private void OnReminderDue(object? sender, ReminderDueEventArgs e)
     {
+        // Real occurrence reminders are handled by ReminderOrchestratorService.
+        if (e.Reminder.Id.StartsWith(OccurrenceSchedulerPrefix, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         UpdatePendingCount();
 
         _ = Task.Run(async () =>
@@ -358,6 +542,117 @@ public sealed class NotificationService : IDisposable
         }
     }
 
+    private static string BuildOccurrenceSubtitle(
+        Occurrence occurrence,
+        TaskItem task,
+        bool isLeadReminder,
+        int? leadMinutesFired)
+    {
+        string timeText = occurrence.ScheduledAtMs.HasValue
+            ? DateTimeOffset.FromUnixTimeMilliseconds(occurrence.ScheduledAtMs.Value).ToLocalTime().ToString("MM-dd HH:mm")
+            : string.Empty;
+
+        if (isLeadReminder && leadMinutesFired.HasValue)
+        {
+            return $"提前 {FormatLeadMinutes(leadMinutesFired.Value)} 提醒 · 截止 {timeText}";
+        }
+
+        var parts = new List<string>();
+        if (task.AckMode is AckMode.Confirm or AckMode.Alarm)
+        {
+            NagPolicy policy = task.GetNagPolicy();
+            string badge = policy.MaxCount > 0
+                ? $"第 {occurrence.NagCount}/{policy.MaxCount} 次提醒"
+                : $"第 {occurrence.NagCount} 次提醒";
+            parts.Add(badge);
+        }
+
+        if (task.TriggerType == TriggerType.Timer)
+        {
+            parts.Add($"计时 {task.TimerMinutes ?? 0} 分钟已到");
+        }
+        else
+        {
+            parts.Add(task.TriggerType.ToDisplayName());
+            if (!string.IsNullOrEmpty(timeText))
+            {
+                parts.Add($"计划 {timeText}");
+            }
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    private static string FormatLeadMinutes(int minutes)
+    {
+        if (minutes >= 1440 && minutes % 1440 == 0)
+        {
+            return $"{minutes / 1440} 天";
+        }
+
+        if (minutes >= 60 && minutes % 60 == 0)
+        {
+            return $"{minutes / 60} 小时";
+        }
+
+        return $"{minutes} 分钟";
+    }
+
+    private static string BuildOccurrenceToastXml(
+        string occurrenceId,
+        string title,
+        string subtitle,
+        string? notesPreview,
+        string scenario)
+    {
+        string encodedId = Uri.EscapeDataString(occurrenceId);
+        string escapedIdArg = SecurityElement.Escape(encodedId) ?? encodedId;
+        string escapedTitle = SecurityElement.Escape(title) ?? title;
+        string escapedSubtitle = SecurityElement.Escape(subtitle) ?? subtitle;
+        string notesNode = string.IsNullOrWhiteSpace(notesPreview)
+            ? string.Empty
+            : $"\n      <text>{SecurityElement.Escape(notesPreview)}</text>";
+        string scenarioAttr = scenario == "default" ? string.Empty : $" scenario=\"{scenario}\"";
+
+        return
+            $"""
+            <toast launch="action=occ_open;id={escapedIdArg}"{scenarioAttr}>
+              <visual>
+                <binding template="ToastGeneric">
+                  <text>{escapedTitle}</text>
+                  <text>{escapedSubtitle}</text>{notesNode}
+                </binding>
+              </visual>
+              <actions>
+                <action content="完成" arguments="action=occ_done;id={escapedIdArg}" activationType="foreground" />
+                <action content="10分钟后" arguments="action=occ_snooze10;id={escapedIdArg}" activationType="foreground" />
+                <action content="1小时后" arguments="action=occ_snooze60;id={escapedIdArg}" activationType="foreground" />
+              </actions>
+            </toast>
+            """;
+    }
+
+    private static string BuildCatchUpToastXml(string title, string body)
+    {
+        string escapedTitle = SecurityElement.Escape(title) ?? title;
+        string escapedBody = SecurityElement.Escape(body) ?? body;
+
+        return
+            $"""
+            <toast launch="action=occ_open;id=catchup" scenario="reminder">
+              <visual>
+                <binding template="ToastGeneric">
+                  <text>{escapedTitle}</text>
+                  <text>{escapedBody}</text>
+                </binding>
+              </visual>
+              <actions>
+                <action content="查看今日待办" arguments="action=occ_open;id=catchup" activationType="foreground" />
+              </actions>
+            </toast>
+            """;
+    }
+
     private static string BuildReminderToastXml(string id, string title, string body)
     {
         string escapedId = SecurityElement.Escape(id) ?? id;
@@ -382,6 +677,12 @@ public sealed class NotificationService : IDisposable
     }
 
     private static string ToToastTag(string id) => id.Length > 16 ? id[^16..] : id;
+
+    private static string ToOccurrenceToastTag(string occurrenceId)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(occurrenceId));
+        return Convert.ToHexString(hash.AsSpan(0, 8)); // 16 ASCII hex chars, unique per occurrence
+    }
 
     private static string DescribeSetting(NotificationSetting setting) => setting switch
     {

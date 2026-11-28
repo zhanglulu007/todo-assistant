@@ -18,6 +18,6 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        ViewModel.SyncFromRegistry();
+        ViewModel.SyncFromState();
     }
 }

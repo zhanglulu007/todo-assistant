@@ -18,15 +18,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.todoassistant.domain.TriggerType
+import com.todoassistant.ui.all.AllTasksScreen
 import com.todoassistant.ui.diagnostics.DiagnosticsScreen
-import com.todoassistant.ui.screens.AllTasksPlaceholderScreen
+import com.todoassistant.ui.editor.TaskEditorScreen
 import com.todoassistant.ui.screens.SettingsScreen
-import com.todoassistant.ui.screens.TimerPlaceholderScreen
-import com.todoassistant.ui.screens.TodayPlaceholderScreen
+import com.todoassistant.ui.timer.TimerScreen
+import com.todoassistant.ui.today.TodayScreen
 
 private enum class TopLevelTab(
     val route: String,
@@ -40,6 +44,14 @@ private enum class TopLevelTab(
 }
 
 private const val ROUTE_DIAGNOSTICS = "diagnostics"
+private const val ROUTE_TASK_EDITOR = "task_editor?taskId={taskId}&defaultType={defaultType}"
+
+private fun taskEditorRoute(taskId: String? = null, defaultType: TriggerType? = null): String {
+    val parts = ArrayList<String>()
+    if (!taskId.isNullOrBlank()) parts.add("taskId=$taskId")
+    if (defaultType != null) parts.add("defaultType=${defaultType.wireName}")
+    return if (parts.isEmpty()) "task_editor" else "task_editor?${parts.joinToString("&")}"
+}
 
 @Composable
 fun TodoAssistantRoot() {
@@ -84,13 +96,34 @@ fun TodoAssistantRoot() {
                 .consumeWindowInsets(innerPadding),
         ) {
             composable(TopLevelTab.TODAY.route) {
-                TodayPlaceholderScreen()
+                TodayScreen(
+                    onCreateTask = {
+                        navController.navigate(taskEditorRoute())
+                    },
+                    onEditTask = { taskId ->
+                        navController.navigate(taskEditorRoute(taskId = taskId))
+                    },
+                )
             }
             composable(TopLevelTab.ALL.route) {
-                AllTasksPlaceholderScreen()
+                AllTasksScreen(
+                    onCreateTask = { defaultType ->
+                        navController.navigate(taskEditorRoute(defaultType = defaultType))
+                    },
+                    onEditTask = { taskId ->
+                        navController.navigate(taskEditorRoute(taskId = taskId))
+                    },
+                )
             }
             composable(TopLevelTab.TIMER.route) {
-                TimerPlaceholderScreen()
+                TimerScreen(
+                    onCreateTimerTemplate = {
+                        navController.navigate(taskEditorRoute(defaultType = TriggerType.TIMER))
+                    },
+                    onEditTemplate = { taskId ->
+                        navController.navigate(taskEditorRoute(taskId = taskId))
+                    },
+                )
             }
             composable(TopLevelTab.SETTINGS.route) {
                 SettingsScreen(
@@ -103,6 +136,25 @@ fun TodoAssistantRoot() {
             }
             composable(ROUTE_DIAGNOSTICS) {
                 DiagnosticsScreen(
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(
+                route = ROUTE_TASK_EDITOR,
+                arguments = listOf(
+                    navArgument("taskId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                    navArgument("defaultType") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) {
+                TaskEditorScreen(
                     onBack = { navController.popBackStack() },
                 )
             }

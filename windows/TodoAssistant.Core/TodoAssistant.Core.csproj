@@ -9,7 +9,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
+    <PackageReference Include="lunar-csharp" Version="1.6.9" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\spec\holidays_cn.json" LogicalName="TodoAssistant.Core.Data.holidays_cn.json" Link="Data\holidays_cn.json" />
   </ItemGroup>
 
 </Project>
