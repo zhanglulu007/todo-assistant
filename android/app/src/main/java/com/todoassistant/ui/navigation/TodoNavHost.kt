@@ -29,6 +29,7 @@ import com.todoassistant.ui.all.AllTasksScreen
 import com.todoassistant.ui.diagnostics.DiagnosticsScreen
 import com.todoassistant.ui.editor.TaskEditorScreen
 import com.todoassistant.ui.screens.SettingsScreen
+import com.todoassistant.ui.sync.PairingScreen
 import com.todoassistant.ui.timer.TimerScreen
 import com.todoassistant.ui.today.TodayScreen
 
@@ -44,6 +45,7 @@ private enum class TopLevelTab(
 }
 
 private const val ROUTE_DIAGNOSTICS = "diagnostics"
+private const val ROUTE_PAIRING = "pairing"
 private const val ROUTE_TASK_EDITOR = "task_editor?taskId={taskId}&defaultType={defaultType}"
 
 private fun taskEditorRoute(taskId: String? = null, defaultType: TriggerType? = null): String {
@@ -103,6 +105,11 @@ fun TodoAssistantRoot() {
                     onEditTask = { taskId ->
                         navController.navigate(taskEditorRoute(taskId = taskId))
                     },
+                    onOpenPairing = {
+                        navController.navigate(ROUTE_PAIRING) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
             composable(TopLevelTab.ALL.route) {
@@ -132,6 +139,16 @@ fun TodoAssistantRoot() {
                             launchSingleTop = true
                         }
                     },
+                    onOpenPairing = {
+                        navController.navigate(ROUTE_PAIRING) {
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
+            composable(ROUTE_PAIRING) {
+                PairingScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(ROUTE_DIAGNOSTICS) {

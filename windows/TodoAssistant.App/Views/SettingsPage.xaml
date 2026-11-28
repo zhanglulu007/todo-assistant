@@ -2,22 +2,193 @@
 <Page
     x:Class="TodoAssistant.App.Views.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:TodoAssistant.App.ViewModels"
+    xmlns:views="using:TodoAssistant.App.Views">
 
     <ScrollViewer Padding="28,20,28,28">
         <StackPanel Spacing="16" MaxWidth="860" HorizontalAlignment="Left">
             <StackPanel Spacing="4">
                 <TextBlock Text="设置" FontSize="28" FontWeight="SemiBold" />
                 <TextBlock
-                    Text="开机启动、全局快捷键、默认提醒策略与局域网同步参数"
+                    Text="开机启动、全局快捷键、默认提醒策略与局域网双向同步配对"
                     Style="{StaticResource CaptionSecondaryTextStyle}"
                     FontSize="13" />
             </StackPanel>
 
             <InfoBar
+                IsOpen="{x:Bind ViewModel.IsPairingSuccessOpen, Mode=TwoWay}"
+                Message="{x:Bind ViewModel.PairingSuccessMessage, Mode=OneWay}"
+                Title="配对成功"
+                Severity="Success" />
+
+            <InfoBar
                 IsOpen="{x:Bind ViewModel.IsStatusOpen, Mode=TwoWay}"
                 Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                 Severity="Informational" />
+
+            <!-- LAN Sync & Pairing Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="局域网同步与配对" Style="{StaticResource SectionTitleTextStyle}" />
+                            <TextBlock
+                                Text="同局域网内端到端加密（AES-256-GCM + HMAC-SHA256）与手机双向同步待办及提醒状态。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button
+                                Content="显示配对二维码"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Click="ShowPairingQr_Click" />
+                            <Button
+                                Content="刷新状态"
+                                Command="{x:Bind ViewModel.RefreshSyncStatusCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="同步服务状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.ServerStatusText, Mode=OneWay}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="本机局域网 IP" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Grid.Row="1"
+                            Grid.Column="1"
+                            Text="{x:Bind ViewModel.Diagnostics.LanAddressesSummary, Mode=OneWay}"
+                            FontFamily="Consolas"
+                            IsTextSelectionEnabled="True"
+                            TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="监听端口 / UDP 发现" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="{x:Bind ViewModel.EffectivePortSummary, Mode=OneWay}" FontFamily="Consolas" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.Diagnostics.UdpDiscoveryStatusText, Mode=OneWay}"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="实时连接 (WS)" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Grid.Row="3"
+                            Grid.Column="1"
+                            Text="{x:Bind views:SettingsPage.FormatWsCount(ViewModel.Diagnostics.ConnectedWsClientCount), Mode=OneWay}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="最近同步动态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Grid.Row="4"
+                            Grid.Column="1"
+                            Text="{x:Bind ViewModel.Diagnostics.LastSyncSummary, Mode=OneWay}"
+                            TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="防火墙入站状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock
+                            Grid.Row="5"
+                            Grid.Column="1"
+                            Text="{x:Bind ViewModel.Diagnostics.FirewallStatusText, Mode=OneWay}"
+                            TextWrapping="Wrap" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button
+                            Content="配置 Windows 防火墙规则 (UAC)"
+                            Command="{x:Bind ViewModel.AddFirewallRulesCommand}" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2,0,2" />
+
+                    <!-- Paired Devices List -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="已配对设备" FontSize="14" FontWeight="SemiBold" />
+
+                        <TextBlock
+                            Text="暂未配对手机设备。点击上方「显示配对二维码」，在 Android 端扫码即可完成安全配对。"
+                            Style="{StaticResource CaptionSecondaryTextStyle}"
+                            TextWrapping="Wrap"
+                            Visibility="{x:Bind views:SettingsPage.BoolToVisibility(ViewModel.HasNoPairedDevices), Mode=OneWay}" />
+
+                        <ItemsRepeater
+                            ItemsSource="{x:Bind ViewModel.PairedDevices}"
+                            Visibility="{x:Bind views:SettingsPage.BoolToVisibility(ViewModel.HasPairedDevices), Mode=OneWay}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Spacing="8" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="vm:PairedDeviceDisplayItem">
+                                    <Border
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        CornerRadius="6"
+                                        Padding="14,10">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="3">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <TextBlock Text="{x:Bind DeviceName}" FontWeight="SemiBold" FontSize="14" />
+                                                    <Border
+                                                        Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        VerticalAlignment="Center">
+                                                        <TextBlock
+                                                            Text="{x:Bind PlatformDisplay}"
+                                                            FontSize="11"
+                                                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                                    </Border>
+                                                    <TextBlock
+                                                        Text="{x:Bind ShortDeviceId}"
+                                                        FontFamily="Consolas"
+                                                        FontSize="11"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                        VerticalAlignment="Center" />
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                                    <TextBlock
+                                                        Text="{x:Bind LastSyncText}"
+                                                        FontSize="12"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <TextBlock
+                                                        Text="{x:Bind PairedAtText}"
+                                                        FontSize="12"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                            <Button
+                                                Grid.Column="1"
+                                                Content="移除配对"
+                                                VerticalAlignment="Center"
+                                                Tag="{x:Bind}"
+                                                Click="RemovePeer_Click" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
 
             <!-- Autostart Card -->
             <Border Style="{StaticResource CardBorderStyle}">
@@ -143,36 +314,6 @@
                             SpinButtonPlacementMode="Compact"
                             Value="{x:Bind ViewModel.DefaultNagMaxCount, Mode=TwoWay}" />
                     </Grid>
-                </StackPanel>
-            </Border>
-
-            <!-- LAN Sync Settings Card -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="局域网同步服务" Style="{StaticResource SectionTitleTextStyle}" />
-                    <Grid ColumnSpacing="16" RowSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="150" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="HTTP/WS 同步端口" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.SyncPort}" FontFamily="Consolas" />
-
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="UDP 发现兜底端口" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.UdpDiscoveryPort}" FontFamily="Consolas" />
-
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="防火墙入站状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.FirewallStatusText, Mode=OneWay}" TextWrapping="Wrap" />
-                    </Grid>
-                    <Button
-                        Content="配置 Windows 防火墙规则 (UAC)"
-                        Command="{x:Bind ViewModel.AddFirewallRulesCommand}" />
                 </StackPanel>
             </Border>
 

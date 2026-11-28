@@ -101,6 +101,82 @@ public static class NetworkInfoHelper
             .ToArray();
     }
 
+    /// <summary>
+    /// Computes directed IPv4 subnet broadcast addresses for active non-loopback interfaces,
+    /// always including 255.255.255.255.
+    /// </summary>
+    public static IReadOnlyList<IPAddress> GetBroadcastTargets()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var targets = new List<IPAddress>();
+
+        void AddTarget(IPAddress addr)
+        {
+            string s = addr.ToString();
+            if (seen.Add(s))
+            {
+                targets.Add(addr);
+            }
+        }
+
+        AddTarget(IPAddress.Broadcast);
+
+        foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up)
+            {
+                continue;
+            }
+
+            if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            {
+                continue;
+            }
+
+            IPInterfaceProperties ipProps;
+            try
+            {
+                ipProps = ni.GetIPProperties();
+            }
+            catch (NetworkInformationException)
+            {
+                continue;
+            }
+
+            foreach (UnicastIPAddressInformation unicast in ipProps.UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork ||
+                    IPAddress.IsLoopback(unicast.Address) ||
+                    unicast.IPv4Mask is null)
+                {
+                    continue;
+                }
+
+                byte[] ipBytes = unicast.Address.GetAddressBytes();
+                if (ipBytes[0] == 169 && ipBytes[1] == 254)
+                {
+                    continue;
+                }
+
+                byte[] maskBytes = unicast.IPv4Mask.GetAddressBytes();
+                if (maskBytes.Length != 4)
+                {
+                    continue;
+                }
+
+                byte[] broadcastBytes = new byte[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    broadcastBytes[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
+                }
+
+                AddTarget(new IPAddress(broadcastBytes));
+            }
+        }
+
+        return targets;
+    }
+
     private static bool IsLikelyVirtualAdapter(string name, string description)
     {
         foreach (string kw in VirtualKeywords)

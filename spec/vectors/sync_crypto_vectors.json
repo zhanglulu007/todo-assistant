@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "keyDerivationCases": [
+    {
+      "name": "sequential_bytes_secret",
+      "sharedSecretBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "expectedHmacKeyHex": "4692a77b90a205e5cd877721d755278e10ecdd4463adf5187083d6ffbfab3434",
+      "expectedEncKeyHex": "a89257831ef69fcb87a8ee6c4627bb9f9ef3bb7ae62b62143f3bcebc741e4976"
+    },
+    {
+      "name": "sha256_like_secret",
+      "sharedSecretBase64Url": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+      "expectedHmacKeyHex": "343125186ea4cf5c1fb3850e91b6705e6b6c9b704ac5d509f4a16d15c494d7c7",
+      "expectedEncKeyHex": "55c2ce3ec1e8974a756acc7c363553f6d7f460a93c690a7cdbd5e887a87dda7a"
+    }
+  ],
+  "signingCases": [
+    {
+      "name": "post_pull_json",
+      "sharedSecretBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "method": "POST",
+      "pathAndQuery": "/api/v1/sync/pull",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "timestampMs": 1764316800000,
+      "bodyUtf8": "{\"v\":1,\"nonce\":\"AAAAAAAAAAAAAAAA\",\"ciphertext\":\"BBBB\"}",
+      "expectedBodySha256Hex": "590320e256903f089693a889063b024796910a74788b5bb24d02c405b0700d62",
+      "expectedCanonicalString": "POST\n/api/v1/sync/pull\n0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199\n1764316800000\n590320e256903f089693a889063b024796910a74788b5bb24d02c405b0700d62",
+      "expectedSignatureHex": "e79dfd26ac8947b54a2effc60ae1889875417da9fe9b5a6e5161c43cac5dedbb"
+    },
+    {
+      "name": "get_ws_empty_body",
+      "sharedSecretBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "method": "GET",
+      "pathAndQuery": "/api/v1/ws",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "timestampMs": 1764316805000,
+      "bodyUtf8": "",
+      "expectedBodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedCanonicalString": "GET\n/api/v1/ws\n0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199\n1764316805000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedSignatureHex": "4dbc18ee16a30f6fb94a60c703c532a23094038bfee8b954fa04d532ab82f570"
+    },
+    {
+      "name": "resp_utf8_chinese",
+      "sharedSecretBase64Url": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+      "method": "RESP",
+      "pathAndQuery": "/api/v1/sync/push",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "timestampMs": 1764316812345,
+      "bodyUtf8": "{\"msg\":\"同步成功-待办助手\"}",
+      "expectedBodySha256Hex": "cd8123833c2b08bf5ba2dc77d268b383a595fe968b92d79ae354f7c7781f7a0e",
+      "expectedCanonicalString": "RESP\n/api/v1/sync/push\n0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192\n1764316812345\ncd8123833c2b08bf5ba2dc77d268b383a595fe968b92d79ae354f7c7781f7a0e",
+      "expectedSignatureHex": "a81acee9065520cf4caa95a77186830efc3564e502360cf80255489b087d2269"
+    }
+  ],
+  "encryptionCases": [
+    {
+      "name": "ascii_pull_request",
+      "sharedSecretBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "nonceBase64": "AAECAwQFBgcICQoL",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "timestampMs": 1764316800000,
+      "expectedAad": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199|1764316800000",
+      "plaintextUtf8": "{\"sinceSeq\":0,\"clientDigest\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"full\":false}",
+      "expectedCiphertextBase64": "am0tHDxSATGOzVtoZYz6HcDEDQWzTlyhTcSpPuNXXmBnUIbMfjK6dVWlsJ9hIumxdOQxKyolqgpJs5DPf/vEeMtoaeEMvsQtkYsOQTmsrqD+A6mz05H240rl6k65CyCeFpGA9/Ds3YqqyEdpsZRp5l2ahBBKYB+VuJnx3wQ="
+    },
+    {
+      "name": "utf8_chinese_task_payload",
+      "sharedSecretBase64Url": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+      "nonceBase64": "obLD1OX2BxgpOktc",
+      "deviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "timestampMs": 1764316899999,
+      "expectedAad": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192|1764316899999",
+      "plaintextUtf8": "{\"title\":\"每周三晚上8点倒垃圾\",\"notes\":\"洗衣服45分钟，完成后确认\"}",
+      "expectedCiphertextBase64": "pWOTwXthOYYlRclny6Grawiq2zuPHe/YFn70BqvJ2jntGCYhxD0IU1kZFetTXFgZiKs9UKy8CdQLVqNTKucCbBxlDidlRtK6nB7xyXNVLkLbZ8QAv4h8HJ5oJu6ZWhWvh6DP51Rl"
+    }
+  ],
+  "pairingUriCases": [
+    {
+      "name": "standard_lan_pairing_uri_with_unicode_name",
+      "uri": "todoassist://pair?v=1&id=0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192&name=%E6%88%91%E7%9A%84%E7%94%B5%E8%84%91%20PC-01&hosts=192.168.50.118,192.168.50.130&port=52817&secret=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&token=0123456789abcdef0123456789abcdef",
+      "expectedVersion": 1,
+      "expectedServerDeviceId": "0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedServerDeviceName": "我的电脑 PC-01",
+      "expectedHosts": [
+        "192.168.50.118",
+        "192.168.50.130"
+      ],
+      "expectedPort": 52817,
+      "expectedSecretBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "expectedToken": "0123456789abcdef0123456789abcdef"
+    }
+  ]
+}

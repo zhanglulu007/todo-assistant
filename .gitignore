@@ -21,4 +21,6 @@ windows/**/obj/
 windows/**/AppPackages/
 windows/**/BundleArtifacts/
 windows/publish/
+tools/**/bin/
+tools/**/obj/
 TestResults/

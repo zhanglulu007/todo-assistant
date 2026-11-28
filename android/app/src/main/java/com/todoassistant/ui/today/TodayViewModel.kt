@@ -6,6 +6,8 @@ import com.todoassistant.data.HolidayCalendarProvider
 import com.todoassistant.data.TodaySnapshot
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.domain.DayCategory
+import com.todoassistant.domain.SyncUiState
+import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.TodoFormatting
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +33,12 @@ data class TodayUiState(
 class TodayViewModel @Inject constructor(
     private val todoRepository: TodoRepository,
     private val holidayCalendarProvider: HolidayCalendarProvider,
+    private val syncEngine: SyncEngine,
 ) : ViewModel() {
 
     private val currentDateFlow = MutableStateFlow(LocalDate.now())
+
+    val syncState: StateFlow<SyncUiState> = syncEngine.uiState
 
     val uiState: StateFlow<TodayUiState> = currentDateFlow.flatMapLatest { date ->
         val (startMs, endMs) = TodoRepository.localDayBoundsMs(date, ZoneId.systemDefault())
@@ -65,6 +70,25 @@ class TodayViewModel @Inject constructor(
         }
         viewModelScope.launch {
             todoRepository.expandRecurringWindow()
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            syncEngine.syncNow("today_topbar")
+        }
+    }
+
+    fun pullToRefresh() {
+        val today = LocalDate.now()
+        if (currentDateFlow.value != today) {
+            currentDateFlow.value = today
+        }
+        viewModelScope.launch {
+            todoRepository.expandRecurringWindow()
+            if (syncEngine.isPaired()) {
+                syncEngine.syncNow("pull_to_refresh")
+            }
         }
     }
 

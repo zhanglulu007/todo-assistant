@@ -7,9 +7,11 @@ import android.os.PowerManager
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.sync.SyncEngine
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
 import javax.inject.Inject
 
@@ -18,6 +20,9 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var todoRepository: TodoRepository
+
+    @Inject
+    lateinit var syncEngine: SyncEngine
 
     @Inject
     @ApplicationScope
@@ -56,6 +61,11 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
                     else -> Log.w(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_UNKNOWN action=$action occId=$occurrenceId")
                 }
                 Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_HANDLED action=$action occId=$occurrenceId")
+                if (syncEngine.isPaired()) {
+                    withTimeoutOrNull(IMMEDIATE_SYNC_TIMEOUT_MS) {
+                        syncEngine.syncNow("notification_action")
+                    }
+                }
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_ERROR action=$action occId=$occurrenceId err=${t.message}", t)
             } finally {
@@ -65,5 +75,9 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private const val IMMEDIATE_SYNC_TIMEOUT_MS = 4_000L
     }
 }

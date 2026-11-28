@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "digestCases": [
+    {
+      "name": "empty_database",
+      "tasks": [],
+      "occurrences": [],
+      "tags": [],
+      "taskTags": [],
+      "actionLogs": [],
+      "expectedCanonical": "",
+      "expectedDigestHex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "unsorted_multi_table_with_tombstones",
+      "tasks": [
+        {
+          "id": "0192f0c4-0002-7000-8000-000000000002",
+          "hlc": "001764316800005-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+          "deleted": true
+        },
+        {
+          "id": "0192f0c4-0001-7000-8000-000000000001",
+          "hlc": "001764316800000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "deleted": false
+        }
+      ],
+      "occurrences": [
+        {
+          "id": "0192f0c4-0001-7000-8000-000000000001@1796086800000",
+          "hlc": "001764316800001-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "deleted": false
+        }
+      ],
+      "tags": [
+        {
+          "id": "0192f0c4-0010-7000-8000-000000000010",
+          "hlc": "001764316800002-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "deleted": false
+        },
+        {
+          "id": "0192f0c4-0011-7000-8000-000000000011",
+          "hlc": "001764316800003-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+          "deleted": false
+        }
+      ],
+      "taskTags": [
+        {
+          "taskId": "0192f0c4-0001-7000-8000-000000000001",
+          "tagId": "0192f0c4-0011-7000-8000-000000000011",
+          "hlc": "001764316800004-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+          "deleted": false
+        },
+        {
+          "taskId": "0192f0c4-0001-7000-8000-000000000001",
+          "tagId": "0192f0c4-0010-7000-8000-000000000010",
+          "hlc": "001764316800002-0001-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+          "deleted": true
+        }
+      ],
+      "actionLogs": [
+        {
+          "id": "0192f0c4-0099-7000-8000-000000000099"
+        },
+        {
+          "id": "0192f0c4-0088-7000-8000-000000000088"
+        }
+      ],
+      "expectedCanonical": "T|0192f0c4-0001-7000-8000-000000000001|001764316800000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199|0\nT|0192f0c4-0002-7000-8000-000000000002|001764316800005-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192|1\nO|0192f0c4-0001-7000-8000-000000000001@1796086800000|001764316800001-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199|0\nG|0192f0c4-0010-7000-8000-000000000010|001764316800002-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199|0\nG|0192f0c4-0011-7000-8000-000000000011|001764316800003-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192|0\nL|0192f0c4-0001-7000-8000-000000000001|0192f0c4-0010-7000-8000-000000000010|001764316800002-0001-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199|1\nL|0192f0c4-0001-7000-8000-000000000001|0192f0c4-0011-7000-8000-000000000011|001764316800004-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192|0\nA|0192f0c4-0088-7000-8000-000000000088\nA|0192f0c4-0099-7000-8000-000000000099\n",
+      "expectedDigestHex": "7fe924a623cdcf7fb5543a4695bd8151f9771af0bda08ad57277d81ce6310bbb"
+    }
+  ],
+  "lwwDecisionCases": [
+    {
+      "name": "insert_when_local_missing",
+      "localHlc": null,
+      "remoteHlc": "001764316800000-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "expectedAction": "apply"
+    },
+    {
+      "name": "remote_newer_ms_wins",
+      "localHlc": "001764316800000-0005-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "remoteHlc": "001764316800001-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedAction": "apply"
+    },
+    {
+      "name": "local_newer_ms_wins_noop",
+      "localHlc": "001764316800010-0000-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "remoteHlc": "001764316800009-FFFF-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "expectedAction": "ignore"
+    },
+    {
+      "name": "equal_hlc_idempotent_noop",
+      "localHlc": "001764316800010-0002-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "remoteHlc": "001764316800010-0002-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedAction": "ignore"
+    },
+    {
+      "name": "same_ms_higher_counter_wins",
+      "localHlc": "001764316800010-0009-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "remoteHlc": "001764316800010-000A-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedAction": "apply"
+    },
+    {
+      "name": "same_ms_same_counter_device_id_tiebreaker_remote_wins",
+      "localHlc": "001764316800010-0003-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "remoteHlc": "001764316800010-0003-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "expectedAction": "apply"
+    },
+    {
+      "name": "same_ms_same_counter_device_id_tiebreaker_local_wins",
+      "localHlc": "001764316800010-0003-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199",
+      "remoteHlc": "001764316800010-0003-0192f0c4-6f1e-7c3a-9b2d-4a5e6f708192",
+      "expectedAction": "ignore"
+    }
+  ]
+}

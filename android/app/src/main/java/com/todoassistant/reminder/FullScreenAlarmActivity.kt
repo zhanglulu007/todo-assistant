@@ -49,11 +49,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.theme.TodoAssistantTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -90,6 +92,9 @@ class FullScreenAlarmActivity : ComponentActivity() {
     lateinit var todoRepository: TodoRepository
 
     @Inject
+    lateinit var syncEngine: SyncEngine
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -115,17 +120,26 @@ class FullScreenAlarmActivity : ComponentActivity() {
                             payload = current,
                             onDone = {
                                 stopAlertFeedback()
-                                appScope.launch { todoRepository.markDone(current.occurrenceId) }
+                                appScope.launch {
+                                    todoRepository.markDone(current.occurrenceId)
+                                    syncImmediatelyAfterAction()
+                                }
                                 finish()
                             },
                             onSnooze10m = {
                                 stopAlertFeedback()
-                                appScope.launch { todoRepository.snoozeMinutes(current.occurrenceId, 10) }
+                                appScope.launch {
+                                    todoRepository.snoozeMinutes(current.occurrenceId, 10)
+                                    syncImmediatelyAfterAction()
+                                }
                                 finish()
                             },
                             onSnooze1h = {
                                 stopAlertFeedback()
-                                appScope.launch { todoRepository.snoozeMinutes(current.occurrenceId, 60) }
+                                appScope.launch {
+                                    todoRepository.snoozeMinutes(current.occurrenceId, 60)
+                                    syncImmediatelyAfterAction()
+                                }
                                 finish()
                             },
                             onSnoozeTonight = {
@@ -135,6 +149,7 @@ class FullScreenAlarmActivity : ComponentActivity() {
                                         occurrenceId = current.occurrenceId,
                                         timezone = current.timezone,
                                     )
+                                    syncImmediatelyAfterAction()
                                 }
                                 finish()
                             },
@@ -259,6 +274,14 @@ class FullScreenAlarmActivity : ComponentActivity() {
         runCatching { activeRingtone?.stop() }
         activeRingtone = null
         runCatching { vibratorManager?.defaultVibrator?.cancel() }
+    }
+
+    private suspend fun syncImmediatelyAfterAction() {
+        if (syncEngine.isPaired()) {
+            withTimeoutOrNull(4_000L) {
+                syncEngine.syncNow("fullscreen_alarm_action")
+            }
+        }
     }
 }
 

@@ -11,6 +11,7 @@ using TodoAssistant.Core.Clock;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Scheduling;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Sync;
 
 namespace TodoAssistant.App;
 
@@ -266,6 +267,13 @@ public partial class App : Application
         builder.Services.AddSingleton(_ => new AppDatabase());
         builder.Services.AddSingleton(sp => new HlcClock(sp.GetRequiredService<AppSettings>().DeviceId));
         builder.Services.AddSingleton<TodoRepository>();
+        builder.Services.AddSingleton<PairingSessionManager>();
+        builder.Services.AddSingleton(sp => new SyncProtocolProcessor(
+            sp.GetRequiredService<AppDatabase>(),
+            sp.GetRequiredService<TodoRepository>(),
+            sp.GetRequiredService<PairingSessionManager>(),
+            () => sp.GetRequiredService<AppSettings>().DeviceId,
+            () => sp.GetRequiredService<AppSettings>().DeviceName));
         builder.Services.AddSingleton<IReminderScheduler>(_ => new InAppReminderScheduler());
 
         builder.Services.AddSingleton<DiagnosticsState>();
@@ -276,6 +284,7 @@ public partial class App : Application
         builder.Services.AddSingleton<NotificationService>();
         builder.Services.AddSingleton<ReminderOrchestratorService>();
         builder.Services.AddSingleton<MdnsAdvertiserService>();
+        builder.Services.AddSingleton<UdpDiscoveryService>();
         builder.Services.AddSingleton<TrayIconService>();
 
         builder.Services.AddSingleton<LanSyncServerService>();

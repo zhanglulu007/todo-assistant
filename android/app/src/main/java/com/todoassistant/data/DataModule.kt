@@ -6,6 +6,7 @@ import com.todoassistant.data.local.ActionLogDao
 import com.todoassistant.data.local.MetaDao
 import com.todoassistant.data.local.OccurrenceDao
 import com.todoassistant.data.local.SpikeAlarmLogDao
+import com.todoassistant.data.local.SyncPeerDao
 import com.todoassistant.data.local.TagDao
 import com.todoassistant.data.local.TaskDao
 import com.todoassistant.data.local.TodoDatabase
@@ -40,7 +41,10 @@ object DataModule {
             TodoDatabase::class.java,
             "todo_assistant.db",
         )
-            .addMigrations(TodoDatabase.MIGRATION_1_2)
+            .addMigrations(
+                TodoDatabase.MIGRATION_1_2,
+                TodoDatabase.MIGRATION_2_3,
+            )
             .build()
 
     @Provides
@@ -66,6 +70,10 @@ object DataModule {
     @Provides
     fun provideTagDao(database: TodoDatabase): TagDao =
         database.tagDao()
+
+    @Provides
+    fun provideSyncPeerDao(database: TodoDatabase): SyncPeerDao =
+        database.syncPeerDao()
 
     @Provides
     @Singleton

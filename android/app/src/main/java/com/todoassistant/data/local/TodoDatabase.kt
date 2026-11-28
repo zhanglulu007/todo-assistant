@@ -14,8 +14,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ActionLogEntity::class,
         TagEntity::class,
         TaskTagEntity::class,
+        SyncPeerEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class TodoDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class TodoDatabase : RoomDatabase() {
     abstract fun occurrenceDao(): OccurrenceDao
     abstract fun actionLogDao(): ActionLogDao
     abstract fun tagDao(): TagDao
+    abstract fun syncPeerDao(): SyncPeerDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -144,6 +146,44 @@ abstract class TodoDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_task_tags_tag_id` ON `task_tags` (`tag_id`)",
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_peers` (
+                        `server_device_id` TEXT NOT NULL,
+                        `server_device_name` TEXT NOT NULL,
+                        `encrypted_secret` TEXT NOT NULL,
+                        `last_known_endpoint` TEXT,
+                        `manual_endpoint` TEXT,
+                        `last_pulled_server_seq` INTEGER NOT NULL,
+                        `last_pushed_local_seq` INTEGER NOT NULL,
+                        `last_sync_at_ms` INTEGER,
+                        `last_sync_status` TEXT,
+                        `last_sync_error` TEXT,
+                        `paired_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`server_device_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tasks_local_seq` ON `tasks` (`local_seq`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_occurrences_local_seq` ON `occurrences` (`local_seq`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_action_logs_local_seq` ON `action_logs` (`local_seq`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tags_local_seq` ON `tags` (`local_seq`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_task_tags_local_seq` ON `task_tags` (`local_seq`)",
                 )
             }
         }

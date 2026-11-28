@@ -40,6 +40,12 @@ interface TaskDao {
 
     @Query("SELECT MAX(hlc) FROM tasks WHERE hlc != ''")
     suspend fun getMaxHlc(): String?
+
+    @Query("SELECT * FROM tasks ORDER BY id ASC")
+    suspend fun getAllIncludingDeleted(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE local_seq > :sinceSeq ORDER BY local_seq ASC")
+    suspend fun getChangedSince(sinceSeq: Long): List<TaskEntity>
 }
 
 @Dao
@@ -85,6 +91,12 @@ interface OccurrenceDao {
 
     @Query("SELECT MAX(hlc) FROM occurrences WHERE hlc != ''")
     suspend fun getMaxHlc(): String?
+
+    @Query("SELECT * FROM occurrences ORDER BY id ASC")
+    suspend fun getAllIncludingDeleted(): List<OccurrenceEntity>
+
+    @Query("SELECT * FROM occurrences WHERE local_seq > :sinceSeq ORDER BY local_seq ASC")
+    suspend fun getChangedSince(sinceSeq: Long): List<OccurrenceEntity>
 }
 
 @Dao
@@ -92,11 +104,23 @@ interface ActionLogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ActionLogEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: ActionLogEntity): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM action_logs WHERE id = :id)")
+    suspend fun exists(id: String): Boolean
+
     @Query("SELECT * FROM action_logs WHERE occurrence_id = :occurrenceId ORDER BY at_ms DESC")
     fun observeByOccurrenceId(occurrenceId: String): Flow<List<ActionLogEntity>>
 
     @Query("SELECT * FROM action_logs ORDER BY at_ms DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 50): List<ActionLogEntity>
+
+    @Query("SELECT * FROM action_logs ORDER BY id ASC")
+    suspend fun getAll(): List<ActionLogEntity>
+
+    @Query("SELECT * FROM action_logs WHERE local_seq > :sinceSeq ORDER BY local_seq ASC")
+    suspend fun getChangedSince(sinceSeq: Long): List<ActionLogEntity>
 }
 
 @Dao
@@ -122,6 +146,9 @@ interface TagDao {
     @Query("SELECT * FROM task_tags WHERE tag_id = :tagId")
     suspend fun getTaskTagsForTag(tagId: String): List<TaskTagEntity>
 
+    @Query("SELECT * FROM task_tags WHERE task_id = :taskId AND tag_id = :tagId LIMIT 1")
+    suspend fun getTaskTag(taskId: String, tagId: String): TaskTagEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTaskTag(entity: TaskTagEntity)
 
@@ -130,4 +157,88 @@ interface TagDao {
 
     @Query("SELECT MAX(hlc) FROM task_tags WHERE hlc != ''")
     suspend fun getMaxTaskTagHlc(): String?
+
+    @Query("SELECT * FROM tags ORDER BY id ASC")
+    suspend fun getAllTagsIncludingDeleted(): List<TagEntity>
+
+    @Query("SELECT * FROM tags WHERE local_seq > :sinceSeq ORDER BY local_seq ASC")
+    suspend fun getTagsChangedSince(sinceSeq: Long): List<TagEntity>
+
+    @Query("SELECT * FROM task_tags ORDER BY task_id ASC, tag_id ASC")
+    suspend fun getAllTaskTagsIncludingDeleted(): List<TaskTagEntity>
+
+    @Query("SELECT * FROM task_tags WHERE local_seq > :sinceSeq ORDER BY local_seq ASC")
+    suspend fun getTaskTagsChangedSince(sinceSeq: Long): List<TaskTagEntity>
+}
+
+@Dao
+interface SyncPeerDao {
+    @Query("SELECT * FROM sync_peers ORDER BY paired_at_ms DESC LIMIT 1")
+    fun observePrimaryPeer(): Flow<SyncPeerEntity?>
+
+    @Query("SELECT * FROM sync_peers ORDER BY paired_at_ms DESC LIMIT 1")
+    suspend fun getPrimaryPeer(): SyncPeerEntity?
+
+    @Query("SELECT * FROM sync_peers WHERE server_device_id = :serverDeviceId LIMIT 1")
+    suspend fun getByServerId(serverDeviceId: String): SyncPeerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncPeerEntity)
+
+    @Query("DELETE FROM sync_peers")
+    suspend fun deleteAll()
+
+    @Query(
+        """
+        UPDATE sync_peers
+        SET last_known_endpoint = :endpoint
+        WHERE server_device_id = :serverDeviceId
+        """,
+    )
+    suspend fun updateLastKnownEndpoint(serverDeviceId: String, endpoint: String?)
+
+    @Query(
+        """
+        UPDATE sync_peers
+        SET manual_endpoint = :manualEndpoint
+        WHERE server_device_id = :serverDeviceId
+        """,
+    )
+    suspend fun updateManualEndpoint(serverDeviceId: String, manualEndpoint: String?)
+
+    @Query(
+        """
+        UPDATE sync_peers
+        SET last_known_endpoint = :endpoint,
+            last_pulled_server_seq = :lastPulledServerSeq,
+            last_pushed_local_seq = :lastPushedLocalSeq,
+            last_sync_at_ms = :lastSyncAtMs,
+            last_sync_status = :status,
+            last_sync_error = :error
+        WHERE server_device_id = :serverDeviceId
+        """,
+    )
+    suspend fun updateSyncSuccess(
+        serverDeviceId: String,
+        endpoint: String?,
+        lastPulledServerSeq: Long,
+        lastPushedLocalSeq: Long,
+        lastSyncAtMs: Long,
+        status: String,
+        error: String?,
+    )
+
+    @Query(
+        """
+        UPDATE sync_peers
+        SET last_sync_status = :status,
+            last_sync_error = :error
+        WHERE server_device_id = :serverDeviceId
+        """,
+    )
+    suspend fun updateSyncError(
+        serverDeviceId: String,
+        status: String,
+        error: String?,
+    )
 }

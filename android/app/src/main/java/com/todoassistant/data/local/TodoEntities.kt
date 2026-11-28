@@ -10,6 +10,12 @@ import com.todoassistant.domain.ActionLogType
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.Occurrence
 import com.todoassistant.domain.OccurrenceState
+import com.todoassistant.domain.SyncActionLogDto
+import com.todoassistant.domain.SyncOccurrenceDto
+import com.todoassistant.domain.SyncPeer
+import com.todoassistant.domain.SyncTagDto
+import com.todoassistant.domain.SyncTaskDto
+import com.todoassistant.domain.SyncTaskTagDto
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TodoJson
@@ -29,7 +35,12 @@ data class MetaEntity(
     }
 }
 
-@Entity(tableName = "tasks")
+@Entity(
+    tableName = "tasks",
+    indices = [
+        Index(value = ["local_seq"]),
+    ],
+)
 data class TaskEntity(
     @PrimaryKey
     val id: String,
@@ -100,6 +111,32 @@ data class TaskEntity(
         localSeq = localSeq,
     )
 
+    fun toSyncDto(): SyncTaskDto = SyncTaskDto(
+        id = id,
+        title = title,
+        notes = notes,
+        triggerType = triggerType,
+        rrule = rrule,
+        intervalDays = intervalDays,
+        timerMinutes = timerMinutes,
+        dueAtMs = dueAtMs,
+        timeOfDayMinutes = timeOfDayMinutes,
+        timezone = timezone,
+        leadRemindersJson = leadRemindersJson,
+        lunarMonth = lunarMonth,
+        lunarDay = lunarDay,
+        lunarIsLeap = lunarIsLeap,
+        ackMode = ackMode,
+        nagPolicyJson = nagPolicyJson,
+        calendarMode = calendarMode,
+        subtasksJson = subtasksJson,
+        archived = archived,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
+        hlc = hlc,
+        deleted = deleted,
+    )
+
     companion object {
         fun fromDomain(task: Task): TaskEntity = TaskEntity(
             id = task.id,
@@ -127,6 +164,33 @@ data class TaskEntity(
             deleted = task.deleted,
             localSeq = task.localSeq,
         )
+
+        fun fromSyncDto(dto: SyncTaskDto, localSeq: Long): TaskEntity = TaskEntity(
+            id = dto.id,
+            title = dto.title,
+            notes = dto.notes,
+            triggerType = dto.triggerType,
+            rrule = dto.rrule,
+            intervalDays = dto.intervalDays,
+            timerMinutes = dto.timerMinutes,
+            dueAtMs = dto.dueAtMs,
+            timeOfDayMinutes = dto.timeOfDayMinutes,
+            timezone = dto.timezone,
+            leadRemindersJson = dto.leadRemindersJson,
+            lunarMonth = dto.lunarMonth,
+            lunarDay = dto.lunarDay,
+            lunarIsLeap = dto.lunarIsLeap,
+            ackMode = dto.ackMode,
+            nagPolicyJson = dto.nagPolicyJson,
+            calendarMode = dto.calendarMode,
+            subtasksJson = dto.subtasksJson,
+            archived = dto.archived,
+            createdAtMs = dto.createdAtMs,
+            updatedAtMs = dto.updatedAtMs,
+            hlc = dto.hlc,
+            deleted = dto.deleted,
+            localSeq = localSeq,
+        )
     }
 }
 
@@ -136,6 +200,7 @@ data class TaskEntity(
         Index(value = ["task_id"]),
         Index(value = ["next_fire_at_ms"]),
         Index(value = ["state", "scheduled_at_ms"]),
+        Index(value = ["local_seq"]),
     ],
 )
 data class OccurrenceEntity(
@@ -182,6 +247,22 @@ data class OccurrenceEntity(
         localSeq = localSeq,
     )
 
+    fun toSyncDto(): SyncOccurrenceDto = SyncOccurrenceDto(
+        id = id,
+        taskId = taskId,
+        scheduledAtMs = scheduledAtMs,
+        state = state,
+        snoozeUntilMs = snoozeUntilMs,
+        nagCount = nagCount,
+        firedLeadIndicesJson = firedLeadIndicesJson,
+        nextFireAtMs = nextFireAtMs,
+        lastFiredAtMs = lastFiredAtMs,
+        completedAtMs = completedAtMs,
+        updatedAtMs = updatedAtMs,
+        hlc = hlc,
+        deleted = deleted,
+    )
+
     companion object {
         fun fromDomain(occurrence: Occurrence): OccurrenceEntity = OccurrenceEntity(
             id = occurrence.id,
@@ -199,6 +280,23 @@ data class OccurrenceEntity(
             deleted = occurrence.deleted,
             localSeq = occurrence.localSeq,
         )
+
+        fun fromSyncDto(dto: SyncOccurrenceDto, localSeq: Long): OccurrenceEntity = OccurrenceEntity(
+            id = dto.id,
+            taskId = dto.taskId,
+            scheduledAtMs = dto.scheduledAtMs,
+            state = dto.state,
+            snoozeUntilMs = dto.snoozeUntilMs,
+            nagCount = dto.nagCount,
+            firedLeadIndicesJson = dto.firedLeadIndicesJson,
+            nextFireAtMs = dto.nextFireAtMs,
+            lastFiredAtMs = dto.lastFiredAtMs,
+            completedAtMs = dto.completedAtMs,
+            updatedAtMs = dto.updatedAtMs,
+            hlc = dto.hlc,
+            deleted = dto.deleted,
+            localSeq = localSeq,
+        )
     }
 }
 
@@ -206,6 +304,7 @@ data class OccurrenceEntity(
     tableName = "action_logs",
     indices = [
         Index(value = ["occurrence_id"]),
+        Index(value = ["local_seq"]),
     ],
 )
 data class ActionLogEntity(
@@ -236,6 +335,16 @@ data class ActionLogEntity(
         localSeq = localSeq,
     )
 
+    fun toSyncDto(): SyncActionLogDto = SyncActionLogDto(
+        id = id,
+        occurrenceId = occurrenceId,
+        taskId = taskId,
+        action = action,
+        deviceId = deviceId,
+        atMs = atMs,
+        payloadJson = payloadJson,
+    )
+
     companion object {
         fun fromDomain(log: ActionLog): ActionLogEntity = ActionLogEntity(
             id = log.id,
@@ -247,10 +356,26 @@ data class ActionLogEntity(
             payloadJson = log.payloadJson,
             localSeq = log.localSeq,
         )
+
+        fun fromSyncDto(dto: SyncActionLogDto, localSeq: Long): ActionLogEntity = ActionLogEntity(
+            id = dto.id,
+            occurrenceId = dto.occurrenceId,
+            taskId = dto.taskId,
+            action = dto.action,
+            deviceId = dto.deviceId,
+            atMs = dto.atMs,
+            payloadJson = dto.payloadJson,
+            localSeq = localSeq,
+        )
     }
 }
 
-@Entity(tableName = "tags")
+@Entity(
+    tableName = "tags",
+    indices = [
+        Index(value = ["local_seq"]),
+    ],
+)
 data class TagEntity(
     @PrimaryKey
     val id: String,
@@ -270,6 +395,25 @@ data class TagEntity(
         deleted = deleted,
         localSeq = localSeq,
     )
+
+    fun toSyncDto(): SyncTagDto = SyncTagDto(
+        id = id,
+        name = name,
+        colorHex = colorHex,
+        hlc = hlc,
+        deleted = deleted,
+    )
+
+    companion object {
+        fun fromSyncDto(dto: SyncTagDto, localSeq: Long): TagEntity = TagEntity(
+            id = dto.id,
+            name = dto.name,
+            colorHex = dto.colorHex,
+            hlc = dto.hlc,
+            deleted = dto.deleted,
+            localSeq = localSeq,
+        )
+    }
 }
 
 @Entity(
@@ -277,6 +421,7 @@ data class TagEntity(
     primaryKeys = ["task_id", "tag_id"],
     indices = [
         Index(value = ["tag_id"]),
+        Index(value = ["local_seq"]),
     ],
 )
 data class TaskTagEntity(
@@ -288,4 +433,61 @@ data class TaskTagEntity(
     val deleted: Boolean,
     @ColumnInfo(name = "local_seq")
     val localSeq: Long,
-)
+) {
+    fun toSyncDto(): SyncTaskTagDto = SyncTaskTagDto(
+        taskId = taskId,
+        tagId = tagId,
+        hlc = hlc,
+        deleted = deleted,
+    )
+
+    companion object {
+        fun fromSyncDto(dto: SyncTaskTagDto, localSeq: Long): TaskTagEntity = TaskTagEntity(
+            taskId = dto.taskId,
+            tagId = dto.tagId,
+            hlc = dto.hlc,
+            deleted = dto.deleted,
+            localSeq = localSeq,
+        )
+    }
+}
+
+@Entity(tableName = "sync_peers")
+data class SyncPeerEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "server_device_id")
+    val serverDeviceId: String,
+    @ColumnInfo(name = "server_device_name")
+    val serverDeviceName: String,
+    @ColumnInfo(name = "encrypted_secret")
+    val encryptedSecret: String,
+    @ColumnInfo(name = "last_known_endpoint")
+    val lastKnownEndpoint: String? = null,
+    @ColumnInfo(name = "manual_endpoint")
+    val manualEndpoint: String? = null,
+    @ColumnInfo(name = "last_pulled_server_seq")
+    val lastPulledServerSeq: Long = 0L,
+    @ColumnInfo(name = "last_pushed_local_seq")
+    val lastPushedLocalSeq: Long = 0L,
+    @ColumnInfo(name = "last_sync_at_ms")
+    val lastSyncAtMs: Long? = null,
+    @ColumnInfo(name = "last_sync_status")
+    val lastSyncStatus: String? = null,
+    @ColumnInfo(name = "last_sync_error")
+    val lastSyncError: String? = null,
+    @ColumnInfo(name = "paired_at_ms")
+    val pairedAtMs: Long,
+) {
+    fun toDomain(): SyncPeer = SyncPeer(
+        serverDeviceId = serverDeviceId,
+        serverDeviceName = serverDeviceName,
+        lastKnownEndpoint = lastKnownEndpoint,
+        manualEndpoint = manualEndpoint,
+        lastPulledServerSeq = lastPulledServerSeq,
+        lastPushedLocalSeq = lastPushedLocalSeq,
+        lastSyncAtMs = lastSyncAtMs,
+        lastSyncStatus = lastSyncStatus,
+        lastSyncError = lastSyncError,
+        pairedAtMs = pairedAtMs,
+    )
+}

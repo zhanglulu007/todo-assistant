@@ -341,6 +341,16 @@ public sealed class ReminderOrchestratorService : IDisposable
             return;
         }
 
+        // Immediately cancel local notifications & scheduled timers for any occurrences resolved/snoozed/deleted on another device.
+        if (e is DataChangedEventArgs dce && dce.IsRemoteMerge && dce.CancelledOccurrenceIds.Count > 0)
+        {
+            foreach (string occId in dce.CancelledOccurrenceIds)
+            {
+                _notifications.RemoveOccurrenceToast(occId);
+                _scheduler.Cancel(ToSchedulerId(occId));
+            }
+        }
+
         _ = Task.Run(async () =>
         {
             try

@@ -1,11 +1,16 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.3.0-m2`).
 
-This milestone (**M0**) contains the application shell, persistent RFC 9562 UUIDv7 device identity, and two real-device technical spikes accessible under **设置 → 开发者 / 诊断**:
+## Implemented Milestones
 
-- **Spike 1 — Reliable Exact Alarms on HyperOS**: `AlarmManager.setAlarmClock()`, high-importance notification channel (`提醒`) with `完成` / `10分钟后` actions, full-screen strong-reminder activity (`FullScreenAlarmActivity`), Room `spike_alarm_log` persistence with cold-start detection, boot/time-change rescheduling (`BootReceiver`), and a live 6-item HyperOS permission guide.
-- **Spike 2 — LAN mDNS Discovery & Ping**: API 34+ `NsdManager.registerServiceInfoCallback` discovery for `_todoassist._tcp` with `WifiManager.MulticastLock`, manual `host:port` override, `GET /api/v1/ping` via OkHttp with RTT and clock-offset (`serverTime - (sendTime + rtt / 2)`) reporting, and a live `ConnectivityManager.NetworkCallback` monitor.
+- **M0 (Spikes)**: `AlarmManager.setAlarmClock()` exact alarms on HyperOS, high-importance notification channel, full-screen strong-reminder activity (`FullScreenAlarmActivity`), boot/time-change rescheduling (`BootReceiver`), API 34+ `NsdManager` discovery, `NetworkMonitor`, and 6-item HyperOS permission guide under **设置 → 开发者 / 诊断**.
+- **M1 (Single-Device Core)**: Pure Kotlin `HlcClock`, `RecurrenceEngine` (all 8 trigger types incl. `lib-recur` RRULE, `cn.6tail:lunar` lunar calendar, bundled 2026–2027 Chinese workdays/holidays), `ReminderStateMachine`, Room v2 schema & repository, primary + pre-armed backup exact alarms, and complete Material 3 UI (`今天` / `全部` / `计时` / `设置` / 任务编辑器).
+- **M2 (LAN Bidirectional Sync)**:
+  - **Crypto & Wire Spec**: Pure JVM `SyncCrypto` (HMAC-SHA256 key derivation & request/response signing, AES-256-GCM envelope encryption, `PairingUri`), `SyncModels` & `SyncDigest`, Room v2 → v3 migration (`sync_peers` + `local_seq` indexes), and hardware-backed `AndroidKeyStore` secret encryption (`SecretStorage`).
+  - **Sync Engine & Discovery**: Incremental `pull -> LWW merge -> push -> digest check -> full-sync fallback`, endpoint resolution (`manual/Tailscale` → `lastKnown` → mDNS `_todoassist._tcp` → UDP `52818` `TODOASSIST_DISCOVER 1`), foreground authenticated WebSocket (`/api/v1/ws`), and UDP `TODOASSIST_ONLINE` listener.
+  - **All Automatic Triggers**: Local mutation (2s debounce), app foreground, network/Wi-Fi/VPN changes (`NetworkMonitor`), notification actions (`完成`/`推迟`/`跳过` immediate push), **1.5s pre-fire quick check** (`OccurrenceAlarmReceiver`), periodic 15-min WorkManager (`@HiltWorker`), boot sync (`BootReceiver`), and manual pull-to-refresh.
+  - **Offline QR Pairing UI**: CameraX + ZXing QR scanner + paste-code fallback in `PairingScreen`, plus **局域网同步** management card in `SettingsScreen`.
 
 ## Prerequisites
 
@@ -17,77 +22,28 @@ This milestone (**M0**) contains the application shell, persistent RFC 9562 UUID
 Run inside `android/` (PowerShell):
 
 ```powershell
-# Run JVM unit tests (UUIDv7 monotonicity/RFC 9562 + Ping protocol & MockWebServer)
+# Run JVM unit tests (all golden vectors: HLC, Recurrence, NagPolicy, SyncCrypto, SyncMerge, plus OkHttp MockWebServer tests)
 .\gradlew.bat testDebugUnitTest
 
 # Build debug APK
 .\gradlew.bat assembleDebug
-
-# Both in one command
-.\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
 Debug APK output: `app\build\outputs\apk\debug\app-debug.apk`.
 
-## Install & Run on Real Device (ADB)
-
-Replace `$serial` with your device serial or wireless ADB address (e.g. `192.168.50.7:33413`):
+## Install & Debug Commands (ADB)
 
 ```powershell
 $adb = "$env:ANDROID_HOME\platform-tools\adb.exe"
-$serial = "192.168.50.7:33413"
+$serial = "<device-ip>:<wireless-port>"
 
-# Connect (wireless ADB)
 & $adb connect $serial
-
-# Install debug APK
 & $adb -s $serial install -r .\app\build\outputs\apk\debug\app-debug.apk
-
-# Grant runtime notification permission
 & $adb -s $serial shell pm grant com.todoassistant android.permission.POST_NOTIFICATIONS
-
-# Launch app
 & $adb -s $serial shell am start -n com.todoassistant/.MainActivity
+
+# Debug-only ADB sync hooks (app/src/debug/ only, tag: TodoSyncDebug)
+& $adb -s $serial shell am broadcast -a com.todoassistant.DEBUG_PAIR -n com.todoassistant/.sync.DebugSyncReceiver --es uri "todoassist://pair?..."
+& $adb -s $serial shell am broadcast -a com.todoassistant.DEBUG_SYNC -n com.todoassistant/.sync.DebugSyncReceiver
+& $adb -s $serial logcat -d -s TodoSync TodoSyncDebug TodoAlarmProd
 ```
-
-## ADB Debug Commands (Spike 1 Verification)
-
-`DebugScheduleReceiver` is declared in `app/src/debug/` only (never shipped in release builds) and logs under tag `TodoAlarmSpike`.
-
-```powershell
-# Schedule a normal test alarm in 15 seconds
-& $adb -s $serial shell am broadcast `
-  -a com.todoassistant.DEBUG_SCHEDULE `
-  -n com.todoassistant/.reminder.DebugScheduleReceiver `
-  --ei seconds 15 --ez strong false
-
-# Schedule a strong (full-screen intent) test alarm in 20 seconds
-& $adb -s $serial shell am broadcast `
-  -a com.todoassistant.DEBUG_SCHEDULE `
-  -n com.todoassistant/.reminder.DebugScheduleReceiver `
-  --ei seconds 20 --ez strong true
-
-# Schedule a 1-minute alarm (defaults: minutes=1, seconds=0, strong=false)
-& $adb -s $serial shell am broadcast `
-  -a com.todoassistant.DEBUG_SCHEDULE `
-  -n com.todoassistant/.reminder.DebugScheduleReceiver
-
-# Inspect registered AlarmClock entries in AlarmManager
-& $adb -s $serial shell dumpsys alarm | Select-String -Pattern "todoassistant" -Context 1,3
-
-# Simulate background process death (DO NOT use `am force-stop`, which Android intentionally uses to cancel all app alarms)
-& $adb -s $serial shell am kill com.todoassistant
-
-# Read Spike 1 logs (schedule, fire delay, cold-start flag, notification actions, boot reschedule)
-& $adb -s $serial logcat -d -s TodoAlarmSpike
-
-# Clear logcat before a new test run
-& $adb -s $serial logcat -c
-```
-
-## Manual Verification Checklist (HyperOS / Xiaomi 15)
-
-1. Open **设置 → 开发者 / 诊断** and verify all 6 permission items (especially **忽略电池优化** and **小米自启动管理**; also lock the app in Recents).
-2. Schedule a `+5 分钟` or `+30 分钟` alarm, lock the screen (or simulate Doze via `adb shell dumpsys deviceidle force-idle`), and verify firing delay and notification delivery.
-3. Tap **完成** and **10分钟后** on the notification (and on the full-screen strong-reminder screen) to confirm Room state transitions (`done` / `snoozed` + rescheduled `+10 分钟`).
-4. Start the Windows sync server on the same LAN, tap **开始发现** to verify `_todoassist._tcp` discovery + TXT records (`id`, `v`, `name`), and tap **Ping** to confirm RTT and clock offset.

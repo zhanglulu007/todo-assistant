@@ -75,6 +75,21 @@ public sealed partial class DiagnosticsState : ObservableObject
     [ObservableProperty]
     public partial string NetworkProfileWarning { get; set; }
 
+    [ObservableProperty]
+    public partial int ConnectedWsClientCount { get; set; }
+
+    [ObservableProperty]
+    public partial int PairedPeerCount { get; set; }
+
+    [ObservableProperty]
+    public partial string LastSyncSummary { get; set; }
+
+    [ObservableProperty]
+    public partial string UdpDiscoveryStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial string LanAddressesSummary { get; set; }
+
     public DiagnosticsState()
     {
         DeviceId = string.Empty;
@@ -90,6 +105,9 @@ public sealed partial class DiagnosticsState : ObservableObject
         LastPowerEventText = "无";
         FirewallStatusText = "未检查";
         NetworkProfileWarning = string.Empty;
+        LastSyncSummary = "尚无同步记录";
+        UdpDiscoveryStatusText = "未启动";
+        LanAddressesSummary = "正在检测...";
     }
 
     public void AttachDispatcher(DispatcherQueue dispatcherQueue)
@@ -154,6 +172,9 @@ public sealed partial class DiagnosticsState : ObservableObject
     public void RefreshLanAddresses()
     {
         IReadOnlyList<LanAddressInfo> addresses = NetworkInfoHelper.GetActiveIpv4Addresses();
+        string summary = addresses.Count == 0
+            ? "未检测到活跃局域网 IPv4"
+            : string.Join(", ", addresses.Select(a => a.IpAddress));
         RunOnUi(() =>
         {
             LanAddresses.Clear();
@@ -161,6 +182,8 @@ public sealed partial class DiagnosticsState : ObservableObject
             {
                 LanAddresses.Add(addr);
             }
+
+            LanAddressesSummary = summary;
         });
     }
 }

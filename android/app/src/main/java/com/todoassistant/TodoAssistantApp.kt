@@ -3,6 +3,8 @@ package com.todoassistant
 import android.app.Application
 import android.os.UserManager
 import android.util.Log
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.work.Configuration
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
@@ -10,6 +12,7 @@ import com.todoassistant.platform.ProcessStartTracker
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.OccurrenceAlarmScheduler
 import com.todoassistant.reminder.ReminderNotificationHelper
+import com.todoassistant.sync.SyncTriggerCoordinator
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -17,7 +20,10 @@ import javax.inject.Inject
 import javax.inject.Provider
 
 @HiltAndroidApp
-class TodoAssistantApp : Application() {
+class TodoAssistantApp : Application(), Configuration.Provider {
+
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
 
     @Inject
     lateinit var preferencesProvider: Provider<DevicePreferencesRepository>
@@ -29,18 +35,27 @@ class TodoAssistantApp : Application() {
     lateinit var occurrenceAlarmSchedulerProvider: Provider<OccurrenceAlarmScheduler>
 
     @Inject
+    lateinit var syncTriggerCoordinatorProvider: Provider<SyncTriggerCoordinator>
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
 
     override fun onCreate() {
         ProcessStartTracker.markApplicationCreated()
         super.onCreate()
         ReminderNotificationHelper.ensureChannels(this)
 
-        // Initialize persistent UUIDv7 deviceId, HLC clock, recurring window, and exact alarms
-        // only when CE storage is unlocked.
+        // Initialize persistent UUIDv7 deviceId, HLC clock, recurring window, exact alarms,
+        // and automatic LAN sync triggers only when CE storage is unlocked.
         val userManager = getSystemService(UserManager::class.java)
         if (userManager?.isUserUnlocked == true) {
+            syncTriggerCoordinatorProvider.get().start()
             appScope.launch {
                 runCatching {
                     preferencesProvider.get().getOrCreateDeviceId()

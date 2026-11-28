@@ -10,5 +10,15 @@
                 <action android:name="com.todoassistant.DEBUG_SCHEDULE" />
             </intent-filter>
         </receiver>
+
+        <!-- Debug-only exported receiver for ADB automated LAN pairing & sync verification. -->
+        <receiver
+            android:name=".sync.DebugSyncReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.todoassistant.DEBUG_PAIR" />
+                <action android:name="com.todoassistant.DEBUG_SYNC" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

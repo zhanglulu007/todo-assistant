@@ -9,6 +9,8 @@ import android.os.UserManager
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.local.SyncPeerDao
+import com.todoassistant.sync.SyncWorkScheduler
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -26,6 +28,12 @@ class BootReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var occurrenceAlarmSchedulerProvider: Provider<OccurrenceAlarmScheduler>
+
+    @Inject
+    lateinit var syncPeerDaoProvider: Provider<SyncPeerDao>
+
+    @Inject
+    lateinit var syncWorkSchedulerProvider: Provider<SyncWorkScheduler>
 
     @Inject
     @ApplicationScope
@@ -69,6 +77,11 @@ class BootReceiver : BroadcastReceiver() {
                     AlarmConstants.PROD_LOG_TAG,
                     "BOOT_SYNC action=$action expanded=$expanded syncedAlarms=$synced",
                 )
+                // M2: Enqueue one-time sync & ensure periodic WorkManager sync after reboot if paired.
+                if (syncPeerDaoProvider.get().getPrimaryPeer() != null) {
+                    syncWorkSchedulerProvider.get().schedulePeriodicSync()
+                    syncWorkSchedulerProvider.get().enqueueOneTimeSync(reason = "boot_$action")
+                }
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.LOG_TAG, "BOOT_RESCHEDULE_ERROR action=$action error=${t.message}", t)
             } finally {

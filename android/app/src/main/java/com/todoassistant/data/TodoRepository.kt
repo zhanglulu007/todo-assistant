@@ -16,6 +16,9 @@ import com.todoassistant.data.local.TodoDatabase
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.ActionLogType
 import com.todoassistant.domain.CalendarMode
+import com.todoassistant.domain.DigestRecordRow
+import com.todoassistant.domain.DigestTaskTagRow
+import com.todoassistant.domain.HlcClock
 import com.todoassistant.domain.NagPolicy
 import com.todoassistant.domain.Occurrence
 import com.todoassistant.domain.OccurrenceState
@@ -23,6 +26,9 @@ import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.RecurrenceEngine
 import com.todoassistant.domain.ReminderStateMachine
 import com.todoassistant.domain.SubtaskItem
+import com.todoassistant.domain.SyncChangeset
+import com.todoassistant.domain.SyncDigest
+import com.todoassistant.domain.SyncMergeRules
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TaskWithDetails
@@ -31,7 +37,11 @@ import com.todoassistant.domain.TriggerType
 import com.todoassistant.domain.UuidV7
 import com.todoassistant.reminder.OccurrenceAlarmScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -82,6 +92,19 @@ sealed interface FireProcessingResult {
     ) : FireProcessingResult
 }
 
+data class SyncExportResult(
+    val localSeq: Long,
+    val digest: String,
+    val changeset: SyncChangeset,
+)
+
+data class SyncMergeOutcome(
+    val appliedCount: Int,
+    val cancelledOccurrenceIds: Set<String>,
+    val currentLocalSeq: Long,
+    val localDigest: String,
+)
+
 @Singleton
 class TodoRepository @Inject constructor(
     private val database: TodoDatabase,
@@ -94,6 +117,19 @@ class TodoRepository @Inject constructor(
     private val holidayCalendarProvider: HolidayCalendarProvider,
     private val alarmScheduler: OccurrenceAlarmScheduler,
 ) {
+    private val _localMutationFlow = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * Emits ONLY after local user/scheduler mutations (never after remote sync merges).
+     */
+    val localMutationFlow: SharedFlow<Unit> = _localMutationFlow.asSharedFlow()
+
+    private fun notifyLocalMutation() {
+        _localMutationFlow.tryEmit(Unit)
+    }
     // -------------------------------------------------------------------------
     // Reactive Flows
     // -------------------------------------------------------------------------
@@ -282,6 +318,7 @@ class TodoRepository @Inject constructor(
 
         if (insertedCount > 0) {
             alarmScheduler.syncAllAlarms(nowMs)
+            notifyLocalMutation()
         }
         insertedCount
     }
@@ -362,6 +399,7 @@ class TodoRepository @Inject constructor(
         }
 
         alarmScheduler.syncAllAlarms(nowMs)
+        notifyLocalMutation()
         createdTask
     }
 
@@ -637,6 +675,9 @@ class TodoRepository @Inject constructor(
             alarmScheduler.cancelAlarmsForOccurrence(occId)
         }
         alarmScheduler.syncAllAlarms(nowMs)
+        if (updatedTask != null) {
+            notifyLocalMutation()
+        }
         updatedTask
     }
 
@@ -646,6 +687,7 @@ class TodoRepository @Inject constructor(
     ) = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
         val cancelledIds = ArrayList<String>()
+        var mutated = false
 
         database.withTransaction {
             val existing = taskDao.getById(taskId) ?: return@withTransaction
@@ -659,6 +701,7 @@ class TodoRepository @Inject constructor(
                     localSeq = seq,
                 ),
             )
+            mutated = true
 
             val occurrences = occurrenceDao.getAllByTaskId(taskId)
             for (occ in occurrences) {
@@ -677,10 +720,29 @@ class TodoRepository @Inject constructor(
                 }
                 cancelledIds.add(occ.id)
             }
+
+            // Soft-delete active task_tags links with HLC + local_seq tombstones so Android & Windows stay identical.
+            val links = tagDao.getTaskTagsForTask(taskId)
+            for (link in links) {
+                if (!link.deleted) {
+                    val (lHlc, _) = stampHlcInTx(nowMs)
+                    val lSeq = nextSeqInTx()
+                    tagDao.upsertTaskTag(
+                        link.copy(
+                            deleted = true,
+                            hlc = lHlc,
+                            localSeq = lSeq,
+                        ),
+                    )
+                }
+            }
         }
 
         for (occId in cancelledIds) {
             alarmScheduler.cancelAlarmsForOccurrence(occId)
+        }
+        if (mutated) {
+            notifyLocalMutation()
         }
     }
 
@@ -691,6 +753,7 @@ class TodoRepository @Inject constructor(
     ) = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
         val cancelledIds = ArrayList<String>()
+        var mutated = false
 
         database.withTransaction {
             val existing = taskDao.getById(taskId) ?: return@withTransaction
@@ -704,6 +767,7 @@ class TodoRepository @Inject constructor(
                     localSeq = seq,
                 ),
             )
+            mutated = true
             if (archived) {
                 for (occ in occurrenceDao.getAllByTaskId(taskId)) {
                     cancelledIds.add(occ.id)
@@ -718,6 +782,9 @@ class TodoRepository @Inject constructor(
             expandRecurringWindow(nowMs)
             alarmScheduler.syncAllAlarms(nowMs)
         }
+        if (mutated) {
+            notifyLocalMutation()
+        }
     }
 
     suspend fun toggleSubtask(
@@ -726,6 +793,7 @@ class TodoRepository @Inject constructor(
         nowMs: Long = System.currentTimeMillis(),
     ) = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
+        var mutated = false
         database.withTransaction {
             val existing = taskDao.getById(taskId) ?: return@withTransaction
             val subtasks = TodoJson.decodeSubtasks(existing.subtasksJson)
@@ -742,6 +810,10 @@ class TodoRepository @Inject constructor(
                     localSeq = seq,
                 ),
             )
+            mutated = true
+        }
+        if (mutated) {
+            notifyLocalMutation()
         }
     }
 
@@ -796,6 +868,7 @@ class TodoRepository @Inject constructor(
 
         createdPair?.let { (occ, task) ->
             alarmScheduler.scheduleOccurrenceAlarms(occ, task)
+            notifyLocalMutation()
             occ
         }
     }
@@ -841,6 +914,9 @@ class TodoRepository @Inject constructor(
         nextIntervalToSchedule?.let { (nextOcc, task) ->
             alarmScheduler.scheduleOccurrenceAlarms(nextOcc, task)
         }
+        if (result != null) {
+            notifyLocalMutation()
+        }
         result
     }
 
@@ -884,6 +960,9 @@ class TodoRepository @Inject constructor(
         alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
         nextIntervalToSchedule?.let { (nextOcc, task) ->
             alarmScheduler.scheduleOccurrenceAlarms(nextOcc, task)
+        }
+        if (result != null) {
+            notifyLocalMutation()
         }
         result
     }
@@ -929,6 +1008,9 @@ class TodoRepository @Inject constructor(
         alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
         rescheduledPair?.let { (occ, task) ->
             alarmScheduler.scheduleOccurrenceAlarms(occ, task)
+        }
+        if (result != null) {
+            notifyLocalMutation()
         }
         result
     }
@@ -991,6 +1073,9 @@ class TodoRepository @Inject constructor(
         schedulePair?.let { (occ, task) ->
             alarmScheduler.scheduleOccurrenceAlarms(occ, task)
         }
+        if (result != null) {
+            notifyLocalMutation()
+        }
         result
     }
 
@@ -999,7 +1084,7 @@ class TodoRepository @Inject constructor(
         firedAtMs: Long = System.currentTimeMillis(),
     ): FireProcessingResult = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
-        database.withTransaction {
+        val fireResult = database.withTransaction {
             val occEntity = occurrenceDao.getById(occurrenceId) ?: return@withTransaction FireProcessingResult.NoOp
             if (occEntity.deleted) return@withTransaction FireProcessingResult.NoOp
             val taskEntity = taskDao.getById(occEntity.taskId) ?: return@withTransaction FireProcessingResult.NoOp
@@ -1045,6 +1130,10 @@ class TodoRepository @Inject constructor(
                 transitionedToMissed = transition.transitionedToMissed,
             )
         }
+        if (fireResult is FireProcessingResult.Handled) {
+            notifyLocalMutation()
+        }
+        fireResult
     }
 
     // -------------------------------------------------------------------------
@@ -1060,7 +1149,8 @@ class TodoRepository @Inject constructor(
         require(trimmed.isNotEmpty()) { "Tag name must not be empty" }
         hlcManager.ensureInitialized()
 
-        database.withTransaction {
+        var mutated = false
+        val tag = database.withTransaction {
             val existing = tagDao.getTagByNameIgnoreCase(trimmed)
             if (existing != null && !existing.deleted) {
                 return@withTransaction existing.toDomain()
@@ -1086,8 +1176,13 @@ class TodoRepository @Inject constructor(
                 )
             }
             tagDao.upsertTag(entity)
+            mutated = true
             entity.toDomain()
         }
+        if (mutated) {
+            notifyLocalMutation()
+        }
+        tag
     }
 
     suspend fun deleteTag(
@@ -1095,11 +1190,13 @@ class TodoRepository @Inject constructor(
         nowMs: Long = System.currentTimeMillis(),
     ) = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
+        var mutated = false
         database.withTransaction {
             val existing = tagDao.getTagById(tagId) ?: return@withTransaction
             val (hlc, _) = stampHlcInTx(nowMs)
             val seq = nextSeqInTx()
             tagDao.upsertTag(existing.copy(deleted = true, hlc = hlc, localSeq = seq))
+            mutated = true
 
             val links = tagDao.getTaskTagsForTag(tagId)
             for (link in links) {
@@ -1110,6 +1207,201 @@ class TodoRepository @Inject constructor(
                 }
             }
         }
+        if (mutated) {
+            notifyLocalMutation()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // M2 Sync Support: Digest, Export & Atomic LWW Merge
+    // -------------------------------------------------------------------------
+
+    suspend fun computeLocalDigest(): Pair<Long, String> = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            computeLocalDigestInTx()
+        }
+    }
+
+    suspend fun exportChangesSince(
+        sinceSeq: Long,
+        full: Boolean,
+    ): SyncExportResult = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val currentSeq = metaDao.getValue(MetaEntity.KEY_LOCAL_SEQ)?.toLongOrNull() ?: 0L
+            val allTasks = taskDao.getAllIncludingDeleted()
+            val allOccurrences = occurrenceDao.getAllIncludingDeleted()
+            val allTags = tagDao.getAllTagsIncludingDeleted()
+            val allTaskTags = tagDao.getAllTaskTagsIncludingDeleted()
+            val allActionLogs = actionLogDao.getAll()
+
+            val digest = SyncDigest.compute(
+                tasks = allTasks.map { DigestRecordRow(it.id, it.hlc, it.deleted) },
+                occurrences = allOccurrences.map { DigestRecordRow(it.id, it.hlc, it.deleted) },
+                tags = allTags.map { DigestRecordRow(it.id, it.hlc, it.deleted) },
+                taskTags = allTaskTags.map { DigestTaskTagRow(it.taskId, it.tagId, it.hlc, it.deleted) },
+                actionLogs = allActionLogs.map { it.id },
+            )
+
+            val changeset = if (full) {
+                SyncChangeset(
+                    tasks = allTasks.map { it.toSyncDto() },
+                    occurrences = allOccurrences.map { it.toSyncDto() },
+                    tags = allTags.map { it.toSyncDto() },
+                    taskTags = allTaskTags.map { it.toSyncDto() },
+                    actionLogs = allActionLogs.map { it.toSyncDto() },
+                )
+            } else {
+                SyncChangeset(
+                    tasks = allTasks.filter { it.localSeq > sinceSeq }.map { it.toSyncDto() },
+                    occurrences = allOccurrences.filter { it.localSeq > sinceSeq }.map { it.toSyncDto() },
+                    tags = allTags.filter { it.localSeq > sinceSeq }.map { it.toSyncDto() },
+                    taskTags = allTaskTags.filter { it.localSeq > sinceSeq }.map { it.toSyncDto() },
+                    actionLogs = allActionLogs.filter { it.localSeq > sinceSeq }.map { it.toSyncDto() },
+                )
+            }
+
+            SyncExportResult(
+                localSeq = currentSeq,
+                digest = digest,
+                changeset = changeset,
+            )
+        }
+    }
+
+    /**
+     * Deterministic LWW merge inside a single atomic Room transaction in FK order:
+     * `tasks -> tags -> occurrences -> task_tags -> action_logs`.
+     * Never emits [localMutationFlow].
+     */
+    suspend fun mergeRemoteChanges(
+        changeset: SyncChangeset,
+        nowMs: Long = System.currentTimeMillis(),
+    ): SyncMergeOutcome = withContext(Dispatchers.IO) {
+        hlcManager.ensureInitialized()
+
+        val outcome = database.withTransaction {
+            var appliedCount = 0
+            val cancelledOccurrenceIds = LinkedHashSet<String>()
+            val deactivatedTaskIds = LinkedHashSet<String>()
+            var highestObservedHlc = metaDao.getValue(MetaEntity.KEY_MAX_HLC)
+
+            suspend fun advanceHlc(remoteHlc: String) {
+                if (remoteHlc.isBlank()) return
+                val (advanced, _) = runCatching { hlcManager.receive(remoteHlc, nowMs) }
+                    .getOrElse { return }
+                if (highestObservedHlc == null || HlcClock.compare(advanced, highestObservedHlc!!) > 0) {
+                    highestObservedHlc = advanced
+                }
+            }
+
+            // 1. tasks
+            for (dto in changeset.tasks) {
+                advanceHlc(dto.hlc)
+                val local = taskDao.getById(dto.id)
+                if (SyncMergeRules.shouldApplyLww(local?.hlc, dto.hlc)) {
+                    val seq = nextSeqInTx()
+                    taskDao.upsert(TaskEntity.fromSyncDto(dto, localSeq = seq))
+                    appliedCount += 1
+                    if (dto.deleted || dto.archived) {
+                        deactivatedTaskIds.add(dto.id)
+                    }
+                }
+            }
+
+            // 2. tags
+            for (dto in changeset.tags) {
+                advanceHlc(dto.hlc)
+                val local = tagDao.getTagById(dto.id)
+                if (SyncMergeRules.shouldApplyLww(local?.hlc, dto.hlc)) {
+                    val seq = nextSeqInTx()
+                    tagDao.upsertTag(TagEntity.fromSyncDto(dto, localSeq = seq))
+                    appliedCount += 1
+                }
+            }
+
+            // 3. occurrences
+            for (dto in changeset.occurrences) {
+                advanceHlc(dto.hlc)
+                val local = occurrenceDao.getById(dto.id)
+                if (SyncMergeRules.shouldApplyLww(local?.hlc, dto.hlc)) {
+                    val seq = nextSeqInTx()
+                    occurrenceDao.upsert(OccurrenceEntity.fromSyncDto(dto, localSeq = seq))
+                    appliedCount += 1
+                    val state = runCatching { OccurrenceState.fromWireName(dto.state) }.getOrNull()
+                    if (dto.deleted || state == null || state.isTerminal || state == OccurrenceState.SNOOZED) {
+                        cancelledOccurrenceIds.add(dto.id)
+                    }
+                }
+            }
+
+            for (taskId in deactivatedTaskIds) {
+                for (occ in occurrenceDao.getAllByTaskId(taskId)) {
+                    cancelledOccurrenceIds.add(occ.id)
+                }
+            }
+
+            // 4. task_tags
+            for (dto in changeset.taskTags) {
+                advanceHlc(dto.hlc)
+                val local = tagDao.getTaskTag(dto.taskId, dto.tagId)
+                if (SyncMergeRules.shouldApplyLww(local?.hlc, dto.hlc)) {
+                    val seq = nextSeqInTx()
+                    tagDao.upsertTaskTag(TaskTagEntity.fromSyncDto(dto, localSeq = seq))
+                    appliedCount += 1
+                }
+            }
+
+            // 5. action_logs (append-only, insert-if-missing)
+            for (dto in changeset.actionLogs) {
+                if (!actionLogDao.exists(dto.id)) {
+                    val seq = nextSeqInTx()
+                    val rowId = actionLogDao.insertIgnore(ActionLogEntity.fromSyncDto(dto, localSeq = seq))
+                    if (rowId != -1L) {
+                        appliedCount += 1
+                    }
+                }
+            }
+
+            highestObservedHlc?.let { hlc ->
+                metaDao.upsert(MetaEntity(MetaEntity.KEY_MAX_HLC, hlc))
+            }
+
+            val (currentSeq, localDigest) = computeLocalDigestInTx()
+            SyncMergeOutcome(
+                appliedCount = appliedCount,
+                cancelledOccurrenceIds = cancelledOccurrenceIds,
+                currentLocalSeq = currentSeq,
+                localDigest = localDigest,
+            )
+        }
+
+        for (occId in outcome.cancelledOccurrenceIds) {
+            alarmScheduler.cancelAlarmsForOccurrence(occId)
+        }
+        if (outcome.appliedCount > 0) {
+            alarmScheduler.syncAllAlarms(nowMs)
+        }
+
+        outcome
+    }
+
+    private suspend fun computeLocalDigestInTx(): Pair<Long, String> {
+        val currentSeq = metaDao.getValue(MetaEntity.KEY_LOCAL_SEQ)?.toLongOrNull() ?: 0L
+        val tasks = taskDao.getAllIncludingDeleted().map { DigestRecordRow(it.id, it.hlc, it.deleted) }
+        val occurrences = occurrenceDao.getAllIncludingDeleted().map { DigestRecordRow(it.id, it.hlc, it.deleted) }
+        val tags = tagDao.getAllTagsIncludingDeleted().map { DigestRecordRow(it.id, it.hlc, it.deleted) }
+        val taskTags = tagDao.getAllTaskTagsIncludingDeleted().map {
+            DigestTaskTagRow(it.taskId, it.tagId, it.hlc, it.deleted)
+        }
+        val actionLogs = actionLogDao.getAll().map { it.id }
+        val digest = SyncDigest.compute(
+            tasks = tasks,
+            occurrences = occurrences,
+            tags = tags,
+            taskTags = taskTags,
+            actionLogs = actionLogs,
+        )
+        return currentSeq to digest
     }
 
     // -------------------------------------------------------------------------

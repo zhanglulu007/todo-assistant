@@ -8,6 +8,8 @@ import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.FireProcessingResult
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.domain.OccurrenceState
+import com.todoassistant.sync.SyncEngine
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -21,6 +23,9 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var alarmScheduler: OccurrenceAlarmScheduler
+
+    @Inject
+    lateinit var syncEngine: SyncEngine
 
     @Inject
     @ApplicationScope
@@ -75,7 +80,49 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                when (val result = todoRepository.processFire(occurrenceId, nowMs)) {
+                // M2 Pre-Fire Quick Check (spec/protocol.md §5.6): strict 1.5s total timeout.
+                // If PC already marked this occurrence done/skipped/snoozed/deleted, suppress notification!
+                // If PC is offline or unreachable, ignore and fire notification reliably.
+                if (syncEngine.isPaired()) {
+                    syncEngine.quickCheckBeforeFire(SyncEngine.PRE_FIRE_TIMEOUT_MS)
+                    val refreshed = todoRepository.getOccurrenceWithTask(occurrenceId)
+                    val checkNowMs = System.currentTimeMillis()
+                    val suppressReason = when {
+                        refreshed == null || refreshed.occurrence.deleted -> "deleted"
+                        refreshed.task.deleted || refreshed.task.archived -> "task_inactive"
+                        refreshed.occurrence.state.isTerminal -> "state_${refreshed.occurrence.state.wireName}"
+                        refreshed.occurrence.state == OccurrenceState.SNOOZED &&
+                            (refreshed.occurrence.nextFireAtMs == null || refreshed.occurrence.nextFireAtMs > checkNowMs + EARLY_TOLERANCE_MS) -> "snoozed"
+                        refreshed.occurrence.nextFireAtMs == null ||
+                            checkNowMs < refreshed.occurrence.nextFireAtMs - EARLY_TOLERANCE_MS -> "rescheduled"
+                        else -> null
+                    }
+                    if (suppressReason != null) {
+                        Log.i(
+                            AlarmConstants.PROD_LOG_TAG,
+                            "OCC_FIRE_SUPPRESSED_BY_PC_SYNC occId=$occurrenceId reason=$suppressReason backup=$isBackup",
+                        )
+                        if (suppressReason == "snoozed" || suppressReason == "rescheduled") {
+                            if (refreshed != null &&
+                                !refreshed.occurrence.deleted &&
+                                !refreshed.task.deleted &&
+                                !refreshed.task.archived &&
+                                refreshed.occurrence.nextFireAtMs != null
+                            ) {
+                                alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
+                                alarmScheduler.scheduleOccurrenceAlarms(refreshed.occurrence, refreshed.task)
+                            } else {
+                                alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
+                            }
+                        } else {
+                            alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
+                        }
+                        return@launch
+                    }
+                }
+
+                val fireNowMs = System.currentTimeMillis()
+                when (val result = todoRepository.processFire(occurrenceId, fireNowMs)) {
                     FireProcessingResult.NoOp -> {
                         Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_FIRE_NOOP occId=$occurrenceId backup=$isBackup")
                         alarmScheduler.cancelAlarmsOnly(occurrenceId)
@@ -93,7 +140,7 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                                 context = context.applicationContext,
                                 occurrence = result.occurrence,
                                 task = result.task,
-                                firedAtMs = nowMs,
+                                firedAtMs = fireNowMs,
                                 isLeadReminder = result.isLeadReminder,
                                 firedLeadMinutes = result.firedLeadMinutes,
                             )

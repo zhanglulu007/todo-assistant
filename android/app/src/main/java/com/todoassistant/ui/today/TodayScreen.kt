@@ -1,8 +1,10 @@
 package com.todoassistant.ui.today
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
@@ -25,15 +28,19 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SyncProblem
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
@@ -48,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +66,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -68,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.domain.DayCategory
 import com.todoassistant.domain.OccurrenceState
 import com.todoassistant.domain.OccurrenceWithTask
+import com.todoassistant.domain.SyncUiState
 import com.todoassistant.ui.components.AckModeBadge
 import com.todoassistant.ui.components.ActiveTimerCard
 import com.todoassistant.ui.components.StatusPill
@@ -80,9 +91,11 @@ import kotlinx.coroutines.delay
 fun TodayScreen(
     onCreateTask: () -> Unit,
     onEditTask: (String) -> Unit,
+    onOpenPairing: () -> Unit,
     viewModel: TodayViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
     val snapshot = uiState.snapshot
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
@@ -135,6 +148,11 @@ fun TodayScreen(
                 },
                 actions = {
                     DayCategoryBadge(uiState.dayCategory)
+                    TopBarSyncAction(
+                        syncState = syncState,
+                        onSyncNow = viewModel::syncNow,
+                        onOpenPairing = onOpenPairing,
+                    )
                     IconButton(onClick = onCreateTask) {
                         Icon(Icons.Rounded.Add, contentDescription = "新建待办")
                     }
@@ -152,13 +170,18 @@ fun TodayScreen(
             snapshot.overdueOrMissed.isEmpty() &&
             snapshot.todayPending.isEmpty()
 
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = syncState.isSyncing,
+            onRefresh = viewModel::pullToRefresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             if (snapshot.activeTimers.isNotEmpty()) {
                 item(key = "section_timers") {
                     SectionHeader(
@@ -263,6 +286,7 @@ fun TodayScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -299,6 +323,56 @@ fun TodayScreen(
                 onEditTask(taskId)
             },
         )
+    }
+}
+
+@Composable
+private fun TopBarSyncAction(
+    syncState: SyncUiState,
+    onSyncNow: () -> Unit,
+    onOpenPairing: () -> Unit,
+) {
+    when {
+        syncState.isSyncing -> {
+            IconButton(onClick = {}, enabled = false) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+
+        syncState.isPaired -> {
+            IconButton(onClick = onSyncNow) {
+                Box(contentAlignment = Alignment.Center) {
+                    val hasError = syncState.lastError != null && !syncState.wsConnected
+                    Icon(
+                        imageVector = if (hasError) Icons.Rounded.SyncProblem else Icons.Rounded.Sync,
+                        contentDescription = if (syncState.wsConnected) "局域网实时在线 · 点击立即同步" else "点击立即同步",
+                        tint = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (syncState.wsConnected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16A34A)),
+                        )
+                    }
+                }
+            }
+        }
+
+        else -> {
+            IconButton(onClick = onOpenPairing) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCodeScanner,
+                    contentDescription = "配对 Windows 电脑同步",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
