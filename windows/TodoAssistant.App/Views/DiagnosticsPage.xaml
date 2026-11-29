@@ -30,9 +30,9 @@
                     <Button
                         CornerRadius="8"
                         Command="{x:Bind ViewModel.CopyDiagnosticSummaryCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE8C8;" FontSize="13" />
-                            <TextBlock Text="复制诊断摘要" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8C8;" FontSize="13" VerticalAlignment="Center" />
+                            <TextBlock Text="复制诊断摘要" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <Button

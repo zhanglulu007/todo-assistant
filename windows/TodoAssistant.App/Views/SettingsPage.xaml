@@ -42,28 +42,19 @@
                                         x:Name="ThemeSystemBtn"
                                         Content="跟随系统"
                                         Tag="system"
-                                        CornerRadius="7"
-                                        Padding="14,6"
-                                        FontSize="12.5"
-                                        BorderThickness="0"
+                                        Style="{StaticResource IosSegmentButtonStyle}"
                                         Click="ThemeSegment_Click" />
                                     <Button
                                         x:Name="ThemeLightBtn"
                                         Content="浅色"
                                         Tag="light"
-                                        CornerRadius="7"
-                                        Padding="14,6"
-                                        FontSize="12.5"
-                                        BorderThickness="0"
+                                        Style="{StaticResource IosSegmentButtonStyle}"
                                         Click="ThemeSegment_Click" />
                                     <Button
                                         x:Name="ThemeDarkBtn"
                                         Content="深色"
                                         Tag="dark"
-                                        CornerRadius="7"
-                                        Padding="14,6"
-                                        FontSize="12.5"
-                                        BorderThickness="0"
+                                        Style="{StaticResource IosSegmentButtonStyle}"
                                         Click="ThemeSegment_Click" />
                                 </StackPanel>
                             </Border>

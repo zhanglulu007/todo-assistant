@@ -38,9 +38,9 @@
                         Padding="10,6"
                         Click="OpenAiSettings_Click"
                         ToolTipService.ToolTip="前往设置配置模型与语音密钥">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE713;" FontSize="13" />
-                            <TextBlock Text="配置接口" FontSize="12.5" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE713;" FontSize="13" VerticalAlignment="Center" />
+                            <TextBlock Text="配置接口" FontSize="12.5" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <ToggleSwitch
@@ -156,9 +156,9 @@
                                 CornerRadius="8"
                                 Click="VoiceToggle_Click"
                                 IsEnabled="{x:Bind views:AiAssistantPage.NotBool(ViewModel.IsBusy), Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon x:Name="VoiceToggleIcon" Glyph="&#xE720;" FontSize="14" />
-                                    <TextBlock Text="{x:Bind ViewModel.VoiceButtonText, Mode=OneWay}" />
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon x:Name="VoiceToggleIcon" Glyph="&#xE720;" FontSize="13" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.VoiceButtonText, Mode=OneWay}" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
 
@@ -167,9 +167,9 @@
                                 Style="{StaticResource AccentButtonStyle}"
                                 Command="{x:Bind ViewModel.ParseInputCommand}"
                                 IsEnabled="{x:Bind views:AiAssistantPage.CanParse(ViewModel.IsBusy, ViewModel.IsRecording), Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE99A;" FontSize="14" />
-                                    <TextBlock Text="智能解析" FontWeight="SemiBold" />
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE734;" FontSize="13" VerticalAlignment="Center" />
+                                    <TextBlock Text="智能解析" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -209,7 +209,7 @@
                         Background="{ThemeResource AiSoftBgBrush}"
                         VerticalAlignment="Top">
                         <FontIcon
-                            Glyph="&#xE99A;"
+                            Glyph="&#xE734;"
                             FontSize="13"
                             Foreground="{ThemeResource AiAccentBrush}"
                             HorizontalAlignment="Center"

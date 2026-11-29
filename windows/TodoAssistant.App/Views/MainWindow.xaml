@@ -63,21 +63,21 @@
             <StackPanel
                 Grid.Column="1"
                 Orientation="Horizontal"
-                Spacing="6"
+                Spacing="8"
                 VerticalAlignment="Center"
                 Margin="0,0,10,0">
                 <Button
                     Click="TitleBarQuickAdd_Click"
                     ToolTipService.ToolTip="快速记录 (Ctrl+K / Alt+Shift+Space)"
                     CornerRadius="8"
-                    Padding="10,4"
-                    Height="30"
-                    Background="{ThemeResource InputFillBrush}"
+                    Padding="11,5"
+                    MinHeight="30"
+                    Background="{ThemeResource CardSurfaceBrush}"
                     BorderBrush="{ThemeResource CardBorderBrush}"
                     BorderThickness="1">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE945;" FontSize="12" Foreground="{ThemeResource AccentPrimaryBrush}" />
-                        <TextBlock Text="速记" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE945;" FontSize="12" Foreground="{ThemeResource AccentPrimaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="速记" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="Ctrl+K" FontSize="11" Foreground="{ThemeResource TextTertiaryBrush}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
@@ -86,12 +86,12 @@
                     Click="TitleBarNewTask_Click"
                     ToolTipService.ToolTip="新建待办 (Ctrl+N)"
                     CornerRadius="8"
-                    Padding="10,4"
-                    Height="30"
+                    Padding="11,5"
+                    MinHeight="30"
                     Style="{StaticResource AccentButtonStyle}">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <FontIcon Glyph="&#xE710;" FontSize="11" />
-                        <TextBlock Text="新建" FontSize="12" FontWeight="SemiBold" />
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center" />
+                        <TextBlock Text="新建" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -142,7 +142,7 @@
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="AiNavItem" Tag="ai" Content="智能助手" ToolTipService.ToolTip="智能助手 (Ctrl+4)">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE99A;" />
+                        <FontIcon Glyph="&#xE734;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
@@ -160,8 +160,8 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
-            <!-- Grouped Canvas Content Host -->
-            <Grid Background="{ThemeResource AppCanvasBrush}">
+            <!-- Grouped Canvas Content Host (Seamless with NavigationViewContentBackground) -->
+            <Grid Background="Transparent">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />

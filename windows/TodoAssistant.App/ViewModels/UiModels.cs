@@ -269,8 +269,11 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
             StatusTone = "Warning";
             long remSec = (remainingMs + 999) / 1000;
             RemainingText = FormatSeconds(remSec);
-            double elapsed = Math.Clamp(_totalDurationMs - remainingMs, 0, _totalDurationMs);
-            ProgressPercent = _totalDurationMs > 0 ? Math.Clamp(elapsed * 100.0 / _totalDurationMs, 0, 100) : 0;
+            // Display remaining countdown fraction (100% -> 3%) like iOS Clock so the ring is rich from the start.
+            long effectiveTotalMs = Math.Max(_totalDurationMs, remainingMs);
+            ProgressPercent = effectiveTotalMs > 0
+                ? Math.Clamp(remainingMs * 100.0 / effectiveTotalMs, 3.0, 100.0)
+                : 100.0;
             StatusText = Source.Occurrence.State == OccurrenceState.Snoozed ? "已延长" : "倒计时中";
         }
     }

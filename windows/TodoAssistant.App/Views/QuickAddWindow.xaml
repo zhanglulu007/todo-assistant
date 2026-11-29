@@ -7,11 +7,12 @@
     Title="快速添加待办">
 
     <Window.SystemBackdrop>
-        <DesktopAcrylicBackdrop />
+        <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
     <Grid
         x:Name="RootGrid"
+        Background="{ThemeResource AppCanvasBrush}"
         PreviewKeyDown="RootGrid_PreviewKeyDown">
         <Grid.RowDefinitions>
             <RowDefinition Height="38" />
@@ -44,9 +45,11 @@
                     Foreground="{ThemeResource TextPrimaryBrush}"
                     VerticalAlignment="Center" />
                 <Border
-                    Background="{ThemeResource InputFillBrush}"
-                    CornerRadius="999"
-                    Padding="7,1.5"
+                    Background="{ThemeResource CardSurfaceBrush}"
+                    BorderBrush="{ThemeResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="7,2"
                     VerticalAlignment="Center">
                     <TextBlock
                         Text="Alt + Shift + Space"
@@ -155,13 +158,14 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <FontIcon Glyph="&#xE99A;" FontSize="13" Foreground="{ThemeResource AiAccentBrush}" />
+                                <FontIcon Glyph="&#xE734;" FontSize="13" Foreground="{ThemeResource AiAccentBrush}" VerticalAlignment="Center" />
                                 <TextBlock
                                     x:Name="AiPreviewHeaderText"
                                     FontSize="12"
                                     FontWeight="SemiBold"
                                     Foreground="{ThemeResource AiSoftFgBrush}"
-                                    TextTrimming="CharacterEllipsis" />
+                                    TextTrimming="CharacterEllipsis"
+                                    VerticalAlignment="Center" />
                             </StackPanel>
                             <Button
                                 x:Name="AiDismissPreviewButton"
@@ -232,19 +236,21 @@
                         x:Name="AiParseButton"
                         CornerRadius="8"
                         Click="AiParseButton_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <ProgressRing
                                 x:Name="AiParseSpinner"
                                 Width="13"
                                 Height="13"
                                 IsActive="False"
-                                Visibility="Collapsed" />
+                                Visibility="Collapsed"
+                                VerticalAlignment="Center" />
                             <FontIcon
                                 x:Name="AiParseIcon"
-                                Glyph="&#xE99A;"
+                                Glyph="&#xE734;"
                                 FontSize="13"
-                                Foreground="{ThemeResource AiAccentBrush}" />
-                            <TextBlock x:Name="AiParseButtonLabel" Text="智能解析" />
+                                Foreground="{ThemeResource AiAccentBrush}"
+                                VerticalAlignment="Center" />
+                            <TextBlock x:Name="AiParseButtonLabel" Text="智能解析" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <Button

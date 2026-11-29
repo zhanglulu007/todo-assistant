@@ -268,11 +268,12 @@ public sealed partial class TaskEditorDialog : ContentDialog
             var chipBtn = new Button
             {
                 Content = label,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(10, 4, 10, 4),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(9, 4, 9, 4),
                 Background = ThemeResourceLookup.GetBrush(this, "AccentSoftBgBrush"),
                 Foreground = ThemeResourceLookup.GetBrush(this, "AccentSoftFgBrush"),
-                BorderThickness = new Thickness(0)
+                BorderBrush = ThemeResourceLookup.GetBrush(this, "AccentSoftBorderBrush"),
+                BorderThickness = new Thickness(1)
             };
             chipBtn.Click += (_, _) =>
             {
@@ -716,7 +717,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
             {
                 Content = contentPanel,
                 IsChecked = _selectedTagIds.Contains(tagId),
-                CornerRadius = new CornerRadius(999),
+                CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10, 4, 10, 4)
             };
             tb.Checked += (_, _) => _selectedTagIds.Add(tagId);

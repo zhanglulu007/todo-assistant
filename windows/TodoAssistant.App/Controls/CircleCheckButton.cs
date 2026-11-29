@@ -1,16 +1,27 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 
 namespace TodoAssistant.App.Controls;
 
 /// <summary>
-/// iOS Reminders-inspired circular task completion button with 36x36 comfortable hit target,
-/// 22x22 semantic-colored ring, hover fill preview, and spring bounce on click.
+/// iOS Reminders-inspired circular task completion button with 34x34 comfortable hit target,
+/// 22x22 semantic-colored ring, clean chromeless ControlTemplate (zero WinUI hover square),
+/// subtle hover fill preview, and spring bounce on click.
 /// </summary>
 public sealed class CircleCheckButton : Button
 {
+    private static readonly ControlTemplate ChromelessTemplate = (ControlTemplate)XamlReader.Load(
+        """
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button">
+            <Grid Background="Transparent" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
+        </ControlTemplate>
+        """);
+
     public static readonly DependencyProperty ToneProperty =
         DependencyProperty.Register(
             nameof(Tone),
@@ -30,6 +41,7 @@ public sealed class CircleCheckButton : Button
 
     public CircleCheckButton()
     {
+        Template = ChromelessTemplate;
         Width = 34;
         Height = 34;
         MinWidth = 34;
@@ -37,7 +49,6 @@ public sealed class CircleCheckButton : Button
         Padding = new Thickness(0);
         Background = new SolidColorBrush(Colors.Transparent);
         BorderThickness = new Thickness(0);
-        CornerRadius = new CornerRadius(999);
         HorizontalContentAlignment = HorizontalAlignment.Center;
         VerticalContentAlignment = VerticalAlignment.Center;
 
@@ -45,7 +56,9 @@ public sealed class CircleCheckButton : Button
         {
             Glyph = "\uE73E",
             FontSize = 11,
-            Opacity = 0
+            Opacity = 0,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
 
         _ring = new Border

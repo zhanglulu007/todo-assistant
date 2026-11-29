@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using TodoAssistant.App.ViewModels;
 using Windows.UI;
 
 namespace TodoAssistant.App.Controls;
@@ -74,8 +75,8 @@ public static class ThemeResourceLookup
 }
 
 /// <summary>
-/// Lightweight theme-aware semantic pill badge ("Accent" | "Danger" | "Warning" | "Success" | "Ai" | "Neutral").
-/// Automatically refreshes colors whenever Light / Dark / System theme changes.
+/// Crisp iOS/macOS rounded semantic badge ("Accent" | "Danger" | "Warning" | "Success" | "Ai" | "Neutral").
+/// Uses explicit 6px CornerRadius (never WinUI's distorted 999 oval) and subtle 1px tinted outline.
 /// </summary>
 public sealed class SemanticBadge : ContentControl
 {
@@ -153,8 +154,9 @@ public sealed class SemanticBadge : ContentControl
 
         _pill = new Border
         {
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(8, 2.5, 8, 2.5),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(7, 2, 7, 2),
             Child = row
         };
 
@@ -176,19 +178,141 @@ public sealed class SemanticBadge : ContentControl
         _label.Text = Text ?? string.Empty;
         _dot.Visibility = ShowDot ? Visibility.Visible : Visibility.Collapsed;
 
-        (string bgKey, string fgKey, string dotKey) = (Tone?.Trim().ToLowerInvariant()) switch
+        (string bgKey, string fgKey, string dotKey, string borderKey) = (Tone?.Trim().ToLowerInvariant()) switch
         {
-            "accent" => ("AccentSoftBgBrush", "AccentSoftFgBrush", "AccentPrimaryBrush"),
-            "danger" => ("DangerSoftBgBrush", "DangerSoftFgBrush", "DangerPrimaryBrush"),
-            "warning" => ("WarningSoftBgBrush", "WarningSoftFgBrush", "WarningPrimaryBrush"),
-            "success" => ("SuccessSoftBgBrush", "SuccessSoftFgBrush", "SuccessPrimaryBrush"),
-            "ai" => ("AiSoftBgBrush", "AiSoftFgBrush", "AiAccentBrush"),
-            _ => ("InputFillBrush", "TextSecondaryBrush", "TextTertiaryBrush")
+            "accent" => ("AccentSoftBgBrush", "AccentSoftFgBrush", "AccentPrimaryBrush", "AccentSoftBorderBrush"),
+            "danger" => ("DangerSoftBgBrush", "DangerSoftFgBrush", "DangerPrimaryBrush", "DangerBorderBrush"),
+            "warning" => ("WarningSoftBgBrush", "WarningSoftFgBrush", "WarningPrimaryBrush", "WarningSoftBorderBrush"),
+            "success" => ("SuccessSoftBgBrush", "SuccessSoftFgBrush", "SuccessPrimaryBrush", "SuccessSoftBorderBrush"),
+            "ai" => ("AiSoftBgBrush", "AiSoftFgBrush", "AiAccentBrush", "AiSoftBorderBrush"),
+            _ => ("InputFillBrush", "TextSecondaryBrush", "TextTertiaryBrush", "CardBorderBrush")
         };
 
         _pill.Background = ThemeResourceLookup.GetBrush(this, bgKey);
+        _pill.BorderBrush = ThemeResourceLookup.GetBrush(this, borderKey);
         _label.Foreground = ThemeResourceLookup.GetBrush(this, fgKey);
         _dot.Fill = ThemeResourceLookup.GetBrush(this, dotKey);
+    }
+}
+
+/// <summary>
+/// Theme-aware user Tag chip with crisp 6px rounded rectangle geometry, soft harmonized pastel tint,
+/// subtle border, colored dot, and WCAG-readable foreground adapted live for Light and Dark modes.
+/// </summary>
+public sealed class TagChip : ContentControl
+{
+    public static readonly DependencyProperty TextProperty =
+        DependencyProperty.Register(
+            nameof(Text),
+            typeof(string),
+            typeof(TagChip),
+            new PropertyMetadata(string.Empty, OnVisualPropertyChanged));
+
+    public static readonly DependencyProperty ColorHexProperty =
+        DependencyProperty.Register(
+            nameof(ColorHex),
+            typeof(string),
+            typeof(TagChip),
+            new PropertyMetadata("#007AFF", OnVisualPropertyChanged));
+
+    private readonly Border _border;
+    private readonly Ellipse _dot;
+    private readonly TextBlock _label;
+
+    public string Text
+    {
+        get => (string)GetValue(TextProperty);
+        set => SetValue(TextProperty, value);
+    }
+
+    public string ColorHex
+    {
+        get => (string)GetValue(ColorHexProperty);
+        set => SetValue(ColorHexProperty, value);
+    }
+
+    public TagChip()
+    {
+        IsTabStop = false;
+        VerticalAlignment = VerticalAlignment.Center;
+
+        _dot = new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        _label = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(_dot);
+        row.Children.Add(_label);
+
+        _border = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(7, 2, 8, 2),
+            Child = row
+        };
+
+        Content = _border;
+        Loaded += (_, _) => ApplyVisuals();
+        ActualThemeChanged += (_, _) => ApplyVisuals();
+    }
+
+    private static void OnVisualPropertyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is TagChip chip)
+        {
+            chip.ApplyVisuals();
+        }
+    }
+
+    private void ApplyVisuals()
+    {
+        _label.Text = Text ?? string.Empty;
+        Color baseColor = TagBadgeItem.ParseColorOrDefault(ColorHex);
+        bool isDark = ActualTheme == ElementTheme.Dark;
+
+        if (isDark)
+        {
+            // Dark mode: soft 20% luminous tint, crisp brightened text, soft border.
+            Color bright = Blend(baseColor, Colors.White, 0.36);
+            _border.Background = new SolidColorBrush(Color.FromArgb(46, baseColor.R, baseColor.G, baseColor.B));
+            _border.BorderBrush = new SolidColorBrush(Color.FromArgb(72, bright.R, bright.G, bright.B));
+            _dot.Fill = new SolidColorBrush(bright);
+            _label.Foreground = new SolidColorBrush(bright);
+        }
+        else
+        {
+            // Light mode: clean 10% airy pastel tint, rich darkened readable text, delicate border.
+            Color deep = Blend(baseColor, Color.FromArgb(255, 20, 20, 24), 0.34);
+            _border.Background = new SolidColorBrush(Color.FromArgb(24, baseColor.R, baseColor.G, baseColor.B));
+            _border.BorderBrush = new SolidColorBrush(Color.FromArgb(52, baseColor.R, baseColor.G, baseColor.B));
+            _dot.Fill = new SolidColorBrush(baseColor);
+            _label.Foreground = new SolidColorBrush(deep);
+        }
+    }
+
+    private static Color Blend(Color from, Color to, double amount)
+    {
+        double t = Math.Clamp(amount, 0.0, 1.0);
+        byte r = (byte)Math.Round(from.R + (to.R - from.R) * t);
+        byte g = (byte)Math.Round(from.G + (to.G - from.G) * t);
+        byte b = (byte)Math.Round(from.B + (to.B - from.B) * t);
+        return Color.FromArgb(255, r, g, b);
     }
 }
 

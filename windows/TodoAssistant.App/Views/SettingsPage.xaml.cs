@@ -87,13 +87,16 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
     {
         string current = ViewModel.ThemeMode;
         Brush activeBg = ThemeResourceLookup.GetBrush(this, "CardSurfaceBrush");
+        Brush activeBorder = ThemeResourceLookup.GetBrush(this, "CardBorderBrush");
         Brush activeFg = ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
         Brush inactiveBg = new SolidColorBrush(Colors.Transparent);
+        Brush inactiveBorder = new SolidColorBrush(Colors.Transparent);
         Brush inactiveFg = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush");
 
         void StyleSegment(Button btn, bool selected)
         {
             btn.Background = selected ? activeBg : inactiveBg;
+            btn.BorderBrush = selected ? activeBorder : inactiveBorder;
             btn.Foreground = selected ? activeFg : inactiveFg;
             btn.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
         }
