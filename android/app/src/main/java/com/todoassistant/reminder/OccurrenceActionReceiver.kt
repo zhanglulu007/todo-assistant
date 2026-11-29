@@ -58,6 +58,7 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
                 when (action) {
                     AlarmConstants.ACTION_OCCURRENCE_DONE -> todoRepository.markDone(occurrenceId, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_10M -> todoRepository.snoozeMinutes(occurrenceId, 10, nowMs)
+                    AlarmConstants.ACTION_TIMER_EXTEND_10M -> todoRepository.extendMinutes(occurrenceId, 10, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_1H -> todoRepository.snoozeMinutes(occurrenceId, 60, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_TONIGHT -> todoRepository.snoozeTonight(occurrenceId, nowMs, timezone)
                     AlarmConstants.ACTION_OCCURRENCE_SKIP -> todoRepository.markSkipped(occurrenceId, nowMs)

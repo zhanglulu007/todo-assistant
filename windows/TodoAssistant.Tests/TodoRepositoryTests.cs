@@ -360,6 +360,43 @@ public sealed class TodoRepositoryTests : IDisposable
         Assert.Empty(upcoming);
     }
 
+    [Fact]
+    public async Task ExtendOccurrenceMinutes_ExtendsActiveTimerFromCurrentDueAndOverdueFromNow()
+    {
+        await _repo.InitializeAsync();
+        long startMs = TestVectorPaths.ParseIsoToUtcMs("2026-12-01T10:00:00+08:00");
+
+        TaskItem template = await _repo.CreateTaskAsync(new TaskItem
+        {
+            Title = "洗衣服",
+            TriggerType = TriggerType.Timer,
+            TimerMinutes = 45,
+            AckMode = AckMode.Alarm,
+            CalendarMode = CalendarMode.Off,
+            Timezone = "Asia/Shanghai"
+        }, nowMs: startMs);
+
+        Occurrence running = await _repo.StartTimerAsync(template.Id, nowMs: startMs);
+        long initialDueMs = running.ScheduledAtMs!.Value;
+        Assert.Equal(startMs + 45 * 60_000L, initialDueMs);
+
+        // Extending while 40 minutes remain MUST yield +50m from now (initialDueMs + 10m), NOT now + 10m.
+        long extendAtMs = startMs + 5 * 60_000L;
+        Occurrence extended = await _repo.ExtendOccurrenceMinutesAsync(running.Id, 10, nowMs: extendAtMs);
+        Assert.Equal(OccurrenceState.Snoozed, extended.State);
+        Assert.Equal(initialDueMs + 10 * 60_000L, extended.SnoozeUntilMs);
+        Assert.Equal(initialDueMs + 10 * 60_000L, extended.NextFireAtMs);
+
+        // Extending a second time stacks another +10m onto SnoozeUntilMs.
+        Occurrence extendedAgain = await _repo.ExtendOccurrenceMinutesAsync(running.Id, 10, nowMs: extendAtMs + 60_000L);
+        Assert.Equal(initialDueMs + 20 * 60_000L, extendedAgain.SnoozeUntilMs);
+
+        // Extending after due time has passed uses now + 10m.
+        long overdueNowMs = initialDueMs + 25 * 60_000L;
+        Occurrence overdueExtended = await _repo.ExtendOccurrenceMinutesAsync(running.Id, 10, nowMs: overdueNowMs);
+        Assert.Equal(overdueNowMs + 10 * 60_000L, overdueExtended.SnoozeUntilMs);
+    }
+
     public void Dispose()
     {
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();

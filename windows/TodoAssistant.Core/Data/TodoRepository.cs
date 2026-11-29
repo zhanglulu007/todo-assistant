@@ -779,6 +779,47 @@ public sealed class TodoRepository
         int? snoozeMinutes = null,
         CancellationToken cancellationToken = default)
     {
+        return await SnoozeOccurrenceInternalAsync(
+            occurrenceId,
+            nowMs,
+            snoozeMinutes,
+            _ => snoozeUntilMs,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Extends an active or overdue occurrence by <paramref name="minutes"/> from max(now, currentDue),
+    /// ensuring "+10 分钟" on a running countdown timer extends it instead of shortening it.
+    /// </summary>
+    public async Task<Occurrence> ExtendOccurrenceMinutesAsync(
+        string occurrenceId,
+        int minutes,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        int clampedMinutes = Math.Max(1, minutes);
+        long addMs = clampedMinutes * 60_000L;
+        long now = NowMs(nowMs);
+
+        return await SnoozeOccurrenceInternalAsync(
+            occurrenceId,
+            now,
+            clampedMinutes,
+            occ =>
+            {
+                long currentDueMs = occ.SnoozeUntilMs ?? occ.ScheduledAtMs ?? now;
+                return Math.Max(now, currentDueMs) + addMs;
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<Occurrence> SnoozeOccurrenceInternalAsync(
+        string occurrenceId,
+        long? nowMs,
+        int? snoozeMinutes,
+        Func<Occurrence, long> computeTargetMs,
+        CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(nowMs);
 
@@ -786,6 +827,7 @@ public sealed class TodoRepository
         {
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
 
+            long snoozeUntilMs = computeTargetMs(occ);
             OccurrenceTransitionResult transition = ReminderStateMachine.OnSnooze(occ, snoozeUntilMs, now);
             Occurrence next = transition.Updated;
             next.Hlc = _hlc.Tick(now);

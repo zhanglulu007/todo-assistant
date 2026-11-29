@@ -28,6 +28,7 @@ object AlarmConstants {
     const val ACTION_OCCURRENCE_SNOOZE_1H = "com.todoassistant.action.OCCURRENCE_SNOOZE_1H"
     const val ACTION_OCCURRENCE_SNOOZE_TONIGHT = "com.todoassistant.action.OCCURRENCE_SNOOZE_TONIGHT"
     const val ACTION_OCCURRENCE_SKIP = "com.todoassistant.action.OCCURRENCE_SKIP"
+    const val ACTION_TIMER_EXTEND_10M = "com.todoassistant.action.TIMER_EXTEND_10M"
 
     // M3 Missed Summary actions
     const val ACTION_MISSED_SUMMARY_FIRE = "com.todoassistant.action.MISSED_SUMMARY_FIRE"

@@ -39,7 +39,7 @@
                     Padding="6,2"
                     VerticalAlignment="Center">
                     <TextBlock
-                        Text="M1 单端完整版"
+                        Text="M3 双端系统集成"
                         FontSize="11"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Border>

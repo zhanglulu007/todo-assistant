@@ -103,8 +103,7 @@ public sealed partial class TimerViewModel : ObservableObject
 
     public async Task SnoozeTenMinutesAsync(string occurrenceId)
     {
-        long untilMs = DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeMilliseconds();
-        await _repository.SnoozeOccurrenceAsync(occurrenceId, untilMs, snoozeMinutes: 10).ConfigureAwait(false);
+        await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, 10).ConfigureAwait(false);
         ShowFeedback("已延长 10 分钟。");
         await LoadAsync().ConfigureAwait(false);
     }

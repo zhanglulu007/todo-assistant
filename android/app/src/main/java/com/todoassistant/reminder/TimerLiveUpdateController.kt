@@ -183,7 +183,7 @@ class TimerLiveUpdateController @Inject constructor(
             val snooze10mPendingIntent = ReminderNotificationHelper.buildActionPendingIntent(
                 context = context,
                 occurrenceId = occ.id,
-                action = AlarmConstants.ACTION_OCCURRENCE_SNOOZE_10M,
+                action = AlarmConstants.ACTION_TIMER_EXTEND_10M,
                 timezone = task.timezone,
                 codeBase = 2_600_000,
             )

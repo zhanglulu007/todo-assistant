@@ -29,6 +29,8 @@
                 <action android:name="com.todoassistant.DEBUG_CALENDAR_SYNC" />
                 <action android:name="com.todoassistant.DEBUG_MISSED_SUMMARY" />
                 <action android:name="com.todoassistant.DEBUG_START_LIVE_TIMER" />
+                <action android:name="com.todoassistant.DEBUG_EXTEND_LIVE_TIMER" />
+                <action android:name="com.todoassistant.DEBUG_SKIP_LIVE_TIMER" />
             </intent-filter>
         </receiver>
     </application>

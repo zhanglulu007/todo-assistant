@@ -13,10 +13,12 @@ import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.TriggerType
 import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.reminder.TimerLiveUpdateController
+import com.todoassistant.sync.SyncEngine
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
@@ -42,6 +44,9 @@ class DebugM3Receiver : BroadcastReceiver() {
 
     @Inject
     lateinit var widgetUpdater: WidgetUpdater
+
+    @Inject
+    lateinit var syncEngine: SyncEngine
 
     @Inject
     @ApplicationScope
@@ -121,6 +126,72 @@ class DebugM3Receiver : BroadcastReceiver() {
                     }
                 }
             }
+
+            ACTION_DEBUG_EXTEND_LIVE_TIMER -> {
+                val minutes = intent.getIntExtra(EXTRA_MINUTES, 10).coerceAtLeast(1)
+                val requestedOccId = intent.getStringExtra(EXTRA_OCCURRENCE_ID)?.trim()?.ifBlank { null }
+                val pendingResult = goAsync()
+                appScope.launch {
+                    try {
+                        val occId = requestedOccId
+                            ?: todoRepository.getActiveTimersSnapshot().firstOrNull()?.occurrence?.id
+                        if (occId == null) {
+                            Log.w(TAG, "DEBUG_EXTEND_LIVE_TIMER_NONE no active timers")
+                            return@launch
+                        }
+                        val extended = todoRepository.extendMinutes(occId, minutes)
+                        val liveStatus = timerLiveUpdateController.syncLiveTimerState()
+                        widgetUpdater.updateAllWidgets()
+                        if (syncEngine.isPaired()) {
+                            withTimeoutOrNull(4_000L) {
+                                syncEngine.syncNow("debug_extend_timer")
+                            }
+                        }
+                        Log.i(
+                            TAG,
+                            "DEBUG_EXTEND_LIVE_TIMER_RESULT occId=$occId minutes=$minutes " +
+                                "scheduledAt=${extended?.scheduledAtMs} snoozeUntil=${extended?.snoozeUntilMs} " +
+                                "nextFire=${extended?.nextFireAtMs} active=${liveStatus.active} fgs=${liveStatus.usedForegroundService}",
+                        )
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "DEBUG_EXTEND_LIVE_TIMER_ERROR err=${t.message}", t)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            ACTION_DEBUG_SKIP_LIVE_TIMER -> {
+                val requestedOccId = intent.getStringExtra(EXTRA_OCCURRENCE_ID)?.trim()?.ifBlank { null }
+                val pendingResult = goAsync()
+                appScope.launch {
+                    try {
+                        val occId = requestedOccId
+                            ?: todoRepository.getActiveTimersSnapshot().firstOrNull()?.occurrence?.id
+                        if (occId == null) {
+                            Log.w(TAG, "DEBUG_SKIP_LIVE_TIMER_NONE no active timers")
+                            return@launch
+                        }
+                        val skipped = todoRepository.markSkipped(occId)
+                        val liveStatus = timerLiveUpdateController.syncLiveTimerState()
+                        widgetUpdater.updateAllWidgets()
+                        if (syncEngine.isPaired()) {
+                            withTimeoutOrNull(4_000L) {
+                                syncEngine.syncNow("debug_skip_timer")
+                            }
+                        }
+                        Log.i(
+                            TAG,
+                            "DEBUG_SKIP_LIVE_TIMER_RESULT occId=$occId state=${skipped?.state?.wireName} " +
+                                "active=${liveStatus.active} activeCount=${liveStatus.activeCount}",
+                        )
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "DEBUG_SKIP_LIVE_TIMER_ERROR err=${t.message}", t)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
         }
     }
 
@@ -129,7 +200,10 @@ class DebugM3Receiver : BroadcastReceiver() {
         const val ACTION_DEBUG_CALENDAR_SYNC = "com.todoassistant.DEBUG_CALENDAR_SYNC"
         const val ACTION_DEBUG_MISSED_SUMMARY = "com.todoassistant.DEBUG_MISSED_SUMMARY"
         const val ACTION_DEBUG_START_LIVE_TIMER = "com.todoassistant.DEBUG_START_LIVE_TIMER"
+        const val ACTION_DEBUG_EXTEND_LIVE_TIMER = "com.todoassistant.DEBUG_EXTEND_LIVE_TIMER"
+        const val ACTION_DEBUG_SKIP_LIVE_TIMER = "com.todoassistant.DEBUG_SKIP_LIVE_TIMER"
         const val EXTRA_MINUTES = "minutes"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_OCCURRENCE_ID = "occurrence_id"
     }
 }

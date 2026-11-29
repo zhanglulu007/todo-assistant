@@ -63,7 +63,7 @@ class TimerViewModel @Inject constructor(
 
     fun snooze10m(occurrenceId: String) {
         viewModelScope.launch {
-            todoRepository.snoozeMinutes(occurrenceId, 10)
+            todoRepository.extendMinutes(occurrenceId, 10)
             timerLiveUpdateController.syncLiveTimerState()
         }
     }

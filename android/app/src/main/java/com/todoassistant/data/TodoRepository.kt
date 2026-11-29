@@ -1122,6 +1122,38 @@ class TodoRepository @Inject constructor(
         snoozeUntilMs: Long,
         nowMs: Long = System.currentTimeMillis(),
         snoozeMinutes: Int? = null,
+    ): Occurrence? = snoozeWithTarget(
+        occurrenceId = occurrenceId,
+        nowMs = nowMs,
+        snoozeMinutes = snoozeMinutes,
+    ) { snoozeUntilMs }
+
+    /**
+     * Extends an active or overdue occurrence by [minutes] from `max(nowMs, currentDueMs)`,
+     * so tapping `+10分钟` on a 45-minute live timer extends it to 55 minutes rather than
+     * shortening it to `nowMs + 10m`.
+     */
+    suspend fun extendMinutes(
+        occurrenceId: String,
+        minutes: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Occurrence? {
+        val addMs = minutes.coerceAtLeast(1) * 60_000L
+        return snoozeWithTarget(
+            occurrenceId = occurrenceId,
+            nowMs = nowMs,
+            snoozeMinutes = minutes.coerceAtLeast(1),
+        ) { occ ->
+            val currentDueMs = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
+            maxOf(nowMs, currentDueMs) + addMs
+        }
+    }
+
+    private suspend fun snoozeWithTarget(
+        occurrenceId: String,
+        nowMs: Long,
+        snoozeMinutes: Int?,
+        computeTargetMs: (Occurrence) -> Long,
     ): Occurrence? = withContext(Dispatchers.IO) {
         hlcManager.ensureInitialized()
         var rescheduledPair: Pair<Occurrence, Task>? = null
@@ -1132,16 +1164,17 @@ class TodoRepository @Inject constructor(
             val occ = occEntity.toDomain()
             val task = taskEntity.toDomain()
 
-            val transition = ReminderStateMachine.onSnooze(occ, snoozeUntilMs, nowMs)
+            val targetMs = computeTargetMs(occ)
+            val transition = ReminderStateMachine.onSnooze(occ, targetMs, nowMs)
             val (hlc, deviceId) = stampHlcInTx(nowMs)
             val seq = nextSeqInTx()
             val saved = transition.occurrence.copy(hlc = hlc, localSeq = seq)
             occurrenceDao.upsert(OccurrenceEntity.fromDomain(saved))
 
             val payload = if (snoozeMinutes != null) {
-                """{"snoozeMinutes":$snoozeMinutes,"snoozeUntilMs":$snoozeUntilMs}"""
+                """{"snoozeMinutes":$snoozeMinutes,"snoozeUntilMs":$targetMs}"""
             } else {
-                """{"snoozeUntilMs":$snoozeUntilMs}"""
+                """{"snoozeUntilMs":$targetMs}"""
             }
             appendActionLogInTx(
                 occurrenceId = occ.id,

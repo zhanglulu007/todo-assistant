@@ -104,16 +104,19 @@ class QuickAddActivity : ComponentActivity() {
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
+    private val parsedInputState = mutableStateOf(QuickAddTextParser.parse(null, null))
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val parsed = extractInitialText(intent)
+        parsedInputState.value = extractInitialText(intent)
 
         setContent {
             TodoAssistantTheme {
                 var defaultSettings by remember { mutableStateOf(DefaultReminderSettings()) }
                 var settingsLoaded by remember { mutableStateOf(false) }
+                val parsed = parsedInputState.value
 
                 LaunchedEffect(Unit) {
                     defaultSettings = preferencesRepository.getDefaultReminderSettings()
@@ -138,6 +141,12 @@ class QuickAddActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parsedInputState.value = extractInitialText(intent)
     }
 
     private fun extractInitialText(intent: Intent?): com.todoassistant.domain.ParsedQuickAddText {
@@ -262,6 +271,11 @@ private fun QuickAddSheetContent(
     var selectedPreset by remember { mutableStateOf(QuickTimePreset.IN_1_HOUR) }
     var selectedAckMode by remember { mutableStateOf(defaultAckMode) }
     var ackModeInitialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialTitle, initialNotes) {
+        title = initialTitle
+        notes = initialNotes
+    }
 
     LaunchedEffect(settingsLoaded, defaultAckMode) {
         if (settingsLoaded && !ackModeInitialized) {
