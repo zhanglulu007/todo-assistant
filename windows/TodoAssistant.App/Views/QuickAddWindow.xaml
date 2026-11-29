@@ -3,175 +3,258 @@
     x:Class="TodoAssistant.App.Views.QuickAddWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:TodoAssistant.App.Controls"
     Title="快速添加待办">
 
     <Window.SystemBackdrop>
-        <MicaBackdrop />
+        <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
 
     <Grid
         x:Name="RootGrid"
-        PreviewKeyDown="RootGrid_PreviewKeyDown"
-        Padding="20,14,20,18">
+        PreviewKeyDown="RootGrid_PreviewKeyDown">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="38" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Custom compact title bar -->
-        <Grid x:Name="TitleBarDragRegion" Grid.Row="0" Height="28" Margin="0,0,0,8">
+        <!-- Flush Top Draggable Title Bar (No Top Padding Above Drag Region) -->
+        <Grid
+            x:Name="TitleBarDragRegion"
+            Grid.Row="0"
+            Padding="18,0,52,0"
+            Background="Transparent">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xE710;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                <TextBlock Text="快速添加待办" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Border
+                    Width="20"
+                    Height="20"
+                    CornerRadius="6"
+                    Background="{ThemeResource AccentSoftBgBrush}">
+                    <FontIcon
+                        Glyph="&#xE945;"
+                        FontSize="11"
+                        Foreground="{ThemeResource AccentPrimaryBrush}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center" />
+                </Border>
                 <TextBlock
-                    Text="Alt + Shift + Space"
-                    FontSize="11"
-                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="快速记录"
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    Foreground="{ThemeResource TextPrimaryBrush}"
                     VerticalAlignment="Center" />
-            </StackPanel>
-        </Grid>
-
-        <!-- Main Title Input -->
-        <TextBox
-            x:Name="TitleBox"
-            Grid.Row="1"
-            PlaceholderText="要做什么？Enter 快速保存，点击「AI 解析」识别自然语言时间与规则，Esc 取消"
-            FontSize="15"
-            Padding="12,10"
-            KeyDown="TitleBox_KeyDown"
-            TextChanged="TitleBox_TextChanged" />
-
-        <!-- Quick Time Preset Chips -->
-        <StackPanel Grid.Row="2" Spacing="6" Margin="0,12,0,0">
-            <TextBlock Text="提醒时间" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <ToggleButton
-                    x:Name="PresetOneHourBtn"
-                    Content="1小时后"
-                    IsChecked="True"
-                    Click="PresetChip_Click"
-                    Tag="0" />
-                <ToggleButton
-                    x:Name="PresetTonightBtn"
-                    Content="今晚 20:00"
-                    Click="PresetChip_Click"
-                    Tag="1" />
-                <ToggleButton
-                    x:Name="PresetTomorrowBtn"
-                    Content="明天 09:00"
-                    Click="PresetChip_Click"
-                    Tag="2" />
-                <ToggleButton
-                    x:Name="PresetInboxBtn"
-                    Content="收件箱"
-                    Click="PresetChip_Click"
-                    Tag="3" />
-            </StackPanel>
-        </StackPanel>
-
-        <!-- AckMode + Optional Notes -->
-        <Grid Grid.Row="3" ColumnSpacing="12" Margin="0,12,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Grid.Column="0" Spacing="4">
-                <TextBlock Text="确认模式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <ComboBox x:Name="AckModeCombo" Width="136" SelectedIndex="0">
-                    <ComboBoxItem Content="仅通知" Tag="notify" />
-                    <ComboBoxItem Content="需确认" Tag="confirm" />
-                    <ComboBoxItem Content="强提醒" Tag="alarm" />
-                </ComboBox>
-            </StackPanel>
-
-            <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Text="备注（可选）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBox
-                    x:Name="NotesBox"
-                    PlaceholderText="补充细节或链接..."
-                    KeyDown="TitleBox_KeyDown" />
-            </StackPanel>
-        </Grid>
-
-        <!-- Inline AI Parse Preview Strip + Validation Hint -->
-        <StackPanel Grid.Row="4" Spacing="8" Margin="0,10,0,0">
-            <Border
-                x:Name="AiPreviewBorder"
-                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="6"
-                Padding="12,10"
-                Visibility="Collapsed">
-                <StackPanel Spacing="6">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE99A;" FontSize="13" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                        <TextBlock
-                            x:Name="AiPreviewHeaderText"
-                            FontSize="12"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                    </StackPanel>
+                <Border
+                    Background="{ThemeResource InputFillBrush}"
+                    CornerRadius="999"
+                    Padding="7,1.5"
+                    VerticalAlignment="Center">
                     <TextBlock
-                        x:Name="AiPreviewSummaryText"
-                        FontSize="13"
-                        TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                        <Button
-                            x:Name="AiDismissPreviewButton"
-                            Content="关闭预览"
-                            Click="AiDismissPreview_Click" />
-                        <Button
-                            x:Name="AiOpenAssistantButton"
-                            Content="前往智能助手"
-                            Visibility="Collapsed"
-                            Click="AiOpenAssistant_Click" />
-                        <Button
-                            x:Name="AiConfirmSaveButton"
-                            Content="确认保存"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Click="AiConfirmSave_Click" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <TextBlock
-                x:Name="HintText"
-                FontSize="12"
-                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                TextWrapping="Wrap"
-                Visibility="Collapsed" />
-        </StackPanel>
-
-        <!-- Footer Buttons -->
-        <Grid Grid.Row="5" Margin="0,12,0,0">
-            <TextBlock
-                x:Name="TimePreviewText"
-                VerticalAlignment="Center"
-                FontSize="12"
-                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                <Button Content="取消 (Esc)" Click="CancelButton_Click" />
-                <Button
-                    x:Name="AiParseButton"
-                    Click="AiParseButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <FontIcon Glyph="&#xE99A;" FontSize="13" />
-                        <TextBlock x:Name="AiParseButtonLabel" Text="AI 解析" />
-                    </StackPanel>
-                </Button>
-                <Button
-                    x:Name="SaveButton"
-                    Content="保存 (Enter)"
-                    Style="{StaticResource AccentButtonStyle}"
-                    Click="SaveButton_Click" />
+                        Text="Alt + Shift + Space"
+                        FontSize="10.5"
+                        Foreground="{ThemeResource TextTertiaryBrush}" />
+                </Border>
             </StackPanel>
+        </Grid>
+
+        <!-- Main Body -->
+        <Grid
+            x:Name="BodyGrid"
+            Grid.Row="1"
+            Padding="20,4,20,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Main Title Input -->
+            <TextBox
+                x:Name="TitleBox"
+                Grid.Row="0"
+                PlaceholderText="记录待办或输入自然语言，Enter 保存，Ctrl+Enter 智能解析..."
+                FontSize="15"
+                Padding="14,10"
+                CornerRadius="10"
+                KeyDown="TitleBox_KeyDown"
+                TextChanged="TitleBox_TextChanged" />
+
+            <!-- Quick Time Preset Chips -->
+            <StackPanel Grid.Row="1" Spacing="6" Margin="0,12,0,0">
+                <TextBlock Text="提醒时间" Style="{StaticResource IosCaptionStyle}" />
+                <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                    <ToggleButton
+                        x:Name="PresetOneHourBtn"
+                        Content="1 小时后"
+                        Style="{StaticResource IosChipToggleStyle}"
+                        IsChecked="True"
+                        Click="PresetChip_Click"
+                        Tag="0" />
+                    <ToggleButton
+                        x:Name="PresetTonightBtn"
+                        Content="今晚 20:00"
+                        Style="{StaticResource IosChipToggleStyle}"
+                        Click="PresetChip_Click"
+                        Tag="1" />
+                    <ToggleButton
+                        x:Name="PresetTomorrowBtn"
+                        Content="明天 09:00"
+                        Style="{StaticResource IosChipToggleStyle}"
+                        Click="PresetChip_Click"
+                        Tag="2" />
+                    <ToggleButton
+                        x:Name="PresetInboxBtn"
+                        Content="收件箱"
+                        Style="{StaticResource IosChipToggleStyle}"
+                        Click="PresetChip_Click"
+                        Tag="3" />
+                </controls:FlowWrapPanel>
+            </StackPanel>
+
+            <!-- AckMode + Optional Notes -->
+            <Grid Grid.Row="2" ColumnSpacing="12" Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="136" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="提醒方式" Style="{StaticResource IosCaptionStyle}" />
+                    <ComboBox x:Name="AckModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0" CornerRadius="8">
+                        <ComboBoxItem Content="仅通知" Tag="notify" />
+                        <ComboBoxItem Content="需确认" Tag="confirm" />
+                        <ComboBoxItem Content="强提醒" Tag="alarm" />
+                    </ComboBox>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                    <TextBlock Text="备注（可选）" Style="{StaticResource IosCaptionStyle}" />
+                    <TextBox
+                        x:Name="NotesBox"
+                        PlaceholderText="补充细节或链接..."
+                        CornerRadius="8"
+                        KeyDown="TitleBox_KeyDown" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Inline AI Parse Preview Strip + Validation Hint -->
+            <StackPanel Grid.Row="3" Spacing="8" Margin="0,12,0,0">
+                <Border
+                    x:Name="AiPreviewBorder"
+                    Background="{ThemeResource CardSurfaceBrush}"
+                    BorderBrush="{ThemeResource AiAccentBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="14,10"
+                    Visibility="Collapsed">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE99A;" FontSize="13" Foreground="{ThemeResource AiAccentBrush}" />
+                                <TextBlock
+                                    x:Name="AiPreviewHeaderText"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource AiSoftFgBrush}"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <Button
+                                x:Name="AiDismissPreviewButton"
+                                Grid.Column="1"
+                                Style="{StaticResource IosSubtleIconButtonStyle}"
+                                ToolTipService.ToolTip="关闭预览"
+                                Click="AiDismissPreview_Click">
+                                <FontIcon Glyph="&#xE711;" FontSize="11" />
+                            </Button>
+                        </Grid>
+
+                        <!-- Bounded ScrollViewer so multi-op plans never push footer off-screen -->
+                        <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto">
+                            <TextBlock
+                                x:Name="AiPreviewSummaryText"
+                                FontSize="13"
+                                LineHeight="20"
+                                Foreground="{ThemeResource TextPrimaryBrush}"
+                                TextWrapping="Wrap" />
+                        </ScrollViewer>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                            <Button
+                                x:Name="AiOpenAssistantButton"
+                                Content="前往智能助手"
+                                CornerRadius="8"
+                                Visibility="Collapsed"
+                                Click="AiOpenAssistant_Click" />
+                            <Button
+                                x:Name="AiConfirmSaveButton"
+                                Content="确认保存 (Enter)"
+                                CornerRadius="8"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Click="AiConfirmSave_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock
+                    x:Name="HintText"
+                    FontSize="12"
+                    Foreground="{ThemeResource DangerSoftFgBrush}"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+            </StackPanel>
+
+            <!-- Footer Row with Proper ColumnDefinitions (Zero Overlap) -->
+            <Grid Grid.Row="4" ColumnSpacing="12" Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock
+                    x:Name="TimePreviewText"
+                    Grid.Column="0"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextSecondaryBrush}"
+                    TextTrimming="CharacterEllipsis" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button
+                        Content="取消"
+                        CornerRadius="8"
+                        Click="CancelButton_Click" />
+                    <Button
+                        x:Name="AiParseButton"
+                        CornerRadius="8"
+                        Click="AiParseButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <ProgressRing
+                                x:Name="AiParseSpinner"
+                                Width="13"
+                                Height="13"
+                                IsActive="False"
+                                Visibility="Collapsed" />
+                            <FontIcon
+                                x:Name="AiParseIcon"
+                                Glyph="&#xE99A;"
+                                FontSize="13"
+                                Foreground="{ThemeResource AiAccentBrush}" />
+                            <TextBlock x:Name="AiParseButtonLabel" Text="智能解析" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        x:Name="SaveButton"
+                        Content="保存"
+                        CornerRadius="8"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Click="SaveButton_Click" />
+                </StackPanel>
+            </Grid>
         </Grid>
     </Grid>
 </Window>

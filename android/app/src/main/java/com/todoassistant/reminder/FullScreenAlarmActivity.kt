@@ -13,23 +13,39 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlarmOn
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Snooze
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,15 +58,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.sync.SyncEngine
+import com.todoassistant.ui.components.IosBadgePill
+import com.todoassistant.ui.components.TodoMotion
 import com.todoassistant.ui.theme.TodoAssistantTheme
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.resolveDarkTheme
+import com.todoassistant.ui.theme.tnumTextStyle
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -95,6 +123,9 @@ class FullScreenAlarmActivity : ComponentActivity() {
     lateinit var syncEngine: SyncEngine
 
     @Inject
+    lateinit var preferencesRepository: DevicePreferencesRepository
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -113,7 +144,10 @@ class FullScreenAlarmActivity : ComponentActivity() {
         startAlertFeedback()
 
         setContent {
-            TodoAssistantTheme {
+            val themeMode by preferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
+                initialValue = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+            )
+            TodoAssistantTheme(darkTheme = resolveDarkTheme(themeMode)) {
                 when (val current = payload) {
                     is AlarmScreenPayload.ProductionOccurrence -> {
                         ProductionFullScreenAlarmContent(
@@ -292,6 +326,71 @@ private val prodTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     .withZone(ZoneId.systemDefault())
 
 @Composable
+private fun PulsingAlarmEmblem(
+    accentColor: Color,
+    containerColor: Color,
+) {
+    val transition = rememberInfiniteTransition(label = "alarm_emblem")
+    val outerScale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.42f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_200, easing = TodoMotion.EaseOutQuart),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "alarm_ring_scale",
+    )
+    val outerAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_200, easing = TodoMotion.EaseOutQuart),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "alarm_ring_alpha",
+    )
+    val bellAngle by transition.animateFloat(
+        initialValue = -10f,
+        targetValue = 10f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 280),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "alarm_bell_swing",
+    )
+
+    Box(
+        modifier = Modifier.size(120.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(84.dp)
+                .scale(outerScale)
+                .alpha(outerAlpha)
+                .clip(CircleShape)
+                .background(accentColor),
+        )
+        Box(
+            modifier = Modifier
+                .size(84.dp)
+                .clip(CircleShape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AlarmOn,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier
+                    .size(44.dp)
+                    .rotate(bellAngle),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ProductionFullScreenAlarmContent(
     payload: AlarmScreenPayload.ProductionOccurrence,
     onDone: () -> Unit,
@@ -299,128 +398,158 @@ private fun ProductionFullScreenAlarmContent(
     onSnooze1h: () -> Unit,
     onSnoozeTonight: () -> Unit,
 ) {
+    val colors = TodoTheme.colors
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
+        color = colors.canvas,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 48.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .safeDrawingPadding(),
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
+            val minHeight = maxHeight
             Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = minHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AlarmOn,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(76.dp),
-                )
-                Text(
-                    text = "强提醒到点",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = payload.title,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                )
-                if (payload.subtitle.isNotBlank()) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(payload.subtitle) },
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PulsingAlarmEmblem(
+                        accentColor = colors.danger,
+                        containerColor = colors.dangerContainer,
                     )
-                }
-                if (payload.notes.isNotBlank()) {
                     Text(
-                        text = payload.notes,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = prodTimeFormatter.format(Instant.ofEpochMilli(payload.firedAt)),
+                        style = MaterialTheme.typography.displaySmall.tnumTextStyle(),
+                        color = colors.textPrimary,
+                    )
+                    IosBadgePill(
+                        text = "强提醒到点",
+                        containerColor = colors.dangerContainer,
+                        contentColor = colors.onDangerContainer,
+                    )
+                    Text(
+                        text = payload.title,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
                         textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (payload.subtitle.isNotBlank()) {
+                        IosBadgePill(
+                            text = payload.subtitle,
+                            containerColor = colors.inputFill,
+                            contentColor = colors.textSecondary,
+                        )
+                    }
+                    if (payload.notes.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.groupedSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = payload.notes,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "计划 ${prodTimeFormatter.format(Instant.ofEpochMilli(payload.scheduledAt))} · 触发 ${prodTimeFormatter.format(Instant.ofEpochMilli(payload.firedAt))}",
+                        style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                        color = colors.textTertiary,
                     )
                 }
-                Text(
-                    text = "计划 ${prodTimeFormatter.format(Instant.ofEpochMilli(payload.scheduledAt))} · 触发 ${prodTimeFormatter.format(Instant.ofEpochMilli(payload.firedAt))}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = onDone,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
-                    Text("完成", style = MaterialTheme.typography.titleMedium)
-                }
+                Spacer(modifier = Modifier.height(24.dp))
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    FilledTonalButton(
-                        onClick = onSnooze10m,
+                    Button(
+                        onClick = onDone,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp),
+                            .fillMaxWidth()
+                            .height(56.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Snooze,
+                            imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("10分钟后")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("完成", style = MaterialTheme.typography.titleMedium)
                     }
-                    FilledTonalButton(
-                        onClick = onSnooze1h,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("1小时后")
-                    }
-                }
 
-                OutlinedButton(
-                    onClick = onSnoozeTonight,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.NightsStay,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
-                    Text("今晚", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onSnooze10m,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.groupedSurface,
+                                contentColor = colors.textPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                        ) {
+                            Icon(Icons.Rounded.Snooze, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("10 分钟后")
+                        }
+                        FilledTonalButton(
+                            onClick = onSnooze1h,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.groupedSurface,
+                                contentColor = colors.textPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                        ) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("1 小时后")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSnoozeTonight,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.5.dp, colors.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.NightsStay, contentDescription = null, tint = colors.aiAccent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("推迟至今晚", color = colors.textPrimary)
+                    }
                 }
             }
         }
@@ -437,90 +566,103 @@ private fun SpikeFullScreenAlarmContent(
     onDone: () -> Unit,
     onSnooze: () -> Unit,
 ) {
+    val colors = TodoTheme.colors
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
+        color = colors.canvas,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 48.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .safeDrawingPadding(),
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
-
+            val minHeight = maxHeight
             Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = minHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AlarmOn,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(72.dp),
-                )
-                Text(
-                    text = "强提醒到点",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val sign = if (delayMs >= 0) "+" else ""
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("偏差 ${sign}${delayMs} ms") },
-                    )
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(if (wasColdStart) "冷启动" else "热进程") },
-                    )
-                }
-                Text(
-                    text = "计划 ${fullScreenTimeFormatter.format(Instant.ofEpochMilli(scheduledAt))}\n" +
-                        "触发 ${fullScreenTimeFormatter.format(Instant.ofEpochMilli(firedAt))}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
+                Spacer(modifier = Modifier.height(12.dp))
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = onDone,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp),
+                    PulsingAlarmEmblem(
+                        accentColor = colors.accent,
+                        containerColor = colors.accentContainer,
                     )
-                    Text("完成", style = MaterialTheme.typography.titleMedium)
+                    IosBadgePill(
+                        text = "强提醒到点测试",
+                        containerColor = colors.accentContainer,
+                        contentColor = colors.onAccentContainer,
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val sign = if (delayMs >= 0) "+" else ""
+                        IosBadgePill(
+                            text = "偏差 ${sign}${delayMs} ms",
+                            containerColor = colors.inputFill,
+                            contentColor = colors.textPrimary,
+                        )
+                        IosBadgePill(
+                            text = if (wasColdStart) "冷启动" else "热进程",
+                            containerColor = colors.inputFill,
+                            contentColor = colors.textSecondary,
+                        )
+                    }
+                    Text(
+                        text = "计划 ${fullScreenTimeFormatter.format(Instant.ofEpochMilli(scheduledAt))}\n" +
+                            "触发 ${fullScreenTimeFormatter.format(Instant.ofEpochMilli(firedAt))}",
+                        style = MaterialTheme.typography.bodyMedium.tnumTextStyle(),
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                    )
                 }
-                OutlinedButton(
-                    onClick = onSnooze,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Snooze,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
-                    Text("10分钟后", style = MaterialTheme.typography.titleMedium)
+                    Button(
+                        onClick = onDone,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("完成", style = MaterialTheme.typography.titleMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onSnooze,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.5.dp, colors.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                    ) {
+                        Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("10 分钟后", style = MaterialTheme.typography.titleMedium)
+                    }
                 }
             }
         }

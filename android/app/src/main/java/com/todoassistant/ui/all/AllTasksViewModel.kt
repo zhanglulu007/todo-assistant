@@ -22,7 +22,11 @@ data class AllTasksUiState(
     val showArchived: Boolean = false,
     val tags: List<Tag> = emptyList(),
     val tasks: List<TaskWithDetails> = emptyList(),
-)
+    val totalTaskCount: Int = 0,
+) {
+    val hasActiveFilters: Boolean
+        get() = searchQuery.isNotBlank() || selectedTriggerType != null || selectedTagId != null
+}
 
 @HiltViewModel
 class AllTasksViewModel @Inject constructor(
@@ -60,6 +64,7 @@ class AllTasksViewModel @Inject constructor(
             showArchived = showArchived,
             tags = tags,
             tasks = filtered,
+            totalTaskCount = allTasks.count { showArchived || !it.task.archived },
         )
     }.stateIn(
         scope = viewModelScope,
@@ -83,6 +88,12 @@ class AllTasksViewModel @Inject constructor(
         showArchivedFlow.value = !showArchivedFlow.value
     }
 
+    fun clearAllFilters() {
+        searchQueryFlow.value = ""
+        selectedTriggerTypeFlow.value = null
+        selectedTagIdFlow.value = null
+    }
+
     fun createTag(name: String, colorHex: String) {
         viewModelScope.launch {
             todoRepository.createOrGetTag(name, colorHex)
@@ -95,6 +106,18 @@ class AllTasksViewModel @Inject constructor(
                 selectedTagIdFlow.value = null
             }
             todoRepository.deleteTag(tagId)
+        }
+    }
+
+    fun setTaskArchived(taskId: String, archived: Boolean) {
+        viewModelScope.launch {
+            todoRepository.setTaskArchived(taskId, archived)
+        }
+    }
+
+    fun deleteTask(taskId: String) {
+        viewModelScope.launch {
+            todoRepository.softDeleteTask(taskId)
         }
     }
 }

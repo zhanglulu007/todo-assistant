@@ -128,4 +128,41 @@ public sealed class HolidayCalendar
 
         return results;
     }
+
+    public string FormatLunarAndDayTag(DateOnly date)
+    {
+        try
+        {
+            var solar = new Lunar.Solar(date.Year, date.Month, date.Day);
+            Lunar.Lunar lunar = solar.Lunar;
+            string lunarText = $"农历{lunar.MonthInChinese}月{lunar.DayInChinese}";
+
+            string key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (_restDates.Contains(key))
+            {
+                return $"{lunarText} · 法定节假日";
+            }
+
+            if (_workDates.Contains(key))
+            {
+                return $"{lunarText} · 调休工作日";
+            }
+
+            if (!_coveredYears.Contains(date.Year))
+            {
+                Lunar.Holiday? holiday = HolidayUtil.GetHoliday(date.Year, date.Month, date.Day);
+                if (holiday is not null)
+                {
+                    string tag = holiday.Work ? "调休工作日" : "法定节假日";
+                    return $"{lunarText} · {tag}";
+                }
+            }
+
+            return lunarText;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
 }

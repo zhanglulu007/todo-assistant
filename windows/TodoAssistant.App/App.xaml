@@ -2,29 +2,325 @@
 <Application
     x:Class="TodoAssistant.App.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:conv="using:TodoAssistant.App.Converters">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <Style x:Key="CardBorderStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <!-- Complete Light / Dark / Default / HighContrast Design System ThemeDictionaries -->
+            <ResourceDictionary.ThemeDictionaries>
+                <!-- Light Mode (iOS 18 / Fluent 2) -->
+                <ResourceDictionary x:Key="Light">
+                    <!-- Surfaces -->
+                    <SolidColorBrush x:Key="AppCanvasBrush" Color="#F2F2F7" />
+                    <SolidColorBrush x:Key="CardSurfaceBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="CardElevatedBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="InputFillBrush" Color="#EFEFF4" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="#0F000000" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="#1F3C3C43" />
+                    <SolidColorBrush x:Key="CardHoverBrush" Color="#0A000000" />
+
+                    <!-- Typography Hierarchy -->
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1C1C1E" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#636366" />
+                    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#8E8E93" />
+                    <SolidColorBrush x:Key="TextDisabledBrush" Color="#C7C7CC" />
+
+                    <!-- Semantic Accents & Soft Pills -->
+                    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#007AFF" />
+                    <SolidColorBrush x:Key="AccentSoftBgBrush" Color="#E8F2FF" />
+                    <SolidColorBrush x:Key="AccentSoftFgBrush" Color="#005FCC" />
+
+                    <SolidColorBrush x:Key="DangerPrimaryBrush" Color="#FF3B30" />
+                    <SolidColorBrush x:Key="DangerSoftBgBrush" Color="#FFECEB" />
+                    <SolidColorBrush x:Key="DangerSoftFgBrush" Color="#C81E1E" />
+                    <SolidColorBrush x:Key="DangerBorderBrush" Color="#59FF3B30" />
+
+                    <SolidColorBrush x:Key="WarningPrimaryBrush" Color="#FF9500" />
+                    <SolidColorBrush x:Key="WarningSoftBgBrush" Color="#FFF3E0" />
+                    <SolidColorBrush x:Key="WarningSoftFgBrush" Color="#B85C00" />
+
+                    <SolidColorBrush x:Key="SuccessPrimaryBrush" Color="#34C759" />
+                    <SolidColorBrush x:Key="SuccessSoftBgBrush" Color="#EAF8EE" />
+                    <SolidColorBrush x:Key="SuccessSoftFgBrush" Color="#1E8E3E" />
+
+                    <SolidColorBrush x:Key="AiAccentBrush" Color="#5856D6" />
+                    <SolidColorBrush x:Key="AiSoftBgBrush" Color="#EFEFFE" />
+                    <SolidColorBrush x:Key="AiSoftFgBrush" Color="#4341B5" />
+                </ResourceDictionary>
+
+                <!-- Dark Mode (iOS 18 Dark / Windows 11 Mica) -->
+                <ResourceDictionary x:Key="Dark">
+                    <!-- Surfaces -->
+                    <SolidColorBrush x:Key="AppCanvasBrush" Color="#111114" />
+                    <SolidColorBrush x:Key="CardSurfaceBrush" Color="#1C1C1E" />
+                    <SolidColorBrush x:Key="CardElevatedBrush" Color="#2C2C2E" />
+                    <SolidColorBrush x:Key="InputFillBrush" Color="#2C2C2E" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="#17FFFFFF" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="#59545458" />
+                    <SolidColorBrush x:Key="CardHoverBrush" Color="#14FFFFFF" />
+
+                    <!-- Typography Hierarchy -->
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F7" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#98989F" />
+                    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#6E6E73" />
+                    <SolidColorBrush x:Key="TextDisabledBrush" Color="#48484A" />
+
+                    <!-- Semantic Accents & Soft Pills -->
+                    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#0A84FF" />
+                    <SolidColorBrush x:Key="AccentSoftBgBrush" Color="#132842" />
+                    <SolidColorBrush x:Key="AccentSoftFgBrush" Color="#5AC8FA" />
+
+                    <SolidColorBrush x:Key="DangerPrimaryBrush" Color="#FF453A" />
+                    <SolidColorBrush x:Key="DangerSoftBgBrush" Color="#3A1918" />
+                    <SolidColorBrush x:Key="DangerSoftFgBrush" Color="#FF6961" />
+                    <SolidColorBrush x:Key="DangerBorderBrush" Color="#66FF453A" />
+
+                    <SolidColorBrush x:Key="WarningPrimaryBrush" Color="#FF9F0A" />
+                    <SolidColorBrush x:Key="WarningSoftBgBrush" Color="#382812" />
+                    <SolidColorBrush x:Key="WarningSoftFgBrush" Color="#FFB340" />
+
+                    <SolidColorBrush x:Key="SuccessPrimaryBrush" Color="#30D158" />
+                    <SolidColorBrush x:Key="SuccessSoftBgBrush" Color="#14331E" />
+                    <SolidColorBrush x:Key="SuccessSoftFgBrush" Color="#5DE27B" />
+
+                    <SolidColorBrush x:Key="AiAccentBrush" Color="#5E5CE6" />
+                    <SolidColorBrush x:Key="AiSoftBgBrush" Color="#222142" />
+                    <SolidColorBrush x:Key="AiSoftFgBrush" Color="#9E9CF8" />
+                </ResourceDictionary>
+
+                <!-- Default (WinUI 3 convention: matches Dark) -->
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="AppCanvasBrush" Color="#111114" />
+                    <SolidColorBrush x:Key="CardSurfaceBrush" Color="#1C1C1E" />
+                    <SolidColorBrush x:Key="CardElevatedBrush" Color="#2C2C2E" />
+                    <SolidColorBrush x:Key="InputFillBrush" Color="#2C2C2E" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="#17FFFFFF" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="#59545458" />
+                    <SolidColorBrush x:Key="CardHoverBrush" Color="#14FFFFFF" />
+
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F7" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#98989F" />
+                    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#6E6E73" />
+                    <SolidColorBrush x:Key="TextDisabledBrush" Color="#48484A" />
+
+                    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#0A84FF" />
+                    <SolidColorBrush x:Key="AccentSoftBgBrush" Color="#132842" />
+                    <SolidColorBrush x:Key="AccentSoftFgBrush" Color="#5AC8FA" />
+
+                    <SolidColorBrush x:Key="DangerPrimaryBrush" Color="#FF453A" />
+                    <SolidColorBrush x:Key="DangerSoftBgBrush" Color="#3A1918" />
+                    <SolidColorBrush x:Key="DangerSoftFgBrush" Color="#FF6961" />
+                    <SolidColorBrush x:Key="DangerBorderBrush" Color="#66FF453A" />
+
+                    <SolidColorBrush x:Key="WarningPrimaryBrush" Color="#FF9F0A" />
+                    <SolidColorBrush x:Key="WarningSoftBgBrush" Color="#382812" />
+                    <SolidColorBrush x:Key="WarningSoftFgBrush" Color="#FFB340" />
+
+                    <SolidColorBrush x:Key="SuccessPrimaryBrush" Color="#30D158" />
+                    <SolidColorBrush x:Key="SuccessSoftBgBrush" Color="#14331E" />
+                    <SolidColorBrush x:Key="SuccessSoftFgBrush" Color="#5DE27B" />
+
+                    <SolidColorBrush x:Key="AiAccentBrush" Color="#5E5CE6" />
+                    <SolidColorBrush x:Key="AiSoftBgBrush" Color="#222142" />
+                    <SolidColorBrush x:Key="AiSoftFgBrush" Color="#9E9CF8" />
+                </ResourceDictionary>
+
+                <!-- High Contrast Accessibility Theme -->
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="AppCanvasBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="CardSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="CardElevatedBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="InputFillBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="DividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="CardHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="TextTertiaryBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+                    <SolidColorBrush x:Key="TextDisabledBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+
+                    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="AccentSoftBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="AccentSoftFgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+
+                    <SolidColorBrush x:Key="DangerPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="DangerSoftBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="DangerSoftFgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="DangerBorderBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+
+                    <SolidColorBrush x:Key="WarningPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="WarningSoftBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="WarningSoftFgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+
+                    <SolidColorBrush x:Key="SuccessPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="SuccessSoftBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="SuccessSoftFgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+
+                    <SolidColorBrush x:Key="AiAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="AiSoftBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="AiSoftFgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- Dialog Width Override for Clean 2-Column Pickers -->
+            <x:Double x:Key="ContentDialogMaxWidth">620</x:Double>
+
+            <!-- Value Converters -->
+            <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
+            <conv:InverseBoolConverter x:Key="InverseBool" />
+            <conv:NonEmptyStringToVisibilityConverter x:Key="NonEmptyToVis" />
+
+            <!-- Grouped Card Styles -->
+            <Style x:Key="IosGroupedCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="18,16" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="18,14" />
+            </Style>
+
+            <Style x:Key="IosGroupedContainerStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+
+            <Style x:Key="IosElevatedCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardElevatedBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="14,12" />
+            </Style>
+
+            <Style x:Key="IosDangerCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource DangerBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="18,14" />
+            </Style>
+
+            <!-- Legacy Alias Mapped to Modern Grouped Card -->
+            <Style x:Key="CardBorderStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="18,14" />
+            </Style>
+
+            <!-- Typography Styles -->
+            <Style x:Key="IosPageTitleStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="28" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="LineHeight" Value="34" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+            </Style>
+
+            <Style x:Key="IosSectionHeaderStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="LineHeight" Value="20" />
+                <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
             </Style>
 
             <Style x:Key="SectionTitleTextStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontSize" Value="15" />
                 <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+            </Style>
+
+            <Style x:Key="IosItemTitleStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="LineHeight" Value="22" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                <Setter Property="MaxLines" Value="2" />
+            </Style>
+
+            <Style x:Key="IosBodySecondaryStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="13.5" />
+                <Setter Property="LineHeight" Value="20" />
+                <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+
+            <Style x:Key="IosCaptionStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
             </Style>
 
             <Style x:Key="CaptionSecondaryTextStyle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="12" />
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+            </Style>
+
+            <Style x:Key="IosTimerHeroStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="32" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+            </Style>
+
+            <!-- Pills, Segmented Controls & Compact Icon Buttons -->
+            <Style x:Key="IosPillBorderStyle" TargetType="Border">
+                <Setter Property="CornerRadius" Value="999" />
+                <Setter Property="Padding" Value="9,3" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+
+            <Style x:Key="IosSegmentedContainerStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource InputFillBrush}" />
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="Padding" Value="3" />
+            </Style>
+
+            <Style x:Key="IosSubtleIconButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="7,6" />
+                <Setter Property="MinWidth" Value="32" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+            </Style>
+
+            <Style x:Key="IosCircleCheckButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="34" />
+                <Setter Property="Height" Value="34" />
+                <Setter Property="MinWidth" Value="34" />
+                <Setter Property="MinHeight" Value="34" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="999" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="{ThemeResource AccentPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="2" />
+            </Style>
+
+            <Style x:Key="IosChipButtonStyle" TargetType="Button">
+                <Setter Property="CornerRadius" Value="999" />
+                <Setter Property="Padding" Value="12,5" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Background" Value="{ThemeResource InputFillBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+            </Style>
+
+            <Style x:Key="IosChipToggleStyle" TargetType="ToggleButton">
+                <Setter Property="CornerRadius" Value="999" />
+                <Setter Property="Padding" Value="12,5" />
+                <Setter Property="FontSize" Value="12.5" />
             </Style>
         </ResourceDictionary>
     </Application.Resources>

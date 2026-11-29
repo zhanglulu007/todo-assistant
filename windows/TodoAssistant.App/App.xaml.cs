@@ -37,6 +37,34 @@ public partial class App : Application
 
     public static void ShowQuickAddGlobal() => s_current?.ShowQuickAddWindow();
 
+    public static ElementTheme ParseElementTheme(string? themeMode) =>
+        (themeMode?.Trim().ToLowerInvariant()) switch
+        {
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+
+    public static void ApplyThemeToWindows(string? themeMode) => s_current?.ApplyThemeInternal(themeMode);
+
+    private void ApplyThemeInternal(string? themeMode)
+    {
+        ElementTheme theme = ParseElementTheme(themeMode);
+        if (_host is null)
+        {
+            _mainWindow?.ApplyTheme(theme);
+            _quickAddWindow?.ApplyTheme(theme);
+            return;
+        }
+
+        DiagnosticsState diagnostics = Services.GetRequiredService<DiagnosticsState>();
+        diagnostics.RunOnUi(() =>
+        {
+            _mainWindow?.ApplyTheme(theme);
+            _quickAddWindow?.ApplyTheme(theme);
+        });
+    }
+
     public App()
     {
         s_current = this;
@@ -99,6 +127,7 @@ public partial class App : Application
 
             // Create main window immediately and activate FIRST before H.NotifyIcon / async background work.
             _mainWindow = new MainWindow(diagnostics, powerMonitor);
+            _mainWindow.ApplyTheme(ParseElementTheme(settings.ThemeMode));
             _mainWindow.ClosingToTrayRequested += () =>
             {
                 if (_isExiting)
@@ -150,7 +179,11 @@ public partial class App : Application
             _repoDataChangedHandler = (_, _) => _ = RefreshTrayTimerTemplatesAsync();
             repository.DataChanged += _repoDataChangedHandler;
 
-            _settingsSavedHandler = (_, updated) => trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
+            _settingsSavedHandler = (_, updated) =>
+            {
+                trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
+                ApplyThemeToWindows(updated.ThemeMode);
+            };
             settingsStore.SettingsSaved += _settingsSavedHandler;
 
             _ = RefreshTrayTimerTemplatesAsync();
@@ -213,6 +246,7 @@ public partial class App : Application
             AppSettings settings = Services.GetRequiredService<AppSettings>();
             AiAssistantService aiService = Services.GetRequiredService<AiAssistantService>();
             var win = new QuickAddWindow(repo, settings, aiService);
+            win.ApplyTheme(ParseElementTheme(settings.ThemeMode));
             win.Closed += (_, _) => _quickAddWindow = null;
             _quickAddWindow = win;
             win.FocusInputAndBringToFront();

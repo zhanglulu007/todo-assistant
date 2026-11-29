@@ -28,6 +28,27 @@ public sealed class PersistenceTests : IDisposable
         AppSettings second = store.LoadOrCreate();
         Assert.Equal(first.DeviceId, second.DeviceId);
         Assert.Equal(first.DeviceName, second.DeviceName);
+        Assert.Equal("system", second.ThemeMode);
+    }
+
+    [Fact]
+    public void SettingsStore_PersistsAndNormalizesThemeMode()
+    {
+        var store = new SettingsStore(_tempDir);
+        AppSettings settings = store.LoadOrCreate();
+        Assert.Equal("system", settings.ThemeMode);
+
+        settings.ThemeMode = "dark";
+        store.Save(settings);
+        Assert.Equal("dark", store.LoadOrCreate().ThemeMode);
+
+        settings.ThemeMode = "LIGHT";
+        store.Save(settings);
+        Assert.Equal("light", store.LoadOrCreate().ThemeMode);
+
+        settings.ThemeMode = "invalid_value";
+        store.Save(settings);
+        Assert.Equal("system", store.LoadOrCreate().ThemeMode);
     }
 
     [Fact]

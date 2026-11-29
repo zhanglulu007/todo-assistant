@@ -2,12 +2,17 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using TodoAssistant.App.Controls;
+using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
 using Windows.System;
+using Windows.UI.Text;
 
 namespace TodoAssistant.App.Views;
 
@@ -23,8 +28,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
         "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"
     ];
 
-    private static readonly string[] TagPalette =
-        ["#2563EB", "#059669", "#D97706", "#DC2626", "#7C3AED", "#0891B2", "#DB2777"];
+    private static readonly HashSet<int> PresetLeadMinutes = [4320, 1440, 120, 30];
 
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
@@ -32,6 +36,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
     private readonly List<SubtaskItem> _subtasks = [];
     private readonly List<TagItem> _allTags = [];
     private readonly HashSet<string> _selectedTagIds = new(StringComparer.Ordinal);
+    private readonly List<int> _customLeadReminders = [];
     private bool _isInitializing = true;
     private bool _userChangedAckMode;
 
@@ -63,7 +68,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
         }
 
         _isInitializing = false;
-        UpdateVisibleTriggerPanel();
+        UpdateVisibleTriggerPanel(animate: false);
         UpdateRRulePanelsAndPreview();
         UpdateNagPanelVisibility();
     }
@@ -154,7 +159,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
     private void PopulateFromExisting(TaskItem task)
     {
-        Title = "编辑待办";
+        Title = task.TriggerType == TriggerType.Timer ? "编辑计时模板" : "编辑待办";
         TitleBox.Text = task.Title;
         NotesBox.Text = task.Notes;
         TriggerTypeCombo.SelectedIndex = TriggerTypeToIndex(task.TriggerType);
@@ -184,11 +189,24 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
         DeadlineDatePicker.Date = dueLocal;
         DeadlineTimePicker.Time = new TimeSpan(dueLocal.Hour, dueLocal.Minute, 0);
-        var leads = new HashSet<int>(task.GetLeadReminders());
-        Lead3DaysCheck.IsChecked = leads.Contains(4320);
-        Lead1DayCheck.IsChecked = leads.Contains(1440);
-        Lead2HoursCheck.IsChecked = leads.Contains(120);
-        Lead30MinCheck.IsChecked = leads.Contains(30);
+
+        // Preserve both preset lead reminders and custom non-preset lead reminders (zero data loss).
+        IReadOnlyList<int> allLeads = task.GetLeadReminders();
+        var leadSet = new HashSet<int>(allLeads);
+        Lead3DaysCheck.IsChecked = leadSet.Contains(4320);
+        Lead1DayCheck.IsChecked = leadSet.Contains(1440);
+        Lead2HoursCheck.IsChecked = leadSet.Contains(120);
+        Lead30MinCheck.IsChecked = leadSet.Contains(30);
+
+        _customLeadReminders.Clear();
+        foreach (int lead in allLeads)
+        {
+            if (!PresetLeadMinutes.Contains(lead))
+            {
+                _customLeadReminders.Add(lead);
+            }
+        }
+        RebuildCustomLeadChips();
 
         LunarMonthCombo.SelectedIndex = Math.Clamp((task.LunarMonth ?? 1) - 1, 0, 11);
         LunarDayCombo.SelectedIndex = Math.Clamp((task.LunarDay ?? 1) - 1, 0, 29);
@@ -221,7 +239,48 @@ public sealed partial class TaskEditorDialog : ContentDialog
         RebuildSubtasksUi();
 
         DangerZonePanel.Visibility = Visibility.Visible;
-        ArchiveButton.Content = task.Archived ? "取消归档" : "归档任务";
+        ArchiveButton.Content = task.Archived ? "恢复任务" : "归档任务";
+    }
+
+    private void RebuildCustomLeadChips()
+    {
+        CustomLeadRemindersPanel.Children.Clear();
+        CustomLeadsContainer.Visibility = _customLeadReminders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (int leadMin in _customLeadReminders.ToList())
+        {
+            int captured = leadMin;
+            var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            label.Children.Add(new TextBlock
+            {
+                Text = $"提前 {TaskSummaryFormatter.FormatLeadShort(captured)}",
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            label.Children.Add(new FontIcon
+            {
+                Glyph = "\uE711",
+                FontSize = 10,
+                Opacity = 0.7,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var chipBtn = new Button
+            {
+                Content = label,
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(10, 4, 10, 4),
+                Background = ThemeResourceLookup.GetBrush(this, "AccentSoftBgBrush"),
+                Foreground = ThemeResourceLookup.GetBrush(this, "AccentSoftFgBrush"),
+                BorderThickness = new Thickness(0)
+            };
+            chipBtn.Click += (_, _) =>
+            {
+                _customLeadReminders.Remove(captured);
+                RebuildCustomLeadChips();
+            };
+            CustomLeadRemindersPanel.Children.Add(chipBtn);
+        }
     }
 
     private void PopulateRRuleControls(string rrule)
@@ -252,13 +311,12 @@ public sealed partial class TaskEditorDialog : ContentDialog
             RRuleCountBox.Value = Math.Max(0, count);
         }
 
-        // If advanced clauses (UNTIL, WKST, ordinal BYDAY like 1MO) exist, open in custom mode to preserve exact rule.
         bool hasAdvanced = parts.ContainsKey("UNTIL") || parts.ContainsKey("WKST") ||
             (parts.TryGetValue("BYDAY", out string? bd) && bd.Any(char.IsDigit));
 
         if (hasAdvanced)
         {
-            RRulePresetCombo.SelectedIndex = 4; // custom
+            RRulePresetCombo.SelectedIndex = 4;
             RRuleCustomBox.Text = upper;
             return;
         }
@@ -316,10 +374,10 @@ public sealed partial class TaskEditorDialog : ContentDialog
             AckModeCombo.SelectedIndex = 1; // Timer defaults to confirm per spec
         }
 
-        UpdateVisibleTriggerPanel();
+        UpdateVisibleTriggerPanel(animate: true);
     }
 
-    private void UpdateVisibleTriggerPanel()
+    private void UpdateVisibleTriggerPanel(bool animate)
     {
         TriggerType type = GetSelectedTriggerType();
 
@@ -333,6 +391,26 @@ public sealed partial class TaskEditorDialog : ContentDialog
         InboxPanel.Visibility = type == TriggerType.Inbox ? Visibility.Visible : Visibility.Collapsed;
 
         PolicyPanel.Visibility = type == TriggerType.Inbox ? Visibility.Collapsed : Visibility.Visible;
+
+        bool showCalendarSync = type is not TriggerType.Inbox and not TriggerType.Timer;
+        CalendarModeCombo.Visibility = showCalendarSync ? Visibility.Visible : Visibility.Collapsed;
+        CalendarModeColumn.Width = showCalendarSync ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+
+        if (animate)
+        {
+            UIElement activePanel = type switch
+            {
+                TriggerType.Once => OncePanel,
+                TriggerType.RRule => RRulePanel,
+                TriggerType.Interval => IntervalPanel,
+                TriggerType.Timer => TimerPanel,
+                TriggerType.Deadline => DeadlinePanel,
+                TriggerType.Lunar => LunarPanel,
+                TriggerType.Workday => WorkdayPanel,
+                _ => InboxPanel
+            };
+            MotionHelper.AnimateFadeSlideIn(activePanel, offsetY: 8, durationMs: 180);
+        }
     }
 
     private void RRulePresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -360,8 +438,25 @@ public sealed partial class TaskEditorDialog : ContentDialog
         RRuleMonthDayBox.IsEnabled = RRuleLastDayCheck.IsChecked != true;
 
         string built = BuildRRuleString();
-        RRulePreviewText.Text = string.IsNullOrEmpty(built) ? string.Empty : $"规则预览：RRULE:{built}";
+        if (idx == 1 && !HasAnyWeekdayChecked())
+        {
+            RRulePreviewText.Text = "请至少选择一个重复星期";
+        }
+        else if (string.IsNullOrWhiteSpace(built))
+        {
+            RRulePreviewText.Text = "请输入有效的自定义重复表达式";
+        }
+        else
+        {
+            string human = TaskSummaryFormatter.FormatRRuleSummary(built);
+            RRulePreviewText.Text = $"重复规律：{human}";
+        }
     }
+
+    private bool HasAnyWeekdayChecked() =>
+        DayMo.IsChecked == true || DayTu.IsChecked == true || DayWe.IsChecked == true ||
+        DayTh.IsChecked == true || DayFr.IsChecked == true || DaySa.IsChecked == true ||
+        DaySu.IsChecked == true;
 
     private string BuildRRuleString()
     {
@@ -461,7 +556,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
     private void AddSubtaskButton_Click(object sender, RoutedEventArgs e) => AddPendingSubtask();
 
-    private void NewSubtaskBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void NewSubtaskBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter)
         {
@@ -492,22 +587,41 @@ public sealed partial class TaskEditorDialog : ContentDialog
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            var labelText = new TextBlock
+            {
+                Text = item.Title,
+                TextWrapping = TextWrapping.Wrap,
+                TextDecorations = item.Done ? TextDecorations.Strikethrough : TextDecorations.None,
+                Opacity = item.Done ? 0.52 : 1.0
+            };
+
             var cb = new CheckBox
             {
-                Content = item.Title,
+                Content = labelText,
                 IsChecked = item.Done,
                 MinWidth = 0
             };
-            cb.Checked += (_, _) => _subtasks[capturedIndex] = _subtasks[capturedIndex] with { Done = true };
-            cb.Unchecked += (_, _) => _subtasks[capturedIndex] = _subtasks[capturedIndex] with { Done = false };
+            cb.Checked += (_, _) =>
+            {
+                _subtasks[capturedIndex] = _subtasks[capturedIndex] with { Done = true };
+                labelText.TextDecorations = TextDecorations.Strikethrough;
+                labelText.Opacity = 0.52;
+            };
+            cb.Unchecked += (_, _) =>
+            {
+                _subtasks[capturedIndex] = _subtasks[capturedIndex] with { Done = false };
+                labelText.TextDecorations = TextDecorations.None;
+                labelText.Opacity = 1.0;
+            };
             Grid.SetColumn(cb, 0);
 
             var delBtn = new Button
             {
-                Content = "移除",
-                FontSize = 12,
-                Padding = new Thickness(8, 2, 8, 2)
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 11 },
+                Style = Application.Current.Resources["IosSubtleIconButtonStyle"] as Style,
+                VerticalAlignment = VerticalAlignment.Center
             };
+            ToolTipService.SetToolTip(delBtn, "移除子任务");
             delBtn.Click += (_, _) =>
             {
                 _subtasks.RemoveAt(capturedIndex);
@@ -527,7 +641,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
     private void AddTagButton_Click(object sender, RoutedEventArgs e) => _ = CreateAndSelectTagAsync();
 
-    private void NewTagBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void NewTagBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter)
         {
@@ -543,7 +657,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
         try
         {
-            string color = TagPalette[_allTags.Count % TagPalette.Length];
+            string color = TagBadgeItem.Palette[_allTags.Count % TagBadgeItem.Palette.Length];
             TagItem tag = await _repository.CreateOrGetTagAsync(name, color);
             if (_allTags.All(t => t.Id != tag.Id))
             {
@@ -569,7 +683,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
             {
                 Text = "暂无标签，可在下方快速新建",
                 FontSize = 12,
-                Opacity = 0.65
+                Foreground = ThemeResourceLookup.GetBrush(this, "TextTertiaryBrush")
             });
             return;
         }
@@ -577,12 +691,33 @@ public sealed partial class TaskEditorDialog : ContentDialog
         foreach (TagItem tag in _allTags)
         {
             string tagId = tag.Id;
+            var dot = new Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = new SolidColorBrush(TagBadgeItem.ParseColorOrDefault(tag.ColorHex)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var contentPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            contentPanel.Children.Add(dot);
+            contentPanel.Children.Add(new TextBlock
+            {
+                Text = tag.Name,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
             var tb = new ToggleButton
             {
-                Content = $"#{tag.Name}",
+                Content = contentPanel,
                 IsChecked = _selectedTagIds.Contains(tagId),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 12
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(10, 4, 10, 4)
             };
             tb.Checked += (_, _) => _selectedTagIds.Add(tagId);
             tb.Unchecked += (_, _) => _selectedTagIds.Remove(tagId);
@@ -591,7 +726,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
     }
 
     // =========================================================================
-    // Save / Archive / Delete
+    // Save / Archive / Delete (Non-mutating draft + Inline Flyout Delete Confirm)
     // =========================================================================
 
     private async void ContentDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
@@ -612,83 +747,102 @@ public sealed partial class TaskEditorDialog : ContentDialog
             string tzId = _existingTask?.Timezone ?? TimeZoneHelper.GetDefaultIanaTimeZoneId();
             TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(tzId);
 
-            TaskItem target = _existingTask ?? new TaskItem();
-            target.Title = title;
-            target.Notes = NotesBox.Text?.Trim() ?? string.Empty;
-            target.TriggerType = trigger;
-            target.Timezone = tzId;
+            // Build a detached draft copy so failed validation or DB error never mutates _existingTask in memory.
+            TaskItem draft = _existingTask is null
+                ? new TaskItem()
+                : new TaskItem
+                {
+                    Id = _existingTask.Id,
+                    Archived = _existingTask.Archived,
+                    CreatedAtMs = _existingTask.CreatedAtMs,
+                    UpdatedAtMs = _existingTask.UpdatedAtMs,
+                    Hlc = _existingTask.Hlc,
+                    Deleted = _existingTask.Deleted,
+                    LocalSeq = _existingTask.LocalSeq
+                };
 
-            // Reset trigger-specific fields before setting current trigger values.
-            target.RRule = null;
-            target.IntervalDays = null;
-            target.TimerMinutes = null;
-            target.DueAtMs = null;
-            target.TimeOfDayMinutes = null;
-            target.LeadRemindersJson = "[]";
-            target.LunarMonth = null;
-            target.LunarDay = null;
-            target.LunarIsLeap = false;
+            draft.Title = title;
+            draft.Notes = NotesBox.Text?.Trim() ?? string.Empty;
+            draft.TriggerType = trigger;
+            draft.Timezone = tzId;
+
+            draft.RRule = null;
+            draft.IntervalDays = null;
+            draft.TimerMinutes = null;
+            draft.DueAtMs = null;
+            draft.TimeOfDayMinutes = null;
+            draft.LeadRemindersJson = "[]";
+            draft.LunarMonth = null;
+            draft.LunarDay = null;
+            draft.LunarIsLeap = false;
 
             switch (trigger)
             {
                 case TriggerType.Once:
-                    target.DueAtMs = CombineDateAndTime(OnceDatePicker.Date, OnceTimePicker.Time, tz);
+                    draft.DueAtMs = CombineDateAndTime(OnceDatePicker.Date, OnceTimePicker.Time, tz);
                     break;
 
                 case TriggerType.RRule:
                 {
-                    string rule = BuildRRuleString();
-                    if (string.IsNullOrWhiteSpace(rule))
+                    if (RRulePresetCombo.SelectedIndex == 1 && !HasAnyWeekdayChecked())
                     {
-                        ShowError("请输入有效的 RRULE 重复规则。");
+                        ShowError("每周重复请至少选择一个星期。");
                         args.Cancel = true;
                         return;
                     }
 
-                    target.RRule = rule;
-                    target.DueAtMs = CombineDateAndTime(RRuleStartDatePicker.Date, RRuleTimePicker.Time, tz);
-                    target.TimeOfDayMinutes = RRuleTimePicker.Time.Hours * 60 + RRuleTimePicker.Time.Minutes;
+                    string rule = BuildRRuleString();
+                    if (!RecurrenceEngine.TryValidateRRule(rule, out string? ruleErr))
+                    {
+                        ShowError(ruleErr ?? "请输入有效的重复规则。");
+                        args.Cancel = true;
+                        return;
+                    }
+
+                    draft.RRule = rule;
+                    draft.DueAtMs = CombineDateAndTime(RRuleStartDatePicker.Date, RRuleTimePicker.Time, tz);
+                    draft.TimeOfDayMinutes = RRuleTimePicker.Time.Hours * 60 + RRuleTimePicker.Time.Minutes;
                     break;
                 }
 
                 case TriggerType.Interval:
-                    target.IntervalDays = double.IsNaN(IntervalDaysBox.Value) ? 1 : Math.Max(1, (int)Math.Round(IntervalDaysBox.Value));
-                    target.TimeOfDayMinutes = IntervalTimePicker.Time.Hours * 60 + IntervalTimePicker.Time.Minutes;
-                    target.DueAtMs = CombineDateAndTime(IntervalFirstDatePicker.Date, IntervalTimePicker.Time, tz);
+                    draft.IntervalDays = double.IsNaN(IntervalDaysBox.Value) ? 1 : Math.Max(1, (int)Math.Round(IntervalDaysBox.Value));
+                    draft.TimeOfDayMinutes = IntervalTimePicker.Time.Hours * 60 + IntervalTimePicker.Time.Minutes;
+                    draft.DueAtMs = CombineDateAndTime(IntervalFirstDatePicker.Date, IntervalTimePicker.Time, tz);
                     break;
 
                 case TriggerType.Timer:
-                    target.TimerMinutes = double.IsNaN(TimerMinutesBox.Value) ? 30 : Math.Max(1, (int)Math.Round(TimerMinutesBox.Value));
+                    draft.TimerMinutes = double.IsNaN(TimerMinutesBox.Value) ? 30 : Math.Max(1, (int)Math.Round(TimerMinutesBox.Value));
                     break;
 
                 case TriggerType.Deadline:
                 {
-                    target.DueAtMs = CombineDateAndTime(DeadlineDatePicker.Date, DeadlineTimePicker.Time, tz);
-                    var leads = new List<int>();
+                    draft.DueAtMs = CombineDateAndTime(DeadlineDatePicker.Date, DeadlineTimePicker.Time, tz);
+                    var leads = new List<int>(_customLeadReminders);
                     if (Lead3DaysCheck.IsChecked == true) leads.Add(4320);
                     if (Lead1DayCheck.IsChecked == true) leads.Add(1440);
                     if (Lead2HoursCheck.IsChecked == true) leads.Add(120);
                     if (Lead30MinCheck.IsChecked == true) leads.Add(30);
-                    target.SetLeadReminders(leads);
+                    draft.SetLeadReminders(leads);
                     break;
                 }
 
                 case TriggerType.Lunar:
-                    target.LunarMonth = Math.Clamp(LunarMonthCombo.SelectedIndex + 1, 1, 12);
-                    target.LunarDay = Math.Clamp(LunarDayCombo.SelectedIndex + 1, 1, 30);
-                    target.LunarIsLeap = LunarLeapCheck.IsChecked == true;
-                    target.TimeOfDayMinutes = LunarTimePicker.Time.Hours * 60 + LunarTimePicker.Time.Minutes;
+                    draft.LunarMonth = Math.Clamp(LunarMonthCombo.SelectedIndex + 1, 1, 12);
+                    draft.LunarDay = Math.Clamp(LunarDayCombo.SelectedIndex + 1, 1, 30);
+                    draft.LunarIsLeap = LunarLeapCheck.IsChecked == true;
+                    draft.TimeOfDayMinutes = LunarTimePicker.Time.Hours * 60 + LunarTimePicker.Time.Minutes;
                     break;
 
                 case TriggerType.Workday:
-                    target.TimeOfDayMinutes = WorkdayTimePicker.Time.Hours * 60 + WorkdayTimePicker.Time.Minutes;
+                    draft.TimeOfDayMinutes = WorkdayTimePicker.Time.Hours * 60 + WorkdayTimePicker.Time.Minutes;
                     break;
 
                 case TriggerType.Inbox:
                     break;
             }
 
-            target.AckMode = AckModeCombo.SelectedIndex switch
+            draft.AckMode = AckModeCombo.SelectedIndex switch
             {
                 1 => AckMode.Confirm,
                 2 => AckMode.Alarm,
@@ -697,25 +851,27 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
             int nagInterval = double.IsNaN(NagIntervalBox.Value) ? 10 : Math.Clamp((int)Math.Round(NagIntervalBox.Value), 1, 240);
             int nagMax = double.IsNaN(NagMaxCountBox.Value) ? 6 : Math.Clamp((int)Math.Round(NagMaxCountBox.Value), 0, 100);
-            target.SetNagPolicy(new NagPolicy(nagInterval, nagMax, 120));
+            draft.SetNagPolicy(new NagPolicy(nagInterval, nagMax, 120));
 
-            target.CalendarMode = CalendarModeCombo.SelectedIndex switch
-            {
-                0 => CalendarMode.Off,
-                2 => CalendarMode.Remind,
-                _ => CalendarMode.Display
-            };
+            draft.CalendarMode = trigger is TriggerType.Inbox or TriggerType.Timer
+                ? CalendarMode.Off
+                : CalendarModeCombo.SelectedIndex switch
+                {
+                    0 => CalendarMode.Off,
+                    2 => CalendarMode.Remind,
+                    _ => CalendarMode.Display
+                };
 
-            target.SetSubtasks(_subtasks);
+            draft.SetSubtasks(_subtasks);
 
             List<string> tagIds = _selectedTagIds.ToList();
             if (_existingTask is null)
             {
-                await _repository.CreateTaskAsync(target, tagIds);
+                await _repository.CreateTaskAsync(draft, tagIds);
             }
             else
             {
-                await _repository.UpdateTaskAsync(target, tagIds);
+                await _repository.UpdateTaskAsync(draft, tagIds);
             }
 
             WasSaved = true;
@@ -739,18 +895,29 @@ public sealed partial class TaskEditorDialog : ContentDialog
         Hide();
     }
 
-    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
+    private void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
         if (_existingTask is null) return;
-        await _repository.SoftDeleteTaskAsync(_existingTask.Id);
-        WasDeleted = true;
-        Hide();
+
+        // Inline Flyout confirmation (NEVER nest ContentDialog inside ContentDialog in WinUI 3!)
+        ConfirmFlyoutHelper.ShowDestructiveConfirm(
+            DeleteButton,
+            title: "确认删除此任务？",
+            description: $"将删除「{_existingTask.Title}」并同步到其他已配对设备。",
+            confirmText: "确认删除",
+            onConfirmedAsync: async () =>
+            {
+                await _repository.SoftDeleteTaskAsync(_existingTask.Id);
+                WasDeleted = true;
+                Hide();
+            });
     }
 
     private void ShowError(string message)
     {
         ValidationInfoBar.Message = message;
         ValidationInfoBar.IsOpen = true;
+        EditorScrollViewer.ChangeView(null, 0, null, disableAnimation: false);
     }
 
     private TriggerType GetSelectedTriggerType() => TriggerTypeCombo.SelectedIndex switch

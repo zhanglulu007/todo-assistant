@@ -3,40 +3,51 @@
     x:Class="TodoAssistant.App.Views.TodayPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:vm="using:TodoAssistant.App.ViewModels">
+    xmlns:controls="using:TodoAssistant.App.Controls"
+    xmlns:vm="using:TodoAssistant.App.ViewModels"
+    xmlns:views="using:TodoAssistant.App.Views"
+    Background="Transparent">
 
-    <ScrollViewer Padding="28,20,28,28">
-        <StackPanel Spacing="18" MaxWidth="920" HorizontalAlignment="Stretch">
+    <ScrollViewer Padding="28,24,28,36">
+        <StackPanel Spacing="20" MaxWidth="940" HorizontalAlignment="Stretch">
 
-            <!-- Header -->
-            <Grid>
-                <StackPanel Spacing="4">
-                    <TextBlock Text="今天" FontSize="28" FontWeight="SemiBold" />
+            <!-- Header with Solar + Lunar Date & Daily Progress Pill -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Spacing="5">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="今天" Style="{StaticResource IosPageTitleStyle}" VerticalAlignment="Center" />
+                        <controls:SemanticBadge
+                            Text="{x:Bind ViewModel.DailyProgressText, Mode=OneWay}"
+                            Tone="Success"
+                            ShowDot="True"
+                            Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasDailyProgress), Mode=OneWay}" />
+                    </StackPanel>
                     <TextBlock
                         Text="{x:Bind ViewModel.TodayDateHeader, Mode=OneWay}"
-                        Style="{StaticResource CaptionSecondaryTextStyle}"
-                        FontSize="13" />
+                        Style="{StaticResource IosBodySecondaryStyle}" />
                 </StackPanel>
 
                 <Button
-                    HorizontalAlignment="Right"
+                    Grid.Column="1"
                     VerticalAlignment="Center"
+                    CornerRadius="10"
+                    Padding="14,8"
                     Style="{StaticResource AccentButtonStyle}"
                     Click="NewTaskButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE710;" FontSize="13" />
-                        <TextBlock Text="新建待办" />
+                        <TextBlock Text="新建待办" FontWeight="SemiBold" />
                     </StackPanel>
                 </Button>
             </Grid>
 
-            <InfoBar
-                IsOpen="{x:Bind ViewModel.IsFeedbackOpen, Mode=TwoWay}"
-                Message="{x:Bind ViewModel.FeedbackMessage, Mode=OneWay}"
-                Severity="Informational" />
-
-            <!-- Quick-Add Bar -->
-            <Border Style="{StaticResource CardBorderStyle}" Padding="14,12">
+            <!-- Sleek Inline Quick-Add Bar -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="14,12">
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -47,16 +58,18 @@
                     <TextBox
                         x:Name="QuickAddInput"
                         Grid.Column="0"
+                        CornerRadius="8"
                         Text="{x:Bind ViewModel.QuickAddTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                        PlaceholderText="快速记录一条待办，按 Enter 保存（全局热键 Alt+Shift+Space）..."
+                        PlaceholderText="快速记录一条待办，按 Enter 保存（Ctrl+K 或 Alt+Shift+Space 呼出速记）..."
                         KeyDown="QuickAddInput_KeyDown" />
 
                     <ComboBox
                         Grid.Column="1"
+                        CornerRadius="8"
                         SelectedIndex="{x:Bind ViewModel.QuickAddPresetIndex, Mode=TwoWay}"
-                        Width="120">
-                        <ComboBoxItem Content="1小时后" />
-                        <ComboBoxItem Content="今晚 20:00" />
+                        Width="124">
+                        <ComboBoxItem Content="1 小时后" />
+                        <ComboBoxItem Content="{x:Bind ViewModel.TonightPresetLabel, Mode=OneWay}" />
                         <ComboBoxItem Content="明天 09:00" />
                         <ComboBoxItem Content="收件箱" />
                     </ComboBox>
@@ -64,16 +77,18 @@
                     <Button
                         Grid.Column="2"
                         Content="添加"
+                        CornerRadius="8"
                         Style="{StaticResource AccentButtonStyle}"
+                        IsEnabled="{x:Bind ViewModel.CanQuickAdd, Mode=OneWay}"
                         Command="{x:Bind ViewModel.QuickAddCommand}" />
                 </Grid>
             </Border>
 
-            <!-- Active Running Timers Strip -->
-            <StackPanel Spacing="10" Visibility="{x:Bind ViewModel.HasActiveTimers, Mode=OneWay}">
+            <!-- Active Running Timers Hero Strip -->
+            <StackPanel Spacing="10" Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasActiveTimers), Mode=OneWay}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <FontIcon Glyph="&#xE916;" FontSize="15" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                    <TextBlock Text="进行中的计时" Style="{StaticResource SectionTitleTextStyle}" />
+                    <controls:StatusDot Tone="Warning" DotSize="8" />
+                    <TextBlock Text="进行中的计时" Style="{StaticResource IosSectionHeaderStyle}" />
                 </StackPanel>
 
                 <ItemsRepeater ItemsSource="{x:Bind ViewModel.ActiveTimers}">
@@ -82,63 +97,102 @@
                     </ItemsRepeater.Layout>
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:ActiveTimerDisplayItem">
-                            <Border Style="{StaticResource CardBorderStyle}" Padding="16,12">
-                                <Grid RowSpacing="8" ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
+                            <Grid>
+                                <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,14">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
 
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
-                                        <TextBlock Text="{x:Bind Title}" FontSize="15" FontWeight="SemiBold" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="{x:Bind TargetTimeText}" Style="{StaticResource CaptionSecondaryTextStyle}" />
-                                            <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                        <!-- Circular Ring (Normal Warning vs Overdue Danger) -->
+                                        <Grid Grid.Column="0" Width="50" Height="50" VerticalAlignment="Center">
+                                            <ProgressRing
+                                                Width="50"
+                                                Height="50"
+                                                IsIndeterminate="False"
+                                                Minimum="0"
+                                                Maximum="100"
+                                                Value="{x:Bind ProgressPercent, Mode=OneWay}"
+                                                Foreground="{ThemeResource WarningPrimaryBrush}"
+                                                Background="{ThemeResource InputFillBrush}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToInverseVis(IsOverdue), Mode=OneWay}" />
+                                            <ProgressRing
+                                                Width="50"
+                                                Height="50"
+                                                IsIndeterminate="False"
+                                                Minimum="0"
+                                                Maximum="100"
+                                                Value="100"
+                                                Foreground="{ThemeResource DangerPrimaryBrush}"
+                                                Background="{ThemeResource DangerSoftBgBrush}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToVis(IsOverdue), Mode=OneWay}" />
+                                            <FontIcon
+                                                Glyph="&#xE916;"
+                                                FontSize="16"
+                                                Foreground="{ThemeResource WarningPrimaryBrush}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToInverseVis(IsOverdue), Mode=OneWay}"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" />
+                                            <FontIcon
+                                                Glyph="&#xE916;"
+                                                FontSize="16"
+                                                Foreground="{ThemeResource DangerPrimaryBrush}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToVis(IsOverdue), Mode=OneWay}"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" />
+                                        </Grid>
+
+                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource IosItemTitleStyle}" VerticalAlignment="Center" />
+                                                <controls:SemanticBadge Text="{x:Bind StatusText, Mode=OneWay}" Tone="{x:Bind StatusTone, Mode=OneWay}" ShowDot="True" />
+                                            </StackPanel>
+                                            <TextBlock Text="{x:Bind TargetTimeText}" Style="{StaticResource IosCaptionStyle}" />
                                         </StackPanel>
-                                    </StackPanel>
 
-                                    <TextBlock
-                                        Grid.Row="0"
-                                        Grid.Column="1"
-                                        Text="{x:Bind RemainingText, Mode=OneWay}"
-                                        FontFamily="Consolas"
-                                        FontSize="24"
-                                        FontWeight="SemiBold"
-                                        VerticalAlignment="Center" />
+                                        <!-- Tabular Countdown Readout (Normal vs Overdue Danger) -->
+                                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                                            <TextBlock
+                                                Text="{x:Bind RemainingText, Mode=OneWay}"
+                                                Style="{StaticResource IosTimerHeroStyle}"
+                                                FontSize="26"
+                                                Visibility="{x:Bind views:TodayPage.BoolToInverseVis(IsOverdue), Mode=OneWay}" />
+                                            <TextBlock
+                                                Text="{x:Bind RemainingText, Mode=OneWay}"
+                                                Style="{StaticResource IosTimerHeroStyle}"
+                                                FontSize="26"
+                                                Foreground="{ThemeResource DangerPrimaryBrush}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToVis(IsOverdue), Mode=OneWay}" />
+                                        </Grid>
 
-                                    <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Content="完成" Style="{StaticResource AccentButtonStyle}" Tag="{x:Bind}" Click="TimerDone_Click" />
-                                        <Button Content="+10分钟" Tag="{x:Bind}" Click="TimerSnooze10_Click" />
-                                    </StackPanel>
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button Content="+10分" CornerRadius="8" Tag="{x:Bind}" Click="TimerExtend10_Click" />
+                                            <Button Content="完成" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" Tag="{x:Bind}" Click="TimerDone_Click" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
 
-                                    <ProgressBar
-                                        Grid.Row="1"
-                                        Grid.ColumnSpan="3"
-                                        Minimum="0"
-                                        Maximum="100"
-                                        Value="{x:Bind ProgressPercent, Mode=OneWay}" />
-                                </Grid>
-                            </Border>
+                                <!-- Overdue Danger Accent Border Overlay -->
+                                <Border
+                                    CornerRadius="12"
+                                    BorderBrush="{ThemeResource DangerBorderBrush}"
+                                    BorderThickness="1.5"
+                                    IsHitTestVisible="False"
+                                    Visibility="{x:Bind views:TodayPage.BoolToVis(IsOverdue), Mode=OneWay}" />
+                            </Grid>
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
             </StackPanel>
 
             <!-- Overdue / Missed Section -->
-            <StackPanel Spacing="10" Visibility="{x:Bind ViewModel.HasOverdue, Mode=OneWay}">
+            <StackPanel Spacing="10" Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasOverdue), Mode=OneWay}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Border Background="#26DC2626" CornerRadius="10" Padding="8,2">
-                        <TextBlock
-                            Text="{x:Bind ViewModel.OverdueHeaderText, Mode=OneWay}"
-                            FontSize="13"
-                            FontWeight="SemiBold"
-                            Foreground="#DC2626" />
-                    </Border>
+                    <TextBlock Text="已过期 / 错过" Style="{StaticResource IosSectionHeaderStyle}" Foreground="{ThemeResource DangerSoftFgBrush}" VerticalAlignment="Center" />
+                    <controls:SemanticBadge Text="{x:Bind ViewModel.OverdueCountText, Mode=OneWay}" Tone="Danger" />
                 </StackPanel>
 
                 <ItemsRepeater ItemsSource="{x:Bind ViewModel.OverdueItems}">
@@ -147,154 +201,107 @@
                     </ItemsRepeater.Layout>
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
-                            <Border Style="{StaticResource CardBorderStyle}" BorderBrush="#66DC2626" Padding="14,12">
-                                <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <CheckBox
-                                        Grid.Column="0"
-                                        MinWidth="0"
-                                        VerticalAlignment="Top"
-                                        Margin="0,-2,0,0"
-                                        IsChecked="False"
-                                        Tag="{x:Bind}"
-                                        Click="OccurrenceCompleteCheck_Click" />
-
-                                    <StackPanel Grid.Column="1" Spacing="5">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="{x:Bind Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                            <Border Background="#26DC2626" CornerRadius="4" Padding="6,1" Visibility="{x:Bind HasStatusBadge}">
-                                                <TextBlock Text="{x:Bind StatusBadgeText}" FontSize="11" Foreground="#DC2626" />
-                                            </Border>
-                                        </StackPanel>
-
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="{x:Bind TimeSummaryText}" FontSize="12" Foreground="#DC2626" />
-                                            <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="6,1">
-                                                <TextBlock Text="{x:Bind TriggerBadgeText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </Border>
-                                            <Border Background="#222563EB" CornerRadius="4" Padding="6,1" Visibility="{x:Bind HasAckBadge}">
-                                                <TextBlock Text="{x:Bind AckBadgeText}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                            </Border>
-                                            <TextBlock Text="{x:Bind SubtaskProgressText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind HasSubtasks}" VerticalAlignment="Center" />
-                                        </StackPanel>
-
-                                        <!-- Inline tags -->
-                                        <ItemsRepeater ItemsSource="{x:Bind TagBadges}" Visibility="{x:Bind HasTags}">
-                                            <ItemsRepeater.Layout>
-                                                <StackLayout Orientation="Horizontal" Spacing="6" />
-                                            </ItemsRepeater.Layout>
-                                            <ItemsRepeater.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:TagBadgeItem">
-                                                    <Border Background="{x:Bind BackgroundBrush}" CornerRadius="4" Padding="6,1">
-                                                        <TextBlock Text="{x:Bind Name}" FontSize="11" Foreground="{x:Bind ForegroundBrush}" />
-                                                    </Border>
-                                                </DataTemplate>
-                                            </ItemsRepeater.ItemTemplate>
-                                        </ItemsRepeater>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Content="完成" Style="{StaticResource AccentButtonStyle}" Tag="{x:Bind}" Click="OccurrenceDoneBtn_Click" Padding="10,4" />
-                                        <Button Content="10分钟后" Tag="{x:Bind}" Click="OccurrenceSnooze10_Click" Padding="8,4" />
-                                        <Button Content="今晚" Tag="{x:Bind}" Click="OccurrenceSnoozeTonight_Click" Padding="8,4" />
-                                        <Button Content="跳过" Tag="{x:Bind}" Click="OccurrenceSkip_Click" Padding="8,4" />
-                                        <Button ToolTipService.ToolTip="编辑任务" Tag="{x:Bind}" Click="OccurrenceEdit_Click" Padding="8,4">
-                                            <FontIcon Glyph="&#xE70F;" FontSize="13" />
-                                        </Button>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsRepeater.ItemTemplate>
-                </ItemsRepeater>
-            </StackPanel>
-
-            <!-- Today Active Section -->
-            <StackPanel Spacing="10" Visibility="{x:Bind ViewModel.HasTodayActive, Mode=OneWay}">
-                <TextBlock Text="{x:Bind ViewModel.TodayActiveHeaderText, Mode=OneWay}" Style="{StaticResource SectionTitleTextStyle}" />
-
-                <ItemsRepeater ItemsSource="{x:Bind ViewModel.TodayActiveItems}">
-                    <ItemsRepeater.Layout>
-                        <StackLayout Spacing="8" />
-                    </ItemsRepeater.Layout>
-                    <ItemsRepeater.ItemTemplate>
-                        <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
-                            <Border Style="{StaticResource CardBorderStyle}" Padding="14,12">
+                            <Border Style="{StaticResource IosDangerCardStyle}" Padding="14,12">
                                 <StackPanel Spacing="8">
-                                    <Grid ColumnSpacing="12">
+                                    <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
-                                        <CheckBox
+                                        <controls:CircleCheckButton
                                             Grid.Column="0"
-                                            MinWidth="0"
+                                            Tone="{x:Bind CheckRingTone}"
                                             VerticalAlignment="Top"
                                             Margin="0,-2,0,0"
-                                            IsChecked="False"
+                                            ToolTipService.ToolTip="标记完成"
                                             Tag="{x:Bind}"
                                             Click="OccurrenceCompleteCheck_Click" />
 
-                                        <StackPanel Grid.Column="1" Spacing="5">
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <TextBlock Text="{x:Bind Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <Border Background="#22D97706" CornerRadius="4" Padding="6,1" Visibility="{x:Bind HasStatusBadge}">
-                                                    <TextBlock Text="{x:Bind StatusBadgeText}" FontSize="11" Foreground="#D97706" />
-                                                </Border>
+                                        <!-- Clickable Body Opens TaskEditorDialog -->
+                                        <Grid
+                                            Grid.Column="1"
+                                            Background="Transparent"
+                                            Tag="{x:Bind}"
+                                            Tapped="OccurrenceBody_Tapped">
+                                            <StackPanel Spacing="5">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource IosItemTitleStyle}" />
+
+                                                <TextBlock
+                                                    Text="{x:Bind Notes}"
+                                                    Visibility="{x:Bind views:TodayPage.BoolToVis(HasNotes)}"
+                                                    Style="{StaticResource IosCaptionStyle}"
+                                                    MaxLines="2"
+                                                    TextTrimming="CharacterEllipsis" />
+
+                                                <controls:FlowWrapPanel HorizontalSpacing="6" VerticalSpacing="5">
+                                                    <TextBlock
+                                                        Text="{x:Bind TimeSummaryText}"
+                                                        FontSize="12"
+                                                        FontWeight="SemiBold"
+                                                        Foreground="{ThemeResource DangerSoftFgBrush}"
+                                                        VerticalAlignment="Center" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind StatusBadgeText}"
+                                                        Tone="{x:Bind StatusTone}"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasStatusBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind TriggerBadgeText}"
+                                                        Tone="Neutral"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(ShowTriggerBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind AckBadgeText}"
+                                                        Tone="{x:Bind AckTone}"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasAckBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind SubtaskProgressText}"
+                                                        Tone="Neutral"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasSubtasks)}" />
+                                                </controls:FlowWrapPanel>
+
+                                                <ItemsRepeater ItemsSource="{x:Bind TagBadges}" Visibility="{x:Bind views:TodayPage.BoolToVis(HasTags)}">
+                                                    <ItemsRepeater.Layout>
+                                                        <StackLayout Orientation="Horizontal" Spacing="6" />
+                                                    </ItemsRepeater.Layout>
+                                                    <ItemsRepeater.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:TagBadgeItem">
+                                                            <Border Background="{x:Bind TintBrush}" CornerRadius="999" Padding="8,2">
+                                                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                                                    <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush}" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{x:Bind Name}" FontSize="11" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsRepeater.ItemTemplate>
+                                                </ItemsRepeater>
                                             </StackPanel>
+                                        </Grid>
 
-                                            <TextBlock
-                                                Text="{x:Bind Notes}"
-                                                Visibility="{x:Bind HasNotes}"
-                                                Style="{StaticResource CaptionSecondaryTextStyle}"
-                                                MaxLines="2"
-                                                TextTrimming="CharacterEllipsis" />
-
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <TextBlock Text="{x:Bind TimeSummaryText}" Style="{StaticResource CaptionSecondaryTextStyle}" VerticalAlignment="Center" />
-                                                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="6,1">
-                                                    <TextBlock Text="{x:Bind TriggerBadgeText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                </Border>
-                                                <Border Background="#222563EB" CornerRadius="4" Padding="6,1" Visibility="{x:Bind HasAckBadge}">
-                                                    <TextBlock Text="{x:Bind AckBadgeText}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                                </Border>
-                                                <TextBlock Text="{x:Bind SubtaskProgressText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind HasSubtasks}" VerticalAlignment="Center" />
-                                            </StackPanel>
-
-                                            <ItemsRepeater ItemsSource="{x:Bind TagBadges}" Visibility="{x:Bind HasTags}">
-                                                <ItemsRepeater.Layout>
-                                                    <StackLayout Orientation="Horizontal" Spacing="6" />
-                                                </ItemsRepeater.Layout>
-                                                <ItemsRepeater.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:TagBadgeItem">
-                                                        <Border Background="{x:Bind BackgroundBrush}" CornerRadius="4" Padding="6,1">
-                                                            <TextBlock Text="{x:Bind Name}" FontSize="11" Foreground="{x:Bind ForegroundBrush}" />
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsRepeater.ItemTemplate>
-                                            </ItemsRepeater>
-                                        </StackPanel>
-
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
-                                            <Button Content="10分钟后" Tag="{x:Bind}" Click="OccurrenceSnooze10_Click" Padding="8,4" />
-                                            <Button Content="1小时后" Tag="{x:Bind}" Click="OccurrenceSnooze60_Click" Padding="8,4" />
-                                            <Button Content="今晚" Tag="{x:Bind}" Click="OccurrenceSnoozeTonight_Click" Padding="8,4" />
-                                            <Button Content="跳过" Tag="{x:Bind}" Click="OccurrenceSkip_Click" Padding="8,4" />
-                                            <Button ToolTipService.ToolTip="编辑任务" Tag="{x:Bind}" Click="OccurrenceEdit_Click" Padding="8,4">
-                                                <FontIcon Glyph="&#xE70F;" FontSize="13" />
+                                        <!-- Decluttered Action Cluster: 稍后 ▾ + ··· -->
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                                            <Button
+                                                CornerRadius="8"
+                                                Padding="10,5"
+                                                Tag="{x:Bind}"
+                                                Click="OccurrenceSnoozeMenu_Click">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <TextBlock Text="稍后" FontSize="12.5" />
+                                                    <FontIcon Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                Style="{StaticResource IosSubtleIconButtonStyle}"
+                                                ToolTipService.ToolTip="更多操作"
+                                                Tag="{x:Bind}"
+                                                Click="OccurrenceMoreMenu_Click">
+                                                <FontIcon Glyph="&#xE712;" FontSize="14" />
                                             </Button>
                                         </StackPanel>
                                     </Grid>
 
-                                    <!-- Expandable Subtasks -->
-                                    <StackPanel Margin="32,0,0,0" Spacing="4" Visibility="{x:Bind HasSubtasks}">
+                                    <!-- Inline Subtasks (Unified With Today Active) -->
+                                    <StackPanel Margin="42,0,0,0" Spacing="2" Visibility="{x:Bind views:TodayPage.BoolToVis(HasSubtasks)}">
                                         <ItemsRepeater ItemsSource="{x:Bind SubtaskRows}">
                                             <ItemsRepeater.Layout>
                                                 <StackLayout Spacing="2" />
@@ -302,12 +309,17 @@
                                             <ItemsRepeater.ItemTemplate>
                                                 <DataTemplate x:DataType="vm:SubtaskRowItem">
                                                     <CheckBox
-                                                        Content="{x:Bind Title}"
                                                         IsChecked="{x:Bind Done}"
-                                                        FontSize="12"
-                                                        MinHeight="24"
+                                                        MinHeight="26"
+                                                        MinWidth="0"
                                                         Tag="{x:Bind}"
-                                                        Click="SubtaskCheck_Click" />
+                                                        Click="SubtaskCheck_Click">
+                                                        <TextBlock
+                                                            Text="{x:Bind Title}"
+                                                            FontSize="12.5"
+                                                            TextDecorations="{x:Bind TitleDecorations}"
+                                                            Opacity="{x:Bind TitleOpacity}" />
+                                                    </CheckBox>
                                                 </DataTemplate>
                                             </ItemsRepeater.ItemTemplate>
                                         </ItemsRepeater>
@@ -319,17 +331,234 @@
                 </ItemsRepeater>
             </StackPanel>
 
+            <!-- Today Active Section -->
+            <StackPanel Spacing="10" Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasTodayActive), Mode=OneWay}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="今日待办" Style="{StaticResource IosSectionHeaderStyle}" VerticalAlignment="Center" />
+                    <controls:SemanticBadge Text="{x:Bind ViewModel.TodayActiveCountText, Mode=OneWay}" Tone="Accent" />
+                </StackPanel>
+
+                <ItemsRepeater ItemsSource="{x:Bind ViewModel.TodayActiveItems}">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Spacing="8" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
+                            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="14,12">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <controls:CircleCheckButton
+                                            Grid.Column="0"
+                                            Tone="{x:Bind CheckRingTone}"
+                                            VerticalAlignment="Top"
+                                            Margin="0,-2,0,0"
+                                            ToolTipService.ToolTip="标记完成"
+                                            Tag="{x:Bind}"
+                                            Click="OccurrenceCompleteCheck_Click" />
+
+                                        <Grid
+                                            Grid.Column="1"
+                                            Background="Transparent"
+                                            Tag="{x:Bind}"
+                                            Tapped="OccurrenceBody_Tapped">
+                                            <StackPanel Spacing="5">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource IosItemTitleStyle}" />
+
+                                                <TextBlock
+                                                    Text="{x:Bind Notes}"
+                                                    Visibility="{x:Bind views:TodayPage.BoolToVis(HasNotes)}"
+                                                    Style="{StaticResource IosCaptionStyle}"
+                                                    MaxLines="2"
+                                                    TextTrimming="CharacterEllipsis" />
+
+                                                <controls:FlowWrapPanel HorizontalSpacing="6" VerticalSpacing="5">
+                                                    <TextBlock
+                                                        Text="{x:Bind TimeSummaryText}"
+                                                        Style="{StaticResource IosCaptionStyle}"
+                                                        VerticalAlignment="Center" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind StatusBadgeText}"
+                                                        Tone="{x:Bind StatusTone}"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasStatusBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind TriggerBadgeText}"
+                                                        Tone="Neutral"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(ShowTriggerBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind AckBadgeText}"
+                                                        Tone="{x:Bind AckTone}"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasAckBadge)}" />
+                                                    <controls:SemanticBadge
+                                                        Text="{x:Bind SubtaskProgressText}"
+                                                        Tone="Neutral"
+                                                        Visibility="{x:Bind views:TodayPage.BoolToVis(HasSubtasks)}" />
+                                                </controls:FlowWrapPanel>
+
+                                                <ItemsRepeater ItemsSource="{x:Bind TagBadges}" Visibility="{x:Bind views:TodayPage.BoolToVis(HasTags)}">
+                                                    <ItemsRepeater.Layout>
+                                                        <StackLayout Orientation="Horizontal" Spacing="6" />
+                                                    </ItemsRepeater.Layout>
+                                                    <ItemsRepeater.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:TagBadgeItem">
+                                                            <Border Background="{x:Bind TintBrush}" CornerRadius="999" Padding="8,2">
+                                                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                                                    <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush}" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{x:Bind Name}" FontSize="11" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsRepeater.ItemTemplate>
+                                                </ItemsRepeater>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- Decluttered Action Cluster: 稍后 ▾ + ··· -->
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                                            <Button
+                                                CornerRadius="8"
+                                                Padding="10,5"
+                                                Tag="{x:Bind}"
+                                                Click="OccurrenceSnoozeMenu_Click">
+                                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                                    <TextBlock Text="稍后" FontSize="12.5" />
+                                                    <FontIcon Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                Style="{StaticResource IosSubtleIconButtonStyle}"
+                                                ToolTipService.ToolTip="更多操作"
+                                                Tag="{x:Bind}"
+                                                Click="OccurrenceMoreMenu_Click">
+                                                <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Margin="42,0,0,0" Spacing="2" Visibility="{x:Bind views:TodayPage.BoolToVis(HasSubtasks)}">
+                                        <ItemsRepeater ItemsSource="{x:Bind SubtaskRows}">
+                                            <ItemsRepeater.Layout>
+                                                <StackLayout Spacing="2" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:SubtaskRowItem">
+                                                    <CheckBox
+                                                        IsChecked="{x:Bind Done}"
+                                                        MinHeight="26"
+                                                        MinWidth="0"
+                                                        Tag="{x:Bind}"
+                                                        Click="SubtaskCheck_Click">
+                                                        <TextBlock
+                                                            Text="{x:Bind Title}"
+                                                            FontSize="12.5"
+                                                            TextDecorations="{x:Bind TitleDecorations}"
+                                                            Opacity="{x:Bind TitleOpacity}" />
+                                                    </CheckBox>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </StackPanel>
+
+            <!-- Inbox Pending Section (So Inbox Items Added from QuickAdd Stay Visible) -->
+            <StackPanel Spacing="10" Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasInbox), Mode=OneWay}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="收件箱" Style="{StaticResource IosSectionHeaderStyle}" VerticalAlignment="Center" />
+                    <controls:SemanticBadge Text="{x:Bind ViewModel.InboxCountText, Mode=OneWay}" Tone="Neutral" />
+                </StackPanel>
+
+                <ItemsRepeater ItemsSource="{x:Bind ViewModel.InboxItems}">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Spacing="8" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
+                            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="14,12">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <controls:CircleCheckButton
+                                        Grid.Column="0"
+                                        Tone="Accent"
+                                        VerticalAlignment="Top"
+                                        Margin="0,-2,0,0"
+                                        ToolTipService.ToolTip="标记完成"
+                                        Tag="{x:Bind}"
+                                        Click="OccurrenceCompleteCheck_Click" />
+
+                                    <Grid
+                                        Grid.Column="1"
+                                        Background="Transparent"
+                                        Tag="{x:Bind}"
+                                        Tapped="OccurrenceBody_Tapped">
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="{x:Bind Title}" Style="{StaticResource IosItemTitleStyle}" />
+                                            <TextBlock
+                                                Text="{x:Bind Notes}"
+                                                Visibility="{x:Bind views:TodayPage.BoolToVis(HasNotes)}"
+                                                Style="{StaticResource IosCaptionStyle}"
+                                                MaxLines="2"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="收件箱 · 点击可设置提醒时间" Style="{StaticResource IosCaptionStyle}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Button
+                                        Grid.Column="2"
+                                        Style="{StaticResource IosSubtleIconButtonStyle}"
+                                        ToolTipService.ToolTip="更多操作"
+                                        VerticalAlignment="Top"
+                                        Tag="{x:Bind}"
+                                        Click="OccurrenceMoreMenu_Click">
+                                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </StackPanel>
+
             <!-- Empty State -->
-            <Border Style="{StaticResource CardBorderStyle}" Visibility="{x:Bind ViewModel.IsTodayEmpty, Mode=OneWay}">
-                <StackPanel Spacing="10" HorizontalAlignment="Center" Padding="12,16">
-                    <FontIcon Glyph="&#xE73E;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" />
-                    <TextBlock Text="今天暂无待办事项" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            <Border Style="{StaticResource IosGroupedCardStyle}" Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.IsTodayEmpty), Mode=OneWay}">
+                <StackPanel Spacing="10" HorizontalAlignment="Center" Padding="16,24">
+                    <Border
+                        Width="52"
+                        Height="52"
+                        CornerRadius="26"
+                        Background="{ThemeResource SuccessSoftBgBrush}"
+                        HorizontalAlignment="Center">
+                        <FontIcon
+                            Glyph="&#xE73E;"
+                            FontSize="22"
+                            Foreground="{ThemeResource SuccessPrimaryBrush}"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Text="今天暂无待办事项" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center" />
                     <TextBlock
-                        Text="可在上方输入框快速记录，或随时按 Alt + Shift + Space 唤出快速添加浮窗。"
-                        Style="{StaticResource CaptionSecondaryTextStyle}"
+                        Text="一切井然有序。可在上方快速记录，或随时按 Ctrl+K / Alt+Shift+Space 唤出速记浮窗。"
+                        Style="{StaticResource IosBodySecondaryStyle}"
+                        TextAlignment="Center"
                         HorizontalAlignment="Center" />
                     <Button
                         Content="新建一条待办"
+                        CornerRadius="8"
+                        Margin="0,4,0,0"
                         Style="{StaticResource AccentButtonStyle}"
                         HorizontalAlignment="Center"
                         Click="NewTaskButton_Click" />
@@ -341,15 +570,16 @@
                 Header="{x:Bind ViewModel.CompletedHeaderText, Mode=OneWay}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Stretch"
+                CornerRadius="12"
                 IsExpanded="False"
-                Visibility="{x:Bind ViewModel.HasCompleted, Mode=OneWay}">
+                Visibility="{x:Bind views:TodayPage.BoolToVis(ViewModel.HasCompleted), Mode=OneWay}">
                 <ItemsRepeater ItemsSource="{x:Bind ViewModel.TodayCompletedItems}" Margin="0,4,0,0">
                     <ItemsRepeater.Layout>
                         <StackLayout Spacing="6" />
                     </ItemsRepeater.Layout>
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
-                            <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="12,8">
+                            <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="14,10">
                                 <Grid ColumnSpacing="10">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -361,13 +591,14 @@
                                             Text="{x:Bind Title}"
                                             FontSize="14"
                                             TextDecorations="Strikethrough"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <TextBlock Text="{x:Bind TimeSummaryText}" Style="{StaticResource CaptionSecondaryTextStyle}" />
+                                            Foreground="{ThemeResource TextTertiaryBrush}" />
+                                        <TextBlock Text="{x:Bind TimeSummaryText}" Style="{StaticResource IosCaptionStyle}" />
                                     </StackPanel>
 
                                     <Button
                                         Grid.Column="1"
                                         Content="撤销"
+                                        CornerRadius="8"
                                         Tag="{x:Bind}"
                                         Click="OccurrenceReopen_Click"
                                         VerticalAlignment="Center" />

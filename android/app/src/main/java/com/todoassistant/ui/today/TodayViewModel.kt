@@ -7,12 +7,15 @@ import com.todoassistant.data.TodaySnapshot
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.domain.DayCategory
 import com.todoassistant.domain.SyncUiState
+import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.TodoFormatting
+import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -34,9 +37,14 @@ class TodayViewModel @Inject constructor(
     private val todoRepository: TodoRepository,
     private val holidayCalendarProvider: HolidayCalendarProvider,
     private val syncEngine: SyncEngine,
+    private val timerLiveUpdateController: TimerLiveUpdateController,
+    private val widgetUpdater: WidgetUpdater,
 ) : ViewModel() {
 
     private val currentDateFlow = MutableStateFlow(LocalDate.now())
+
+    private val _isPullRefreshing = MutableStateFlow(false)
+    val isPullRefreshing: StateFlow<Boolean> = _isPullRefreshing.asStateFlow()
 
     val syncState: StateFlow<SyncUiState> = syncEngine.uiState
 
@@ -85,9 +93,28 @@ class TodayViewModel @Inject constructor(
             currentDateFlow.value = today
         }
         viewModelScope.launch {
-            todoRepository.expandRecurringWindow()
+            if (_isPullRefreshing.value) return@launch
+            _isPullRefreshing.value = true
+            try {
+                todoRepository.expandRecurringWindow()
+                timerLiveUpdateController.syncLiveTimerState()
+                widgetUpdater.updateAllWidgets()
+                if (syncEngine.isPaired()) {
+                    syncEngine.syncNow("pull_to_refresh")
+                }
+            } finally {
+                _isPullRefreshing.value = false
+            }
+        }
+    }
+
+    fun extendTimerMinutes(occurrenceId: String, minutes: Int) {
+        viewModelScope.launch {
+            todoRepository.extendMinutes(occurrenceId, minutes)
+            timerLiveUpdateController.syncLiveTimerState()
+            widgetUpdater.updateAllWidgets()
             if (syncEngine.isPaired()) {
-                syncEngine.syncNow("pull_to_refresh")
+                syncEngine.syncNow("today_timer_extend")
             }
         }
     }
@@ -95,30 +122,35 @@ class TodayViewModel @Inject constructor(
     fun markDone(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markDone(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun markSkipped(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markSkipped(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun snoozeMinutes(occurrenceId: String, minutes: Int) {
         viewModelScope.launch {
             todoRepository.snoozeMinutes(occurrenceId, minutes)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun snoozeTonight(occurrenceId: String, timezone: String) {
         viewModelScope.launch {
             todoRepository.snoozeTonight(occurrenceId, timezone = timezone)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 
     fun reopen(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.reopen(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
         }
     }
 

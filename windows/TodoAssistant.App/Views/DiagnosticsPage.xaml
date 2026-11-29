@@ -3,72 +3,160 @@
     x:Class="TodoAssistant.App.Views.DiagnosticsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:TodoAssistant.App.Controls"
     xmlns:coreData="using:TodoAssistant.Core.Data"
     xmlns:coreDiag="using:TodoAssistant.Core.Diagnostics"
-    xmlns:views="using:TodoAssistant.App.Views">
+    xmlns:views="using:TodoAssistant.App.Views"
+    Background="Transparent">
 
-    <ScrollViewer Padding="28,20,28,28">
-        <StackPanel Spacing="16" MaxWidth="980" HorizontalAlignment="Left">
-            <StackPanel Spacing="4">
-                <TextBlock Text="诊断 · M0 技术验证" FontSize="28" FontWeight="SemiBold" />
-                <TextBlock
-                    Text="原生 Toast 通知回调、内置调度器、睡眠唤醒监听、Kestrel 局域网同步服务、mDNS 广播与防火墙状态"
-                    Style="{StaticResource CaptionSecondaryTextStyle}"
-                    FontSize="13" />
-            </StackPanel>
+    <ScrollViewer Padding="28,24,28,36">
+        <StackPanel Spacing="18" MaxWidth="940" HorizontalAlignment="Stretch">
 
-            <InfoBar
-                IsOpen="{x:Bind ViewModel.IsActionFeedbackOpen, Mode=TwoWay}"
-                Message="{x:Bind ViewModel.ActionFeedback, Mode=OneWay}"
-                Severity="Informational" />
+            <!-- Header -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-            <!-- Device Identity & SQLite -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="设备身份与存储" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Content="复制 Device ID" Command="{x:Bind ViewModel.CopyDeviceIdCommand}" />
-                    </Grid>
+                <StackPanel Grid.Column="0" Spacing="5">
+                    <TextBlock Text="系统诊断" Style="{StaticResource IosPageTitleStyle}" />
+                    <TextBlock
+                        Text="运行状态总览、本地通知测试、局域网同步与防火墙健康检查"
+                        Style="{StaticResource IosBodySecondaryStyle}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button
+                        CornerRadius="8"
+                        Command="{x:Bind ViewModel.CopyDiagnosticSummaryCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+                            <TextBlock Text="复制诊断摘要" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        CornerRadius="8"
+                        Style="{StaticResource AccentButtonStyle}"
+                        IsEnabled="{x:Bind views:DiagnosticsPage.NotBool(ViewModel.IsRefreshingNetwork), Mode=OneWay}"
+                        Command="{x:Bind ViewModel.RefreshNetworkAndFirewallCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <ProgressRing
+                                Width="13"
+                                Height="13"
+                                IsActive="{x:Bind ViewModel.IsRefreshingNetwork, Mode=OneWay}"
+                                Visibility="{x:Bind views:DiagnosticsPage.BoolToVis(ViewModel.IsRefreshingNetwork), Mode=OneWay}" />
+                            <TextBlock Text="刷新状态" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Health Overview Summary Cards (Binds ALL Health Booleans & Telemetry) -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="运行状态总览" Style="{StaticResource SectionTitleTextStyle}" />
+
+                    <controls:FlowWrapPanel HorizontalSpacing="10" VerticalSpacing="10">
+                        <!-- Toast Service -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.HealthTone(ViewModel.State.ToastRegistered), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="系统通知" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind views:DiagnosticsPage.FormatReady(ViewModel.State.ToastRegistered), Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- LAN Sync Server -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.HealthTone(ViewModel.State.ServerRunning), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="同步服务" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind views:DiagnosticsPage.FormatRunning(ViewModel.State.ServerRunning), Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- mDNS Discovery -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.WarnHealthTone(ViewModel.State.MdnsRegistered), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="mDNS 广播" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind views:DiagnosticsPage.FormatReady(ViewModel.State.MdnsRegistered), Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Firewall TCP -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.WarnHealthTone(ViewModel.State.FirewallTcpRuleExists), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="防火墙 TCP" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind views:DiagnosticsPage.FormatRule(ViewModel.State.FirewallTcpRuleExists), Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Firewall UDP -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.WarnHealthTone(ViewModel.State.FirewallUdpRuleExists), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="防火墙 UDP" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind views:DiagnosticsPage.FormatRule(ViewModel.State.FirewallUdpRuleExists), Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Paired & Active WS -->
+                        <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <controls:StatusDot Tone="{x:Bind views:DiagnosticsPage.CountTone(ViewModel.State.ConnectedWsClientCount), Mode=OneWay}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="已配对 / 实时连接" FontSize="11.5" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    <TextBlock
+                                        Text="{x:Bind views:DiagnosticsPage.FormatPeerAndWs(ViewModel.State.PairedPeerCount, ViewModel.State.ConnectedWsClientCount), Mode=OneWay}"
+                                        FontSize="13"
+                                        FontWeight="SemiBold"
+                                        Typography.NumeralAlignment="Tabular"
+                                        Foreground="{ThemeResource TextPrimaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </controls:FlowWrapPanel>
 
                     <Grid ColumnSpacing="16" RowSpacing="6">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="120" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Device ID" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.DeviceId, Mode=OneWay}" FontFamily="Consolas" IsTextSelectionEnabled="True" />
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="UDP 发现通道" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.UdpDiscoveryStatusText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="设备名称" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.DeviceName, Mode=OneWay}" IsTextSelectionEnabled="True" />
-
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="SQLite 日志模式" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.DatabaseJournalMode, Mode=OneWay}" FontFamily="Consolas" />
-
-                        <TextBlock Grid.Row="3" Grid.Column="0" Text="数据库路径" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.State.DatabasePath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="最近同步动态" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.LastSyncSummary, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- Spike A: Native Toast + Scheduler + Power -->
-            <Border Style="{StaticResource CardBorderStyle}">
+            <!-- Local Reminders & Notifications Testing -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
                 <StackPanel Spacing="12">
-                    <TextBlock Text="Spike A · 原生 Toast 通知与提醒调度" Style="{StaticResource SectionTitleTextStyle}" />
+                    <TextBlock Text="本地提醒与通知测试" Style="{StaticResource SectionTitleTextStyle}" />
 
                     <Grid ColumnSpacing="16" RowSpacing="6">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="120" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
@@ -77,49 +165,49 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="通知注册状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.ToastStatusText, Mode=OneWay}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="通知注册状态" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.ToastStatusText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="待触发调度数" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.PendingReminderCount, Mode=OneWay}" FontFamily="Consolas" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="待触发调度数" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.PendingReminderCount, Mode=OneWay}" FontSize="13" Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" />
 
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="电源/唤醒监听" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.LastPowerEventText, Mode=OneWay}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="电源 / 唤醒监听" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.LastPowerEventText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <Button
                             Content="立即发送测试提醒"
+                            CornerRadius="8"
                             Style="{StaticResource AccentButtonStyle}"
                             Command="{x:Bind ViewModel.SendImmediateToastCommand}" />
                         <Button
-                            Content="10 秒后提醒"
+                            Content="10 秒后测试提醒"
+                            CornerRadius="8"
                             Command="{x:Bind ViewModel.ScheduleTenSecondToastCommand}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <!-- Spike B: LAN Sync Server + mDNS + Firewall -->
-            <Border Style="{StaticResource CardBorderStyle}">
+            <!-- LAN Sync Service & Firewall -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
                 <StackPanel Spacing="12">
-                    <Grid>
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Spike B · 局域网同步服务、mDNS 与防火墙" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <Button Content="刷新状态" Command="{x:Bind ViewModel.RefreshNetworkAndFirewallCommand}" />
-                            <Button
-                                Content="添加防火墙规则 (UAC)"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Command="{x:Bind ViewModel.AddFirewallRulesCommand}" />
-                        </StackPanel>
+                        <TextBlock Grid.Column="0" Text="局域网同步服务与防火墙" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
+                        <Button
+                            Grid.Column="1"
+                            Content="添加防火墙规则 (UAC)"
+                            CornerRadius="8"
+                            Command="{x:Bind ViewModel.AddFirewallRulesCommand}" />
                     </Grid>
 
                     <Grid ColumnSpacing="16" RowSpacing="6">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="120" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
@@ -130,20 +218,20 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Kestrel 服务" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.ServerStatusText, Mode=OneWay}" />
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="服务状态" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.ServerStatusText, Mode=OneWay}" FontSize="13" />
 
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="监听端口" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.BoundPort, Mode=OneWay}" FontFamily="Consolas" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="监听端口" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.BoundPort, Mode=OneWay}" FontFamily="Consolas" FontSize="13" />
 
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="mDNS 后端" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.MdnsBackend, Mode=OneWay}" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="mDNS 后端" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.MdnsBackend, Mode=OneWay}" FontSize="13" />
 
-                        <TextBlock Grid.Row="3" Grid.Column="0" Text="mDNS 广播状态" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.State.MdnsStatusText, Mode=OneWay}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="广播详情" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.State.MdnsStatusText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Windows 防火墙" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{x:Bind ViewModel.State.FirewallStatusText, Mode=OneWay}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Windows 防火墙" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{x:Bind ViewModel.State.FirewallStatusText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" />
                     </Grid>
 
                     <InfoBar
@@ -153,20 +241,17 @@
                         Message="{x:Bind ViewModel.State.NetworkProfileWarning, Mode=OneWay}" />
 
                     <StackPanel Spacing="6">
-                        <TextBlock Text="本机活跃 IPv4 地址（非回环）" FontWeight="SemiBold" FontSize="13" />
+                        <TextBlock Text="本机活跃局域网 IPv4 地址" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
                         <ItemsRepeater ItemsSource="{x:Bind ViewModel.State.LanAddresses}">
                             <ItemsRepeater.Layout>
                                 <StackLayout Spacing="6" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="coreDiag:LanAddressInfo">
-                                    <Border
-                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        CornerRadius="6"
-                                        Padding="12,8">
+                                    <Border Background="{ThemeResource InputFillBrush}" CornerRadius="10" Padding="12,9">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="150" />
+                                                <ColumnDefinition Width="148" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
@@ -178,16 +263,17 @@
                                                 IsTextSelectionEnabled="True"
                                                 VerticalAlignment="Center" />
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                <TextBlock Text="{x:Bind InterfaceName}" FontSize="13" />
+                                                <TextBlock Text="{x:Bind InterfaceName}" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
                                                 <TextBlock
                                                     Text="{x:Bind Description}"
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    FontSize="11.5"
+                                                    Foreground="{ThemeResource TextSecondaryBrush}"
                                                     TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                             <Button
                                                 Grid.Column="2"
                                                 Content="复制 Ping URL"
+                                                CornerRadius="8"
                                                 Tag="{x:Bind IpAddress}"
                                                 Click="CopyPingUrl_Click" />
                                         </Grid>
@@ -199,94 +285,206 @@
                 </StackPanel>
             </Border>
 
-            <!-- Live HTTP Request Log -->
-            <Border Style="{StaticResource CardBorderStyle}">
+            <!-- Device Identity & Storage -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
                 <StackPanel Spacing="10">
-                    <TextBlock Text="实时 HTTP 请求日志" Style="{StaticResource SectionTitleTextStyle}" />
-                    <ListView
-                        ItemsSource="{x:Bind ViewModel.State.HttpRequests}"
-                        SelectionMode="None"
-                        MaxHeight="220">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="coreDiag:HttpRequestLogEntry">
-                                <Grid ColumnSpacing="12" Padding="4,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="95" />
-                                        <ColumnDefinition Width="130" />
-                                        <ColumnDefinition Width="60" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="60" />
-                                        <ColumnDefinition Width="65" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="{x:Bind TimestampText}" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind RemoteIp}" FontFamily="Consolas" FontSize="12" />
-                                    <TextBlock Grid.Column="2" Text="{x:Bind Method}" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" />
-                                    <TextBlock Grid.Column="3" Text="{x:Bind Path}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="4" Text="{x:Bind StatusCode}" FontFamily="Consolas" FontSize="12" />
-                                    <TextBlock Grid.Column="5" Text="{x:Bind views:DiagnosticsPage.FormatElapsedMs(ElapsedMs)}" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                </StackPanel>
-            </Border>
-
-            <!-- Persisted Spike Event Log (SQLite) -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <Grid>
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="通知与系统事件日志（SQLite 持久化）" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Content="清空日志" Command="{x:Bind ViewModel.ClearEventLogCommand}" />
+                        <TextBlock Grid.Column="0" Text="设备身份与存储" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Content="复制设备 ID" CornerRadius="8" Command="{x:Bind ViewModel.CopyDeviceIdCommand}" />
                     </Grid>
 
-                    <ListView
-                        ItemsSource="{x:Bind ViewModel.State.SpikeEvents}"
-                        SelectionMode="None"
-                        MaxHeight="300">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="coreData:SpikeEventRecord">
-                                <Grid ColumnSpacing="10" Padding="4,5">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="85" />
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="120" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock
-                                        Grid.Column="0"
-                                        Text="{x:Bind views:DiagnosticsPage.FormatTime(CreatedAtMs)}"
-                                        FontFamily="Consolas"
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock
-                                        Grid.Column="1"
-                                        Text="{x:Bind Category}"
-                                        FontFamily="Consolas"
-                                        FontSize="12"
-                                        FontWeight="SemiBold" />
-                                    <TextBlock
-                                        Grid.Column="2"
-                                        Text="{x:Bind Action}"
-                                        FontFamily="Consolas"
-                                        FontSize="12"
-                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                    <StackPanel Grid.Column="3" Spacing="2">
-                                        <TextBlock Text="{x:Bind Summary}" FontSize="12" TextWrapping="Wrap" />
-                                        <TextBlock
-                                            Text="{x:Bind views:DiagnosticsPage.FormatMeta(ReminderId, Details)}"
-                                            FontFamily="Consolas"
-                                            FontSize="11"
-                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                            TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Grid>
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="设备 ID" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.State.DeviceId, Mode=OneWay}" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="设备名称" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.State.DeviceName, Mode=OneWay}" FontSize="13" IsTextSelectionEnabled="True" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="SQLite 日志模式" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.State.DatabaseJournalMode, Mode=OneWay}" FontFamily="Consolas" FontSize="12" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="数据库路径" Style="{StaticResource IosCaptionStyle}" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.State.DatabasePath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Live HTTP Request Log (ItemsRepeater - Zero Nested Scroll Trap!) -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="实时 HTTP 请求日志" Style="{StaticResource SectionTitleTextStyle}" />
+
+                    <Border
+                        Background="{ThemeResource InputFillBrush}"
+                        CornerRadius="8"
+                        Padding="10,6">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="84" />
+                                <ColumnDefinition Width="124" />
+                                <ColumnDefinition Width="52" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="54" />
+                                <ColumnDefinition Width="64" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="时间" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="1" Text="来源地址" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="2" Text="方法" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="3" Text="路径" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="4" Text="状态" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="5" Text="耗时" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                        </Grid>
+                    </Border>
+
+                    <TextBlock
+                        Text="暂无 HTTP 请求记录。局域网同步与心跳请求将在此实时显示。"
+                        Style="{StaticResource IosCaptionStyle}"
+                        Margin="4,6"
+                        Visibility="{x:Bind views:DiagnosticsPage.BoolToVis(ViewModel.HasNoHttpRequests), Mode=OneWay}" />
+
+                    <ItemsRepeater
+                        ItemsSource="{x:Bind ViewModel.State.HttpRequests}"
+                        Visibility="{x:Bind views:DiagnosticsPage.BoolToVis(ViewModel.HasHttpRequests), Mode=OneWay}">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Spacing="4" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="coreDiag:HttpRequestLogEntry">
+                                <Border Padding="10,6" CornerRadius="6" Background="{ThemeResource CardElevatedBrush}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="84" />
+                                            <ColumnDefinition Width="124" />
+                                            <ColumnDefinition Width="52" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="54" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{x:Bind TimestampText}" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" IsTextSelectionEnabled="True" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind RemoteIp}" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" />
+                                        <TextBlock Grid.Column="2" Text="{x:Bind Method}" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentSoftFgBrush}" />
+                                        <TextBlock Grid.Column="3" Text="{x:Bind Path}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
+                                        <TextBlock Grid.Column="4" Text="{x:Bind StatusCode}" FontFamily="Consolas" FontSize="12" />
+                                        <TextBlock Grid.Column="5" Text="{x:Bind views:DiagnosticsPage.FormatElapsedMs(ElapsedMs)}" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                    </Grid>
+                                </Border>
                             </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </StackPanel>
+            </Border>
+
+            <!-- Persisted Event Log (ItemsRepeater + Confirm Flyout Before Clear) -->
+            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="通知与系统事件日志" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
+                        <Button
+                            Grid.Column="1"
+                            Content="清空日志"
+                            CornerRadius="8"
+                            Foreground="{ThemeResource DangerSoftFgBrush}"
+                            IsEnabled="{x:Bind ViewModel.HasSpikeEvents, Mode=OneWay}"
+                            Click="ClearEventLog_Click" />
+                    </Grid>
+
+                    <Border
+                        Background="{ThemeResource InputFillBrush}"
+                        CornerRadius="8"
+                        Padding="10,6">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="78" />
+                                <ColumnDefinition Width="90" />
+                                <ColumnDefinition Width="126" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="时间" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="1" Text="分类" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="2" Text="动作" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                            <TextBlock Grid.Column="3" Text="详情" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TextSecondaryBrush}" />
+                        </Grid>
+                    </Border>
+
+                    <TextBlock
+                        Text="暂无系统事件记录。"
+                        Style="{StaticResource IosCaptionStyle}"
+                        Margin="4,6"
+                        Visibility="{x:Bind views:DiagnosticsPage.BoolToVis(ViewModel.HasNoSpikeEvents), Mode=OneWay}" />
+
+                    <ItemsRepeater
+                        ItemsSource="{x:Bind ViewModel.State.SpikeEvents}"
+                        Visibility="{x:Bind views:DiagnosticsPage.BoolToVis(ViewModel.HasSpikeEvents), Mode=OneWay}">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Spacing="4" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="coreData:SpikeEventRecord">
+                                <Border Padding="10,7" CornerRadius="6" Background="{ThemeResource CardElevatedBrush}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="90" />
+                                            <ColumnDefinition Width="126" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            Grid.Column="0"
+                                            Text="{x:Bind views:DiagnosticsPage.FormatTime(CreatedAtMs)}"
+                                            FontFamily="Consolas"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextSecondaryBrush}"
+                                            IsTextSelectionEnabled="True" />
+                                        <TextBlock
+                                            Grid.Column="1"
+                                            Text="{x:Bind Category}"
+                                            FontFamily="Consolas"
+                                            FontSize="12"
+                                            FontWeight="SemiBold"
+                                            IsTextSelectionEnabled="True" />
+                                        <TextBlock
+                                            Grid.Column="2"
+                                            Text="{x:Bind Action}"
+                                            FontFamily="Consolas"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource AccentSoftFgBrush}"
+                                            TextTrimming="CharacterEllipsis"
+                                            IsTextSelectionEnabled="True" />
+                                        <StackPanel Grid.Column="3" Spacing="2">
+                                            <TextBlock Text="{x:Bind Summary}" FontSize="12.5" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                            <TextBlock
+                                                Text="{x:Bind views:DiagnosticsPage.FormatMeta(ReminderId, Details)}"
+                                                FontFamily="Consolas"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextTertiaryBrush}"
+                                                TextWrapping="Wrap"
+                                                IsTextSelectionEnabled="True"
+                                                Visibility="{x:Bind views:DiagnosticsPage.HasMetaVis(ReminderId, Details)}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
                 </StackPanel>
             </Border>
         </StackPanel>

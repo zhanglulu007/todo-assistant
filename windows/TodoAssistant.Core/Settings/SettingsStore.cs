@@ -15,6 +15,7 @@ public sealed class AppSettings
     public int SyncPort { get; set; } = ProtocolConstants.DefaultHttpPort;
     public int UdpDiscoveryPort { get; set; } = ProtocolConstants.DefaultUdpDiscoveryPort;
     public bool StartWithWindows { get; set; }
+    public string ThemeMode { get; set; } = "system";
 
     // M1 user reminder & hotkey preferences
     public string DefaultAckMode { get; set; } = "notify";
@@ -140,6 +141,18 @@ public sealed class SettingsStore
             if (settings.UdpDiscoveryPort is <= 0 or > 65535)
             {
                 settings.UdpDiscoveryPort = ProtocolConstants.DefaultUdpDiscoveryPort;
+                needsSave = true;
+            }
+
+            string normalizedThemeMode = (settings.ThemeMode?.Trim().ToLowerInvariant()) switch
+            {
+                "light" => "light",
+                "dark" => "dark",
+                _ => "system"
+            };
+            if (!string.Equals(settings.ThemeMode, normalizedThemeMode, StringComparison.Ordinal))
+            {
+                settings.ThemeMode = normalizedThemeMode;
                 needsSave = true;
             }
 

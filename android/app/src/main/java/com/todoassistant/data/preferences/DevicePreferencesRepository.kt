@@ -49,6 +49,19 @@ class DevicePreferencesRepository @Inject constructor(
         prefs[KEY_LAST_PING_ENDPOINT] ?: DEFAULT_PING_ENDPOINT
     }
 
+    val themeModeFlow: Flow<String> = dataStore.data.map { prefs ->
+        normalizeThemeMode(prefs[KEY_THEME_MODE])
+    }
+
+    suspend fun getThemeMode(): String = themeModeFlow.first()
+
+    suspend fun setThemeMode(mode: String) {
+        val normalized = normalizeThemeMode(mode)
+        dataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = normalized
+        }
+    }
+
     val defaultReminderSettingsFlow: Flow<DefaultReminderSettings> = dataStore.data.map { prefs ->
         val ackMode = prefs[KEY_DEFAULT_ACK_MODE]?.let {
             runCatching { AckMode.fromWireName(it) }.getOrNull()
@@ -326,6 +339,17 @@ class DevicePreferencesRepository @Inject constructor(
     }
 
     companion object {
+        const val THEME_MODE_SYSTEM = "system"
+        const val THEME_MODE_LIGHT = "light"
+        const val THEME_MODE_DARK = "dark"
+
+        fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            THEME_MODE_LIGHT -> THEME_MODE_LIGHT
+            THEME_MODE_DARK -> THEME_MODE_DARK
+            else -> THEME_MODE_SYSTEM
+        }
+
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_DEVICE_ID = stringPreferencesKey("device_id")
         private val KEY_LAST_PING_ENDPOINT = stringPreferencesKey("last_ping_endpoint")
         private val KEY_DEFAULT_ACK_MODE = stringPreferencesKey("default_ack_mode")

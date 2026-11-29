@@ -1,5 +1,6 @@
 package com.todoassistant.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,27 +9,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -36,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,8 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nlf.calendar.Solar
 import com.todoassistant.domain.AckMode
@@ -52,6 +59,8 @@ import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.tnumTextStyle
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -72,15 +81,27 @@ object TodoFormatting {
         "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
     )
 
+    // 8 soft iOS-inspired semantic colors (Blue, Indigo, Green, Orange, Red, Teal, Pink, Gray)
     val TAG_COLOR_PALETTE = listOf(
-        "#3458A8",
-        "#006B5A",
-        "#B3261E",
-        "#9C4221",
-        "#6750A4",
-        "#0061A4",
-        "#386A20",
-        "#984061",
+        "#007AFF",
+        "#5856D6",
+        "#34C759",
+        "#FF9500",
+        "#FF3B30",
+        "#30B0C7",
+        "#FF2D55",
+        "#8E8E93",
+    )
+
+    val TAG_COLOR_LABELS = listOf(
+        "蓝色",
+        "靛蓝",
+        "绿色",
+        "橙色",
+        "红色",
+        "青色",
+        "粉色",
+        "灰色",
     )
 
     private val shortTimeFmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -165,7 +186,11 @@ object TodoFormatting {
         }
     }
 
-    private fun formatRruleSummary(rrule: String?, dueAtMs: Long?, zone: ZoneId): String {
+    fun formatRruleSummary(
+        rrule: String?,
+        dueAtMs: Long? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
         val time = dueAtMs?.let { formatEpochTime(it, zone) } ?: ""
         if (rrule.isNullOrBlank()) return "固定周期 $time".trim()
         val parts = rrule.removePrefix("RRULE:").split(";").mapNotNull { kv ->
@@ -185,7 +210,7 @@ object TodoFormatting {
                 val prefix = if (interval == 1) "每周" else "每 $interval 周"
                 if (byDay != null) {
                     val days = byDay.split(",").map { mapRruleDayZh(it) }.joinToString("、")
-                    "$prefix $days"
+                    "$prefix$days"
                 } else {
                     prefix
                 }
@@ -194,12 +219,12 @@ object TodoFormatting {
                 val prefix = if (interval == 1) "每月" else "每 $interval 个月"
                 when (byMonthDay) {
                     null -> prefix
-                    "-1" -> "$prefix 月末"
+                    "-1" -> "${prefix}月末"
                     else -> "$prefix ${byMonthDay}日"
                 }
             }
             "YEARLY" -> if (interval == 1) "每年" else "每 $interval 年"
-            else -> rrule
+            else -> "固定周期"
         }
         val countText = if (count != null) " · 共 $count 次" else ""
         return "$base $time$countText".trim()
@@ -216,7 +241,7 @@ object TodoFormatting {
         else -> code
     }
 
-    fun parseColorHex(hex: String, fallback: Color = Color(0xFF3458A8)): Color {
+    fun parseColorHex(hex: String, fallback: Color = Color(0xFF007AFF)): Color {
         val clean = hex.trim().removePrefix("#")
         return runCatching {
             val value = clean.toLong(16)
@@ -227,27 +252,40 @@ object TodoFormatting {
             }
         }.getOrDefault(fallback)
     }
+
+    fun adaptTagColorForTheme(raw: Color, isDark: Boolean): Color {
+        val lum = raw.luminance()
+        return when {
+            isDark && lum < 0.25f -> Color(
+                red = (raw.red + (1f - raw.red) * 0.35f).coerceIn(0f, 1f),
+                green = (raw.green + (1f - raw.green) * 0.35f).coerceIn(0f, 1f),
+                blue = (raw.blue + (1f - raw.blue) * 0.35f).coerceIn(0f, 1f),
+                alpha = 1f,
+            )
+            !isDark && lum > 0.72f -> Color(
+                red = (raw.red * 0.65f).coerceIn(0f, 1f),
+                green = (raw.green * 0.65f).coerceIn(0f, 1f),
+                blue = (raw.blue * 0.65f).coerceIn(0f, 1f),
+                alpha = 1f,
+            )
+            else -> raw
+        }
+    }
 }
 
 @Composable
 fun StatusPill(
     text: String,
-    containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    containerColor: Color = TodoTheme.colors.inputFill,
+    contentColor: Color = TodoTheme.colors.textSecondary,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = containerColor,
+    IosBadgePill(
+        text = text,
+        containerColor = containerColor,
         contentColor = contentColor,
-        shape = RoundedCornerShape(6.dp),
         modifier = modifier,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
-    }
+    )
 }
 
 @Composable
@@ -255,30 +293,18 @@ fun TagPill(
     tag: Tag,
     modifier: Modifier = Modifier,
 ) {
-    val dotColor = TodoFormatting.parseColorHex(tag.colorHex)
-    Surface(
-        color = dotColor.copy(alpha = 0.14f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(6.dp),
+    val colors = TodoTheme.colors
+    val rawColor = TodoFormatting.parseColorHex(tag.colorHex, colors.accent)
+    val adapted = TodoFormatting.adaptTagColorForTheme(rawColor, colors.isDark)
+    val bgAlpha = if (colors.isDark) 0.22f else 0.14f
+
+    IosBadgePill(
+        text = tag.name,
+        containerColor = adapted.copy(alpha = bgAlpha),
+        contentColor = if (colors.isDark) colors.textPrimary else adapted,
+        dotColor = adapted,
         modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Text(
-                text = tag.name,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -289,110 +315,159 @@ fun ActiveTimerCard(
     onSnooze10m: () -> Unit,
     onCancel: (() -> Unit)? = null,
 ) {
+    val colors = TodoTheme.colors
     val targetMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs ?: nowMs
-    val totalMs = ((item.task.timerMinutes ?: 1) * 60_000L).coerceAtLeast(1_000L)
+    val baseTotalMs = ((item.task.timerMinutes ?: 1) * 60_000L).coerceAtLeast(1_000L)
     val remainingMs = targetMs - nowMs
     val isOverdue = remainingMs <= 0L
+
+    // Track extended total duration smoothly if user tapped +10分 beyond initial template duration.
+    var effectiveTotalMs by remember(item.occurrence.id, baseTotalMs) {
+        mutableLongStateOf(maxOf(baseTotalMs, remainingMs))
+    }
+    if (!isOverdue && remainingMs > effectiveTotalMs) {
+        effectiveTotalMs = remainingMs
+    }
+
     val progress = if (isOverdue) {
         1f
     } else {
-        (1f - remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+        (1f - remainingMs.toFloat() / effectiveTotalMs.coerceAtLeast(1_000L).toFloat()).coerceIn(0f, 1f)
     }
 
-    ElevatedCard(
+    val cardBg = if (isOverdue) colors.dangerContainer else colors.groupedSurface
+    val cardBorder = if (isOverdue) colors.danger.copy(alpha = 0.28f) else colors.hairline
+    val accentTint = if (isOverdue) colors.danger else colors.warning
+
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isOverdue) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.tertiaryContainer
-            },
-            contentColor = if (isOverdue) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onTertiaryContainer
-            },
-        ),
+        shape = RoundedCornerShape(18.dp),
+        color = cardBg,
+        border = BorderStroke(0.5.dp, cardBorder),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
+                CircularTimerRing(
+                    progress = progress,
+                    isOverdue = isOverdue,
+                    size = 74.dp,
+                    strokeWidth = 6.dp,
+                    activeColor = colors.warning,
+                    overdueColor = colors.danger,
+                    trackColor = if (isOverdue) colors.danger.copy(alpha = 0.16f) else colors.inputFill,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Timer,
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp),
+                        tint = accentTint,
+                        modifier = Modifier.size(26.dp),
                     )
-                    Column {
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text(
                             text = item.task.title,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = if (isOverdue) {
-                                "已到点 · 超时 ${TodoFormatting.formatCountdown(remainingMs)}"
-                            } else {
-                                "目标 ${TodoFormatting.formatEpochTime(targetMs)} · ${item.task.ackMode.labelZh}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        if (onCancel != null) {
+                            IconButton(
+                                onClick = onCancel,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "取消计时",
+                                    tint = colors.textTertiary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
-                }
-                Text(
-                    text = if (isOverdue) "00:00" else TodoFormatting.formatCountdown(remainingMs),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
 
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
-            )
+                    Text(
+                        text = if (isOverdue) {
+                            "超时 ${TodoFormatting.formatCountdown(remainingMs)}"
+                        } else {
+                            TodoFormatting.formatCountdown(remainingMs)
+                        },
+                        style = MaterialTheme.typography.displaySmall.tnumTextStyle(),
+                        color = if (isOverdue) colors.danger else colors.textPrimary,
+                        maxLines = 1,
+                    )
+
+                    Text(
+                        text = if (isOverdue) {
+                            "已到点 · ${item.task.ackMode.labelZh}"
+                        } else {
+                            "预计 ${TodoFormatting.formatEpochTime(targetMs)} 结束 · ${item.task.ackMode.labelZh}"
+                        },
+                        style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                        color = if (isOverdue) colors.onDangerContainer else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
-                    onClick = onDone,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("完成")
-                }
                 FilledTonalButton(
                     onClick = onSnooze10m,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (isOverdue) {
+                            colors.groupedSurface.copy(alpha = 0.85f)
+                        } else {
+                            colors.warningContainer
+                        },
+                        contentColor = if (isOverdue) colors.danger else colors.onWarningContainer,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text("+10分钟")
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("10 分钟", style = MaterialTheme.typography.labelLarge)
                 }
-                if (onCancel != null) {
-                    TextButton(onClick = onCancel) {
-                        Icon(Icons.Rounded.Close, contentDescription = "取消计时", modifier = Modifier.size(18.dp))
-                    }
+
+                Button(
+                    onClick = onDone,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isOverdue) colors.danger else colors.accent,
+                        contentColor = Color.White,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1.2f),
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("完成", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -401,17 +476,18 @@ fun ActiveTimerCard(
 
 @Composable
 fun AckModeBadge(ackMode: AckMode) {
+    val colors = TodoTheme.colors
     when (ackMode) {
         AckMode.NOTIFY -> Unit
-        AckMode.CONFIRM -> StatusPill(
+        AckMode.CONFIRM -> IosBadgePill(
             text = ackMode.labelZh,
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            containerColor = colors.warningContainer,
+            contentColor = colors.onWarningContainer,
         )
-        AckMode.ALARM -> StatusPill(
+        AckMode.ALARM -> IosBadgePill(
             text = ackMode.labelZh,
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            containerColor = colors.dangerContainer,
+            contentColor = colors.onDangerContainer,
         )
     }
 }
@@ -422,55 +498,87 @@ fun CreateTagDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, colorHex: String) -> Unit,
 ) {
+    val colors = TodoTheme.colors
     var name by remember { mutableStateOf("") }
     var selectedColor by remember { mutableStateOf(TodoFormatting.TAG_COLOR_PALETTE.first()) }
 
+    fun submit() {
+        val trimmed = name.trim()
+        if (trimmed.isNotEmpty()) {
+            onConfirm(trimmed, selectedColor)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新建标签") },
+        containerColor = colors.elevatedSurface,
+        title = {
+            Text(
+                text = "新建标签",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("标签名称") },
+                    placeholder = { Text("例如：工作 / 家务 / 健康") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     text = "选择颜色",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary,
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    TodoFormatting.TAG_COLOR_PALETTE.forEach { hex ->
-                        val color = TodoFormatting.parseColorHex(hex)
+                    TodoFormatting.TAG_COLOR_PALETTE.forEachIndexed { idx, hex ->
+                        val swatchColor = TodoFormatting.parseColorHex(hex)
                         val selected = hex == selectedColor
+                        val colorLabel = TodoFormatting.TAG_COLOR_LABELS.getOrElse(idx) { "颜色" }
+                        val checkTint = if (swatchColor.luminance() > 0.65f) Color(0xFF1C1C1E) else Color.White
+
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(color)
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
+                                .semantics {
+                                    contentDescription = if (selected) "$colorLabel，已选中" else colorLabel
+                                }
                                 .clickable { selectedColor = hex },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(2.5.dp, colors.textPrimary, CircleShape)
+                                        } else {
+                                            Modifier.border(0.5.dp, colors.hairline, CircleShape)
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = checkTint,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -479,12 +587,9 @@ fun CreateTagDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    if (name.isNotBlank()) {
-                        onConfirm(name.trim(), selectedColor)
-                    }
-                },
+                onClick = ::submit,
                 enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 Text("创建")
             }

@@ -3,10 +3,11 @@ package com.todoassistant.ui.diagnostics
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,12 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -35,19 +37,16 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,10 +55,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -81,6 +83,12 @@ import com.todoassistant.platform.PermissionCheckId
 import com.todoassistant.platform.PermissionCheckItem
 import com.todoassistant.sync.DiscoveredService
 import com.todoassistant.sync.LanDiscoveryState
+import com.todoassistant.ui.components.IosBadgePill
+import com.todoassistant.ui.components.IosGroupedCard
+import com.todoassistant.ui.components.IosInsetDivider
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.tnumTextStyle
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -90,14 +98,15 @@ private val timeMillisFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 private val timeShortFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     .withZone(ZoneId.systemDefault())
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiagnosticsScreen(
     onBack: () -> Unit,
     viewModel: DiagnosticsViewModel = hiltViewModel(),
 ) {
+    val colors = TodoTheme.colors
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val deviceId by viewModel.deviceId.collectAsStateWithLifecycle()
     val alarmLogs by viewModel.alarmLogs.collectAsStateWithLifecycle()
@@ -132,9 +141,20 @@ fun DiagnosticsScreen(
     }
 
     Scaffold(
+        containerColor = colors.canvas,
         topBar = {
             TopAppBar(
-                title = { Text("开发者 / 诊断") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.canvas,
+                    titleContentColor = colors.textPrimary,
+                ),
+                title = {
+                    Text(
+                        text = "系统诊断与权限检查",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -152,103 +172,115 @@ fun DiagnosticsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // 1. Device Identity
-            item {
-                DeviceIdentityCard(
-                    deviceId = deviceId,
-                    deviceName = viewModel.deviceName,
-                    processStartEpochMs = viewModel.processStartEpochMs,
-                    onCopyId = {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm.setPrimaryClip(ClipData.newPlainText("deviceId", deviceId))
-                        Toast.makeText(context, "已复制 deviceId", Toast.LENGTH_SHORT).show()
-                    },
-                )
-            }
-
-            // 2. Spike 1: Exact Alarms on HyperOS
-            item {
-                SpikeAlarmControlCard(
-                    strongMode = strongMode,
-                    customMinutes = customMinutes,
-                    onStrongModeChange = viewModel::setStrongModeEnabled,
-                    onCustomMinutesChange = viewModel::updateCustomMinutes,
-                    onScheduleMinutes = { mins -> viewModel.scheduleQuickMinutes(mins) },
-                    onScheduleStrongOneMin = { viewModel.scheduleQuickMinutes(1, forceStrong = true) },
-                    onScheduleCustom = viewModel::scheduleCustomMinutes,
-                    logCount = alarmLogs.size,
-                    onClearLogs = viewModel::clearAlarmLogs,
-                )
-            }
-
-            if (alarmLogs.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ),
-                    ) {
-                        Text(
-                            text = "暂无测试闹钟记录。点击上方按钮或通过 ADB 广播 com.todoassistant.DEBUG_SCHEDULE 预约测试。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                }
-            } else {
-                items(items = alarmLogs, key = { it.id }) { log ->
-                    AlarmLogRowCard(
-                        log = log,
-                        onDone = { viewModel.markAlarmDone(log.id) },
-                        onSnooze = { viewModel.snoozeAlarm(log.id) },
+            item(key = "device_identity") {
+                Box(modifier = Modifier.animateItem()) {
+                    DeviceIdentityCard(
+                        deviceId = deviceId,
+                        deviceName = viewModel.deviceName,
+                        processStartEpochMs = viewModel.processStartEpochMs,
+                        onCopyId = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("deviceId", deviceId))
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar("已复制设备标识")
+                            }
+                        },
                     )
                 }
             }
 
-            // 3. Permissions & HyperOS Guide
-            item {
-                PermissionGuideCard(
-                    items = permissions,
-                    onActionClick = { item ->
-                        if (item.id == PermissionCheckId.NOTIFICATIONS && !viewModel.isNotificationGranted()) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            runCatching {
-                                context.startActivity(viewModel.getPermissionSettingsIntent(item.id))
-                            }.onFailure { err ->
-                                Toast.makeText(
-                                    context,
-                                    "无法打开设置页: ${err.message}",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+            // 2. Exact Alarm Self-Test
+            item(key = "alarm_control") {
+                Box(modifier = Modifier.animateItem()) {
+                    AlarmDiagnosticControlCard(
+                        strongMode = strongMode,
+                        customMinutes = customMinutes,
+                        onStrongModeChange = viewModel::setStrongModeEnabled,
+                        onCustomMinutesChange = viewModel::updateCustomMinutes,
+                        onScheduleMinutes = { mins -> viewModel.scheduleQuickMinutes(mins) },
+                        onScheduleStrongOneMin = { viewModel.scheduleQuickMinutes(1, forceStrong = true) },
+                        onScheduleCustom = viewModel::scheduleCustomMinutes,
+                        logCount = alarmLogs.size,
+                        onClearLogs = viewModel::clearAlarmLogs,
+                    )
+                }
+            }
+
+            if (alarmLogs.isEmpty()) {
+                item(key = "alarm_logs_empty") {
+                    IosGroupedCard(
+                        contentPadding = PaddingValues(16.dp),
+                        modifier = Modifier.animateItem(),
+                    ) {
+                        Text(
+                            text = "暂无测试闹钟记录。点击上方快捷按钮预约测试以验证系统准点唤醒能力。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            } else {
+                items(items = alarmLogs, key = { "alarm_${it.id}" }) { log ->
+                    Box(modifier = Modifier.animateItem()) {
+                        AlarmLogRowCard(
+                            log = log,
+                            onDone = { viewModel.markAlarmDone(log.id) },
+                            onSnooze = { viewModel.snoozeAlarm(log.id) },
+                        )
+                    }
+                }
+            }
+
+            // 3. Permissions & Background Keep-Alive Guide
+            item(key = "permission_guide") {
+                Box(modifier = Modifier.animateItem()) {
+                    PermissionGuideCard(
+                        items = permissions,
+                        onActionClick = { item ->
+                            if (item.id == PermissionCheckId.NOTIFICATIONS && !viewModel.isNotificationGranted()) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                runCatching {
+                                    context.startActivity(viewModel.getPermissionSettingsIntent(item.id))
+                                }.onFailure { err ->
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar("无法打开设置页：${err.message ?: "未知错误"}")
+                                    }
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
 
-            // 4. Spike 2: LAN mDNS Discovery + Ping
-            item {
-                LanDiscoveryAndPingCard(
-                    discoveryState = discoveryState,
-                    manualEndpoint = manualEndpoint,
-                    pingState = pingState,
-                    onToggleDiscovery = viewModel::toggleLanDiscovery,
-                    onManualEndpointChange = viewModel::updateManualEndpoint,
-                    onPingManual = viewModel::pingManualEndpoint,
-                    onPingService = { svc -> viewModel.pingHostPort(svc.host, svc.port) },
-                )
+            // 4. LAN Discovery & Ping Test
+            item(key = "lan_ping") {
+                Box(modifier = Modifier.animateItem()) {
+                    LanDiscoveryAndPingCard(
+                        discoveryState = discoveryState,
+                        manualEndpoint = manualEndpoint,
+                        pingState = pingState,
+                        onToggleDiscovery = viewModel::toggleLanDiscovery,
+                        onManualEndpointChange = viewModel::updateManualEndpoint,
+                        onPingManual = viewModel::pingManualEndpoint,
+                        onPingService = { svc -> viewModel.pingHostPort(svc.host, svc.port) },
+                    )
+                }
             }
 
-            // 5. NetworkCallback Monitor
-            item {
-                NetworkMonitorCard(state = networkState)
+            // 5. Network Status Monitor
+            item(key = "network_monitor") {
+                Box(modifier = Modifier.animateItem()) {
+                    NetworkMonitorCard(state = networkState)
+                }
             }
         }
     }
@@ -261,15 +293,14 @@ private fun DeviceIdentityCard(
     processStartEpochMs: Long,
     onCopyId: () -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "设备身份 (RFC 9562 UUIDv7)",
+                text = "本机设备标识",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -280,19 +311,24 @@ private fun DeviceIdentityCard(
                     text = deviceId,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onCopyId) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "复制 deviceId")
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "复制设备标识",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
             Text(
-                text = "型号: $deviceName · 平台: android · 进程启动: ${
-                    timeMillisFormatter.format(Instant.ofEpochMilli(processStartEpochMs))
-                }",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "当前设备：$deviceName · 进程启动：${timeMillisFormatter.format(Instant.ofEpochMilli(processStartEpochMs))}",
+                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                color = colors.textSecondary,
             )
         }
     }
@@ -300,7 +336,7 @@ private fun DeviceIdentityCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SpikeAlarmControlCard(
+private fun AlarmDiagnosticControlCard(
     strongMode: Boolean,
     customMinutes: String,
     onStrongModeChange: (Boolean) -> Unit,
@@ -311,11 +347,9 @@ private fun SpikeAlarmControlCard(
     logCount: Int,
     onClearLogs: () -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -324,16 +358,21 @@ private fun SpikeAlarmControlCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AlarmAdd,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "Spike 1 · HyperOS 精确闹钟",
+                        text = "精确闹钟自检",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (logCount > 0) {
@@ -341,7 +380,7 @@ private fun SpikeAlarmControlCard(
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("清空 ($logCount)")
@@ -350,32 +389,38 @@ private fun SpikeAlarmControlCard(
             }
 
             Text(
-                text = "底层使用 AlarmManager.setAlarmClock()，通知渠道「提醒」支持完成与 10 分钟后稍后按钮。",
+                text = "底层使用系统精确闹钟接口（setAlarmClock），用于测试锁屏、息屏与重启后的准点触发偏差。",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.textSecondary,
             )
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(onClick = { onScheduleMinutes(1) }) {
-                    Text("+1 分钟")
+                listOf(1, 5, 30).forEach { mins ->
+                    FilledTonalButton(
+                        onClick = { onScheduleMinutes(mins) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = colors.inputFill,
+                            contentColor = colors.textPrimary,
+                        ),
+                    ) {
+                        Text("+${mins} 分钟")
+                    }
                 }
-                FilledTonalButton(onClick = { onScheduleMinutes(5) }) {
-                    Text("+5 分钟")
-                }
-                FilledTonalButton(onClick = { onScheduleMinutes(30) }) {
-                    Text("+30 分钟")
-                }
-                Button(onClick = onScheduleStrongOneMin) {
-                    Icon(
-                        imageVector = Icons.Rounded.NotificationsActive,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
+                Button(
+                    onClick = onScheduleStrongOneMin,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("强提醒 (+1分钟)")
+                    Text("强提醒 (+1分)")
                 }
             }
 
@@ -385,21 +430,14 @@ private fun SpikeAlarmControlCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("全屏强提醒模式", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                     Text(
-                        text = "全屏强提醒模式",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "开启后，上方快捷与自定义测试均附加 FullScreenIntent",
+                        text = "开启后测试闹钟将附加全屏唤醒页面",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
-                Switch(
-                    checked = strongMode,
-                    onCheckedChange = onStrongModeChange,
-                )
+                Switch(checked = strongMode, onCheckedChange = onStrongModeChange)
             }
 
             Row(
@@ -412,10 +450,20 @@ private fun SpikeAlarmControlCard(
                     onValueChange = onCustomMinutesChange,
                     label = { Text("自定义分钟") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = colors.inputFill,
+                        focusedContainerColor = colors.inputFill,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = colors.accent,
+                    ),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f),
                 )
-                Button(onClick = onScheduleCustom) {
+                Button(
+                    onClick = onScheduleCustom,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
                     Text("预约测试")
                 }
             }
@@ -429,56 +477,57 @@ private fun AlarmLogRowCard(
     onDone: () -> Unit,
     onSnooze: () -> Unit,
 ) {
-    val statusDisplay = when (log.status) {
-        SpikeAlarmStatus.SCHEDULED -> "已预约" to MaterialTheme.colorScheme.primary
-        SpikeAlarmStatus.FIRED -> "已触发" to Color(0xFFE65100)
-        SpikeAlarmStatus.DONE -> "已完成" to Color(0xFF2E7D32)
-        SpikeAlarmStatus.SNOOZED -> "已稍后" to MaterialTheme.colorScheme.tertiary
-        else -> log.status to MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = TodoTheme.colors
+    val (statusLabel, statusBg, statusFg) = when (log.status) {
+        SpikeAlarmStatus.SCHEDULED -> Triple("已预约", colors.accentContainer, colors.onAccentContainer)
+        SpikeAlarmStatus.FIRED -> Triple("已触发", colors.warningContainer, colors.onWarningContainer)
+        SpikeAlarmStatus.DONE -> Triple("已完成", colors.successContainer, colors.onSuccessContainer)
+        SpikeAlarmStatus.SNOOZED -> Triple("已稍后", colors.aiAccentContainer, colors.onAiAccentContainer)
+        else -> Triple(log.status, colors.inputFill, colors.textSecondary)
     }
 
     val delayColor = when {
-        log.delayMs == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        kotlin.math.abs(log.delayMs) <= 1_000L -> Color(0xFF2E7D32)
-        kotlin.math.abs(log.delayMs) <= 5_000L -> Color(0xFFEF6C00)
-        else -> MaterialTheme.colorScheme.error
+        log.delayMs == null -> colors.textSecondary
+        kotlin.math.abs(log.delayMs) <= 1_000L -> colors.success
+        kotlin.math.abs(log.delayMs) <= 5_000L -> colors.warning
+        else -> colors.danger
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = "#${log.id} ${log.label}",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (log.strongReminder) {
-                        StatusBadge(text = "强提醒", color = MaterialTheme.colorScheme.error)
-                    }
-                    StatusBadge(text = statusDisplay.first, color = statusDisplay.second)
+                if (log.strongReminder) {
+                    IosBadgePill(
+                        text = "强提醒",
+                        containerColor = colors.dangerContainer,
+                        contentColor = colors.onDangerContainer,
+                    )
                 }
+                IosBadgePill(
+                    text = statusLabel,
+                    containerColor = statusBg,
+                    contentColor = statusFg,
+                )
             }
 
             val scheduledStr = timeMillisFormatter.format(Instant.ofEpochMilli(log.scheduledAt))
             val firedStr = log.firedAt?.let { timeMillisFormatter.format(Instant.ofEpochMilli(it)) } ?: "等待触发"
             Text(
-                text = "计划: $scheduledStr   触发: $firedStr",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
+                text = "计划：$scheduledStr  ·  触发：$firedStr",
+                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                color = colors.textSecondary,
             )
 
             Row(
@@ -488,24 +537,24 @@ private fun AlarmLogRowCard(
             ) {
                 val delayText = log.delayMs?.let {
                     val sign = if (it >= 0) "+" else ""
-                    "偏差: ${sign}${it} ms"
-                } ?: "偏差: —"
+                    "偏差：${sign}${it} ms"
+                } ?: "偏差：—"
                 Text(
                     text = delayText,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                    fontWeight = FontWeight.SemiBold,
                     color = delayColor,
                 )
 
                 val coldText = when (log.wasColdStart) {
-                    true -> "冷启动 (进程年龄 ${log.processAgeAtFireMs ?: 0}ms)"
-                    false -> "热进程 (进程年龄 ${log.processAgeAtFireMs ?: 0}ms)"
-                    null -> "进程状态待触发"
+                    true -> "冷启动 (${log.processAgeAtFireMs ?: 0}ms)"
+                    false -> "热进程 (${log.processAgeAtFireMs ?: 0}ms)"
+                    null -> "待触发"
                 }
                 Text(
                     text = coldText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                    color = colors.textTertiary,
                 )
             }
 
@@ -516,15 +565,17 @@ private fun AlarmLogRowCard(
                 ) {
                     FilledTonalButton(
                         onClick = onDone,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("完成")
                     }
                     OutlinedButton(
                         onClick = onSnooze,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("10分钟后")
+                        Text("10 分钟后")
                     }
                 }
             }
@@ -537,62 +588,83 @@ private fun PermissionGuideCard(
     items: List<PermissionCheckItem>,
     onActionClick: (PermissionCheckItem) -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "权限与 HyperOS 后台保活引导",
+                text = "提醒权限与后台保活引导",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
             )
             Text(
-                text = "为保证锁屏/后台/重启后准点提醒，建议在小米 15 上全部设为允许，并在最近任务中锁定本应用。",
+                text = "为保证当前设备锁屏、后台与重启后准点提醒，建议全部设为允许；部分国产系统（如 HyperOS / MIUI）可在最近任务中锁定本应用。",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.textSecondary,
             )
 
             items.forEachIndexed { index, item ->
                 if (index > 0) {
-                    HorizontalDivider()
+                    IosInsetDivider(startIndent = 0.dp)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val (icon, tint) = when (item.state) {
-                        PermissionBadgeState.GRANTED -> Icons.Rounded.CheckCircle to Color(0xFF2E7D32)
-                        PermissionBadgeState.MISSING -> Icons.Rounded.ErrorOutline to MaterialTheme.colorScheme.error
-                        PermissionBadgeState.MANUAL_CHECK -> Icons.AutoMirrored.Rounded.HelpOutline to Color(0xFFEF6C00)
+                    val (icon, tint, pillBg, pillFg) = when (item.state) {
+                        PermissionBadgeState.GRANTED -> Quadruple(
+                            Icons.Rounded.CheckCircle,
+                            colors.success,
+                            colors.successContainer,
+                            colors.onSuccessContainer,
+                        )
+                        PermissionBadgeState.MISSING -> Quadruple(
+                            Icons.Rounded.ErrorOutline,
+                            colors.danger,
+                            colors.dangerContainer,
+                            colors.onDangerContainer,
+                        )
+                        PermissionBadgeState.MANUAL_CHECK -> Quadruple(
+                            Icons.AutoMirrored.Rounded.HelpOutline,
+                            colors.warning,
+                            colors.warningContainer,
+                            colors.onWarningContainer,
+                        )
                     }
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            StatusBadge(text = item.statusText, color = tint)
-                        }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IosBadgePill(
+                            text = item.statusText,
+                            containerColor = pillBg,
+                            contentColor = pillFg,
+                        )
                         Text(
                             text = item.subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.textSecondary,
                         )
                     }
                     OutlinedButton(
                         onClick = { onActionClick(item) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, colors.divider),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(item.actionLabel, style = MaterialTheme.typography.labelMedium)
@@ -602,6 +674,8 @@ private fun PermissionGuideCard(
         }
     }
 }
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
 private fun LanDiscoveryAndPingCard(
@@ -613,32 +687,34 @@ private fun LanDiscoveryAndPingCard(
     onPingManual: () -> Unit,
     onPingService: (DiscoveredService) -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Icon(
+                    imageVector = Icons.Rounded.Radar,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "局域网发现与连通测试",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = onToggleDiscovery,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Radar,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "Spike 2 · 局域网发现与 Ping",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Button(onClick = onToggleDiscovery) {
                     Text(if (discoveryState.isDiscovering) "停止发现" else "开始发现")
                 }
             }
@@ -650,11 +726,15 @@ private fun LanDiscoveryAndPingCard(
                 Text(
                     text = discoveryState.statusMessage,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 if (discoveryState.multicastLockHeld) {
-                    StatusBadge(text = "MulticastLock", color = MaterialTheme.colorScheme.primary)
+                    IosBadgePill(
+                        text = "MulticastLock",
+                        containerColor = colors.accentContainer,
+                        contentColor = colors.onAccentContainer,
+                    )
                 }
             }
 
@@ -662,18 +742,17 @@ private fun LanDiscoveryAndPingCard(
                 Text(
                     text = err,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = colors.danger,
                 )
             }
 
             if (discoveryState.services.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     discoveryState.services.forEach { svc ->
-                        Card(
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.inputFill,
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            ),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -686,23 +765,31 @@ private fun LanDiscoveryAndPingCard(
                                     Text(
                                         text = svc.displayName,
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${svc.host}:${svc.port}",
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
                                     )
                                     if (svc.txtAttributes.isNotEmpty()) {
                                         val txtLine = svc.txtAttributes.entries.joinToString(" · ") { (k, v) -> "$k=$v" }
                                         Text(
                                             text = txtLine,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = colors.textTertiary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
-                                FilledTonalButton(onClick = { onPingService(svc) }) {
+                                FilledTonalButton(
+                                    onClick = { onPingService(svc) },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
                                     Text("Ping")
                                 }
                             }
@@ -711,11 +798,12 @@ private fun LanDiscoveryAndPingCard(
                 }
             }
 
-            HorizontalDivider()
+            IosInsetDivider(startIndent = 0.dp)
 
             Text(
-                text = "手动地址测试 (GET /api/v1/ping)",
+                text = "手动地址连通测试",
                 style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -727,9 +815,19 @@ private fun LanDiscoveryAndPingCard(
                     onValueChange = onManualEndpointChange,
                     label = { Text("host:port") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = colors.inputFill,
+                        focusedContainerColor = colors.inputFill,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = colors.accent,
+                    ),
                     modifier = Modifier.weight(1f),
                 )
-                Button(onClick = onPingManual) {
+                Button(
+                    onClick = onPingManual,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
                     Text("Ping")
                 }
             }
@@ -742,18 +840,17 @@ private fun LanDiscoveryAndPingCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("正在 Ping ${pingState.target} …", style = MaterialTheme.typography.bodySmall)
+                        Text("正在 Ping ${pingState.target} …", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     }
                 }
 
                 is PingUiState.Success -> {
                     val res = pingState.result
-                    Card(
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.successContainer,
+                        contentColor = colors.onSuccessContainer,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        ),
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -765,18 +862,18 @@ private fun LanDiscoveryAndPingCard(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "设备: ${res.response.deviceName} (${res.response.platform}, v${res.response.protocol})",
+                                text = "设备：${res.response.deviceName} (${res.response.platform}, v${res.response.protocol})",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                text = "ID: ${res.response.deviceId}",
+                                text = "ID：${res.response.deviceId}",
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelSmall,
                             )
                             val offsetSign = if (res.clockOffsetMs >= 0) "+" else ""
                             Text(
-                                text = "RTT: ${res.rttMs} ms · 时钟偏差: ${offsetSign}${res.clockOffsetMs} ms",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "RTT：${res.rttMs} ms · 时钟偏差：${offsetSign}${res.clockOffsetMs} ms",
+                                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -784,14 +881,13 @@ private fun LanDiscoveryAndPingCard(
                 }
 
                 is PingUiState.Error -> {
-                    Card(
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.dangerContainer,
+                        contentColor = colors.onDangerContainer,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Ping 失败 · ${pingState.target}",
                                 style = MaterialTheme.typography.titleSmall,
@@ -811,11 +907,9 @@ private fun LanDiscoveryAndPingCard(
 
 @Composable
 private fun NetworkMonitorCard(state: NetworkMonitorState) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(contentPadding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -823,23 +917,25 @@ private fun NetworkMonitorCard(state: NetworkMonitorState) {
                 Icon(
                     imageVector = if (state.isWifi) Icons.Rounded.Wifi else Icons.Rounded.NetworkCheck,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = colors.accent,
+                    modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "网络状态监控 (NetworkCallback)",
+                    text = "网络状态监控",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
                 )
             }
             Text(
                 text = "当前状态：${state.summary}",
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                color = colors.textSecondary,
             )
 
             if (state.events.isNotEmpty()) {
-                HorizontalDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                IosInsetDivider(startIndent = 0.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.events.take(10).forEach { event ->
                         NetworkEventRow(event = event)
                     }
@@ -851,6 +947,7 @@ private fun NetworkMonitorCard(state: NetworkMonitorState) {
 
 @Composable
 private fun NetworkEventRow(event: NetworkEvent) {
+    val colors = TodoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -858,34 +955,21 @@ private fun NetworkEventRow(event: NetworkEvent) {
     ) {
         Text(
             text = timeShortFormatter.format(Instant.ofEpochMilli(event.timestampMs)),
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.tnumTextStyle(),
+            color = colors.textTertiary,
         )
-        AssistChip(
-            onClick = {},
-            label = { Text(event.type, style = MaterialTheme.typography.labelSmall) },
+        IosBadgePill(
+            text = event.type,
+            containerColor = colors.inputFill,
+            contentColor = colors.textSecondary,
         )
         Text(
             text = event.detail,
             style = MaterialTheme.typography.bodySmall,
+            color = colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun StatusBadge(text: String, color: Color) {
-    Surface(
-        color = color.copy(alpha = 0.14f),
-        contentColor = color,
-        shape = MaterialTheme.shapes.small,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
 }

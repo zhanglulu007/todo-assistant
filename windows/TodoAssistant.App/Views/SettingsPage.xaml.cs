@@ -1,19 +1,20 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.UI;
 
 namespace TodoAssistant.App.Views;
 
-public sealed partial class SettingsPage : Page
+public sealed partial class SettingsPage : Page, IRefreshablePage
 {
     private readonly SyncProtocolProcessor _syncProcessor;
     private readonly SettingsStore _settingsStore;
@@ -27,6 +28,9 @@ public sealed partial class SettingsPage : Page
         _syncProcessor = App.Services.GetRequiredService<SyncProtocolProcessor>();
         _settingsStore = App.Services.GetRequiredService<SettingsStore>();
         InitializeComponent();
+
+        Loaded += (_, _) => UpdateThemeSegmentVisuals();
+        ActualThemeChanged += (_, _) => UpdateThemeSegmentVisuals();
     }
 
     public static Visibility BoolToVisibility(bool value) =>
@@ -34,18 +38,19 @@ public sealed partial class SettingsPage : Page
 
     public static bool NotBool(bool value) => !value;
 
-    public static SolidColorBrush KeyBadgeBackground(bool hasKey) =>
-        hasKey
-            ? new SolidColorBrush(Color.FromArgb(30, 22, 163, 74))
-            : new SolidColorBrush(Color.FromArgb(24, 128, 128, 128));
+    public static string BoolToStatusTone(bool ok) => ok ? "Success" : "Danger";
 
-    public static SolidColorBrush KeyBadgeForeground(bool hasKey) =>
-        hasKey
-            ? new SolidColorBrush(Color.FromArgb(255, 22, 163, 74))
-            : new SolidColorBrush(Color.FromArgb(255, 110, 110, 110));
+    public static string CountToTone(int count) => count > 0 ? "Success" : "Neutral";
 
     public static string FormatWsCount(int count) =>
-        count > 0 ? $"{count} 台设备在线实时同步中" : "0 台在线（等待手机连接）";
+        count > 0 ? $"{count} 台实时在线" : "0 台在线";
+
+    public async Task RefreshAsync()
+    {
+        ViewModel.SyncFromState();
+        UpdateThemeSegmentVisuals();
+        await ViewModel.RefreshSyncStatusCommand.ExecuteAsync(null);
+    }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -56,6 +61,7 @@ public sealed partial class SettingsPage : Page
         _settingsStore.SettingsSaved += OnSettingsSaved;
 
         ViewModel.SyncFromState();
+        UpdateThemeSegmentVisuals();
         await ViewModel.LoadPairedDevicesAsync();
     }
 
@@ -68,9 +74,42 @@ public sealed partial class SettingsPage : Page
         _settingsStore.SettingsSaved -= OnSettingsSaved;
     }
 
+    private void ThemeSegment_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string mode })
+        {
+            ViewModel.SetThemeMode(mode);
+            UpdateThemeSegmentVisuals();
+        }
+    }
+
+    private void UpdateThemeSegmentVisuals()
+    {
+        string current = ViewModel.ThemeMode;
+        Brush activeBg = ThemeResourceLookup.GetBrush(this, "CardSurfaceBrush");
+        Brush activeFg = ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
+        Brush inactiveBg = new SolidColorBrush(Colors.Transparent);
+        Brush inactiveFg = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush");
+
+        void StyleSegment(Button btn, bool selected)
+        {
+            btn.Background = selected ? activeBg : inactiveBg;
+            btn.Foreground = selected ? activeFg : inactiveFg;
+            btn.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        StyleSegment(ThemeSystemBtn, current == "system");
+        StyleSegment(ThemeLightBtn, current == "light");
+        StyleSegment(ThemeDarkBtn, current == "dark");
+    }
+
     private void OnSettingsSaved(object? sender, AppSettings e)
     {
-        DispatcherQueue.TryEnqueue(() => ViewModel.SyncFromState());
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ViewModel.SyncFromState();
+            UpdateThemeSegmentVisuals();
+        });
     }
 
     private void OnPeerPaired(object? sender, PeerPairedEventArgs e)
@@ -100,10 +139,7 @@ public sealed partial class SettingsPage : Page
 
     private async void ShowPairingQr_Click(object sender, RoutedEventArgs e)
     {
-        if (XamlRoot is null)
-        {
-            return;
-        }
+        if (XamlRoot is null) return;
 
         PairingSession currentSession = ViewModel.CreatePairingSession();
 
@@ -115,10 +151,11 @@ public sealed partial class SettingsPage : Page
             Source = QrCodeBitmapHelper.RenderQrBitmap(currentSession.Uri, targetSizePx: 280)
         };
 
+        // Keep white background for reliable QR camera scanning in both Light and Dark mode.
         var qrFrame = new Border
         {
             Background = new SolidColorBrush(Colors.White),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14),
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = qrImage
@@ -127,7 +164,7 @@ public sealed partial class SettingsPage : Page
         var countdownText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontWeight = FontWeights.SemiBold,
             FontSize = 14
         };
 
@@ -138,13 +175,14 @@ public sealed partial class SettingsPage : Page
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
-            Opacity = 0.75
+            Foreground = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush")
         };
 
         var inlineFeedbackText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             FontSize = 12,
+            Foreground = ThemeResourceLookup.GetBrush(this, "SuccessSoftFgBrush"),
             Visibility = Visibility.Collapsed
         };
 
@@ -164,17 +202,21 @@ public sealed partial class SettingsPage : Page
             if (remainingMs <= 0)
             {
                 countdownText.Text = "配对码已过期，请点击「刷新配对码」重新生成";
+                countdownText.Foreground = ThemeResourceLookup.GetBrush(this, "DangerPrimaryBrush");
             }
             else
             {
                 TimeSpan rem = TimeSpan.FromMilliseconds(remainingMs);
                 countdownText.Text = $"配对码有效期剩余 {(int)rem.TotalMinutes:D2}:{rem.Seconds:D2}（单次有效）";
+                countdownText.Foreground = remainingMs < 60_000
+                    ? ThemeResourceLookup.GetBrush(this, "DangerPrimaryBrush")
+                    : ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
             }
         }
 
         UpdateSessionUi(currentSession);
 
-        var refreshBtn = new Button { Content = "刷新配对码" };
+        var refreshBtn = new Button { Content = "刷新配对码", CornerRadius = new CornerRadius(8) };
         refreshBtn.Click += (_, _) =>
         {
             PairingSession refreshed = ViewModel.CreatePairingSession();
@@ -183,7 +225,7 @@ public sealed partial class SettingsPage : Page
             inlineFeedbackText.Visibility = Visibility.Visible;
         };
 
-        var copyBtn = new Button { Content = "复制配对链接" };
+        var copyBtn = new Button { Content = "复制配对链接", CornerRadius = new CornerRadius(8) };
         copyBtn.Click += (_, _) =>
         {
             var dp = new DataPackage();
@@ -204,10 +246,10 @@ public sealed partial class SettingsPage : Page
 
         var instructionText = new TextBlock
         {
-            Text = "请确保手机与电脑位于同一局域网，打开 Android 端「待办助手」→「设置」→「扫码配对」。配对成功后本窗口将自动关闭。",
+            Text = "请确保手机与电脑处于同一局域网，打开 Android 端「待办助手」→「设置」→「扫码配对」。配对成功后本窗口将自动关闭。",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13,
-            Opacity = 0.85
+            Foreground = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush")
         };
 
         var contentPanel = new StackPanel
@@ -228,7 +270,8 @@ public sealed partial class SettingsPage : Page
             Content = contentPanel,
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot
+            XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme
         };
 
         var countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -250,11 +293,16 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private async void RemovePeer_Click(object sender, RoutedEventArgs e)
+    private void RemovePeer_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: PairedDeviceDisplayItem item })
+        if (sender is FrameworkElement { Tag: PairedDeviceDisplayItem item } anchor)
         {
-            await ViewModel.RemovePairedDeviceAsync(item);
+            ConfirmFlyoutHelper.ShowDestructiveConfirm(
+                anchor,
+                title: "确认解除设备配对？",
+                description: $"解除后「{item.DeviceName}」将立即断开同步，如需同步需重新扫码配对。",
+                confirmText: "解除配对",
+                onConfirmedAsync: () => ViewModel.RemovePairedDeviceAsync(item));
         }
     }
 
@@ -280,8 +328,17 @@ public sealed partial class SettingsPage : Page
 
     private void ClearLlmApiKey_Click(object sender, RoutedEventArgs e)
     {
-        LlmApiKeyBox.Password = string.Empty;
-        ViewModel.ClearLlmApiKey();
+        if (sender is not FrameworkElement anchor) return;
+        ConfirmFlyoutHelper.ShowDestructiveConfirm(
+            anchor,
+            title: "确认清除模型 API Key？",
+            description: "清除后智能助手将自动回退至本地离线规则解析。",
+            confirmText: "确认清除",
+            onConfirmed: () =>
+            {
+                LlmApiKeyBox.Password = string.Empty;
+                ViewModel.ClearLlmApiKey();
+            });
     }
 
     private void SaveAsrApiKey_Click(object sender, RoutedEventArgs e)
@@ -296,8 +353,17 @@ public sealed partial class SettingsPage : Page
 
     private void ClearAsrApiKey_Click(object sender, RoutedEventArgs e)
     {
-        AsrApiKeyBox.Password = string.Empty;
-        ViewModel.ClearAsrApiKey();
+        if (sender is not FrameworkElement anchor) return;
+        ConfirmFlyoutHelper.ShowDestructiveConfirm(
+            anchor,
+            title: "确认清除独立语音 API Key？",
+            description: "清除后语音识别将回退共用模型 API Key。",
+            confirmText: "确认清除",
+            onConfirmed: () =>
+            {
+                AsrApiKeyBox.Password = string.Empty;
+                ViewModel.ClearAsrApiKey();
+            });
     }
 
     private async void TestLlmConnection_Click(object sender, RoutedEventArgs e)

@@ -54,6 +54,26 @@ class TimerViewModel @Inject constructor(
         }
     }
 
+    fun startQuickCountdown(minutes: Int) {
+        viewModelScope.launch {
+            val existing = uiState.value.templates.firstOrNull {
+                it.timerMinutes == minutes && it.title == "${minutes} 分钟倒计时"
+            }
+            val taskId = existing?.id ?: todoRepository.createTask(
+                TaskDraft(
+                    title = "${minutes} 分钟倒计时",
+                    notes = "快捷倒计时",
+                    triggerType = TriggerType.TIMER,
+                    timerMinutes = minutes,
+                    ackMode = AckMode.CONFIRM,
+                    nagPolicy = NagPolicy.DEFAULT,
+                ),
+            ).id
+            todoRepository.startTimer(taskId)
+            timerLiveUpdateController.syncLiveTimerState()
+        }
+    }
+
     fun markDone(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markDone(occurrenceId)
@@ -71,6 +91,13 @@ class TimerViewModel @Inject constructor(
     fun cancelActiveTimer(occurrenceId: String) {
         viewModelScope.launch {
             todoRepository.markSkipped(occurrenceId)
+            timerLiveUpdateController.syncLiveTimerState()
+        }
+    }
+
+    fun reopen(occurrenceId: String) {
+        viewModelScope.launch {
+            todoRepository.reopen(occurrenceId)
             timerLiveUpdateController.syncLiveTimerState()
         }
     }
@@ -98,22 +125,27 @@ class TimerViewModel @Inject constructor(
 
     fun addAllStarterTemplates() {
         viewModelScope.launch {
-            STARTER_TEMPLATES.forEach { tpl ->
-                todoRepository.createTask(
-                    TaskDraft(
-                        title = tpl.title,
-                        notes = tpl.notes,
-                        triggerType = TriggerType.TIMER,
-                        timerMinutes = tpl.minutes,
-                        ackMode = tpl.ackMode,
-                        nagPolicy = NagPolicy.DEFAULT,
-                    ),
-                )
-            }
+            val existingTitles = uiState.value.templates.map { it.title }.toSet()
+            STARTER_TEMPLATES
+                .filter { it.title !in existingTitles }
+                .forEach { tpl ->
+                    todoRepository.createTask(
+                        TaskDraft(
+                            title = tpl.title,
+                            notes = tpl.notes,
+                            triggerType = TriggerType.TIMER,
+                            timerMinutes = tpl.minutes,
+                            ackMode = tpl.ackMode,
+                            nagPolicy = NagPolicy.DEFAULT,
+                        ),
+                    )
+                }
         }
     }
 
     companion object {
+        val QUICK_COUNTDOWN_MINUTES = listOf(5, 15, 25, 45)
+
         val STARTER_TEMPLATES = listOf(
             StarterTimerTemplate("洗衣服", 45, "洗衣机结束提醒及时晾晒", AckMode.CONFIRM),
             StarterTimerTemplate("煮饭", 30, "电饭煲焖饭完成提醒", AckMode.CONFIRM),

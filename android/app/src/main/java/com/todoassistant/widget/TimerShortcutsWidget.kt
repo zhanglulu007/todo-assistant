@@ -72,11 +72,13 @@ private fun TimerShortcutsWidgetContent(
     templates: List<Task>,
     openTimerTabIntent: Intent,
 ) {
+    val activeTaskIds = activeTimers.map { it.task.id }.toSet()
+
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
-            .cornerRadius(20.dp)
+            .cornerRadius(22.dp)
             .padding(14.dp),
     ) {
         Row(
@@ -87,7 +89,7 @@ private fun TimerShortcutsWidgetContent(
                 text = "一键计时",
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurface,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 ),
                 modifier = GlanceModifier
@@ -99,9 +101,9 @@ private fun TimerShortcutsWidgetContent(
             Box(
                 modifier = GlanceModifier
                     .background(GlanceTheme.colors.primary)
-                    .cornerRadius(10.dp)
+                    .cornerRadius(12.dp)
                     .clickable(actionStartActivity(openTimerTabIntent))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -135,8 +137,8 @@ private fun TimerShortcutsWidgetContent(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .background(GlanceTheme.colors.tertiaryContainer)
-                    .cornerRadius(12.dp)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .cornerRadius(14.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
@@ -168,7 +170,7 @@ private fun TimerShortcutsWidgetContent(
                 Box(
                     modifier = GlanceModifier
                         .background(GlanceTheme.colors.primary)
-                        .cornerRadius(8.dp)
+                        .cornerRadius(10.dp)
                         .clickable(
                             actionRunCallback<CompleteOccurrenceWidgetAction>(
                                 actionParametersOf(
@@ -176,7 +178,7 @@ private fun TimerShortcutsWidgetContent(
                                 ),
                             ),
                         )
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -198,9 +200,9 @@ private fun TimerShortcutsWidgetContent(
                 modifier = GlanceModifier
                     .fillMaxSize()
                     .background(GlanceTheme.colors.surfaceVariant)
-                    .cornerRadius(14.dp)
+                    .cornerRadius(16.dp)
                     .clickable(actionStartActivity(openTimerTabIntent))
-                    .padding(12.dp),
+                    .padding(14.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -223,31 +225,50 @@ private fun TimerShortcutsWidgetContent(
                             if (colIdx > 0) {
                                 Spacer(modifier = GlanceModifier.width(6.dp))
                             }
+                            val isRunning = tpl.id in activeTaskIds
                             Column(
                                 modifier = GlanceModifier
                                     .defaultWeight()
-                                    .background(GlanceTheme.colors.secondaryContainer)
-                                    .cornerRadius(12.dp)
+                                    .background(
+                                        if (isRunning) {
+                                            GlanceTheme.colors.primaryContainer
+                                        } else {
+                                            GlanceTheme.colors.secondaryContainer
+                                        },
+                                    )
+                                    .cornerRadius(14.dp)
                                     .clickable(
                                         actionRunCallback<StartTimerWidgetAction>(
                                             actionParametersOf(StartTimerWidgetAction.KEY_TASK_ID to tpl.id),
                                         ),
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                             ) {
                                 Text(
                                     text = tpl.title,
                                     style = TextStyle(
-                                        color = GlanceTheme.colors.onSecondaryContainer,
+                                        color = if (isRunning) {
+                                            GlanceTheme.colors.onPrimaryContainer
+                                        } else {
+                                            GlanceTheme.colors.onSecondaryContainer
+                                        },
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     maxLines = 1,
                                 )
                                 Text(
-                                    text = "${tpl.timerMinutes ?: 1} 分钟 · 点击启动",
+                                    text = if (isRunning) {
+                                        "● 进行中 · ${tpl.timerMinutes ?: 1} 分钟"
+                                    } else {
+                                        "${tpl.timerMinutes ?: 1} 分钟 · 点击启动"
+                                    },
                                     style = TextStyle(
-                                        color = GlanceTheme.colors.onSecondaryContainer,
+                                        color = if (isRunning) {
+                                            GlanceTheme.colors.onPrimaryContainer
+                                        } else {
+                                            GlanceTheme.colors.onSecondaryContainer
+                                        },
                                         fontSize = 11.sp,
                                     ),
                                     maxLines = 1,

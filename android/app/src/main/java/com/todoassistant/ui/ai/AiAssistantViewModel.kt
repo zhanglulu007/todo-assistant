@@ -148,6 +148,23 @@ class AiAssistantViewModel @Inject constructor(
         }
     }
 
+    fun selectAllOperations() {
+        _uiState.update { state ->
+            val allIds = state.plan?.writeOperations?.map { it.id }?.toSet().orEmpty()
+            state.copy(selectedOperationIds = allIds)
+        }
+    }
+
+    fun deselectAllOperations() {
+        _uiState.update { state ->
+            state.copy(selectedOperationIds = emptySet())
+        }
+    }
+
+    fun dismissExecutionSummary() {
+        _uiState.update { it.copy(executionSummary = null) }
+    }
+
     fun clearPlan() {
         _uiState.update {
             it.copy(

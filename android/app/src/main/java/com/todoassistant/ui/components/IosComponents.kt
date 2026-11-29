@@ -1,0 +1,736 @@
+package com.todoassistant.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.tnumTextStyle
+
+object TodoMotion {
+    val EaseOutQuart = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+    val SnappySpring = spring<Float>(
+        dampingRatio = 0.82f,
+        stiffness = 500f,
+    )
+
+    val SnappySpringDp = spring<Dp>(
+        dampingRatio = 0.82f,
+        stiffness = 500f,
+    )
+
+    val GentleSpring = spring<Float>(
+        dampingRatio = 0.88f,
+        stiffness = 360f,
+    )
+
+    fun <T> smoothTween(durationMillis: Int = 280) = tween<T>(
+        durationMillis = durationMillis,
+        easing = EaseOutQuart,
+    )
+
+    val NavSlideTween = tween<IntOffset>(
+        durationMillis = 300,
+        easing = EaseOutQuart,
+    )
+
+    val NavFadeTween = tween<Float>(
+        durationMillis = 220,
+        easing = EaseOutQuart,
+    )
+}
+
+@Composable
+fun Modifier.pressScale(
+    pressedScale: Float = 0.97f,
+    enabled: Boolean = true,
+): Modifier {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = TodoMotion.SnappySpring,
+        label = "press_scale",
+    )
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .pointerInput(enabled) {
+            if (!enabled) {
+                pressed = false
+                return@pointerInput
+            }
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    pressed = event.changes.any { it.pressed }
+                }
+            }
+        }
+}
+
+@Composable
+fun Modifier.pressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.97f,
+): Modifier {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = TodoMotion.SnappySpring,
+        label = "interaction_press_scale",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
+fun IosGroupedCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = TodoTheme.colors.groupedSurface,
+    borderColor: Color = TodoTheme.colors.hairline,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(0.5.dp, borderColor),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun IosSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    count: Int? = null,
+    leadingIcon: ImageVector? = null,
+    accentColor: Color = TodoTheme.colors.textSecondary,
+    badgeContainerColor: Color = TodoTheme.colors.inputFill,
+    badgeContentColor: Color = TodoTheme.colors.textSecondary,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
+                IosBadgePill(
+                    text = count.toString(),
+                    containerColor = badgeContainerColor,
+                    contentColor = badgeContentColor,
+                )
+            }
+        }
+        if (trailing != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                content = trailing,
+            )
+        }
+    }
+}
+
+@Composable
+fun IosInsetDivider(
+    modifier: Modifier = Modifier,
+    startIndent: Dp = 16.dp,
+    endIndent: Dp = 0.dp,
+) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = startIndent, end = endIndent),
+        thickness = 0.5.dp,
+        color = TodoTheme.colors.divider,
+    )
+}
+
+@Composable
+fun IosCircularCheckbox(
+    checked: Boolean,
+    onCheckedChange: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = TodoTheme.colors.accent,
+    checkedColor: Color = TodoTheme.colors.success,
+    contentDescriptionText: String = if (checked) "已完成" else "标记完成",
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (checked) 1.06f else 1f,
+        animationSpec = TodoMotion.SnappySpring,
+        label = "checkbox_scale",
+    )
+    val fillColor by animateColorAsState(
+        targetValue = if (checked) checkedColor else Color.Transparent,
+        animationSpec = TodoMotion.smoothTween(180),
+        label = "checkbox_fill",
+    )
+    val strokeColor by animateColorAsState(
+        targetValue = if (checked) checkedColor else accentColor,
+        animationSpec = TodoMotion.smoothTween(180),
+        label = "checkbox_stroke",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = TodoMotion.SnappySpring,
+        label = "checkbox_mark",
+    )
+
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .semantics { contentDescription = contentDescriptionText }
+            .clickable(
+                role = Role.Checkbox,
+                onClick = onCheckedChange,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .scale(scale)
+                .clip(CircleShape)
+                .background(fillColor)
+                .border(width = 2.dp, color = strokeColor, shape = CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checkScale > 0.01f) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .scale(checkScale),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun <T> IosSegmentedControl(
+    options: List<T>,
+    selectedOption: T,
+    onSelect: (T) -> Unit,
+    labelProvider: (T) -> String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    if (options.isEmpty()) return
+    val colors = TodoTheme.colors
+    val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(colors.inputFill)
+            .padding(3.dp),
+    ) {
+        val segmentWidth = maxWidth / options.size
+        val thumbOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = TodoMotion.SnappySpringDp,
+            label = "segment_thumb_offset",
+        )
+
+        Surface(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segmentWidth)
+                .fillMaxHeight(),
+            shape = RoundedCornerShape(8.5.dp),
+            color = if (colors.isDark) Color(0xFF3A3A3C) else Color(0xFFFFFFFF),
+            border = BorderStroke(0.5.dp, colors.hairline),
+            shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+        ) {}
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(),
+        ) {
+            options.forEach { option ->
+                val selected = option == selectedOption
+                val textColor by animateColorAsState(
+                    targetValue = when {
+                        !enabled -> colors.textDisabled
+                        selected -> colors.textPrimary
+                        else -> colors.textSecondary
+                    },
+                    animationSpec = TodoMotion.smoothTween(180),
+                    label = "segment_text_color",
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.5.dp))
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(option) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = labelProvider(option),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IosBadgePill(
+    text: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = TodoTheme.colors.inputFill,
+    contentColor: Color = TodoTheme.colors.textSecondary,
+    leadingIcon: ImageVector? = null,
+    dotColor: Color? = null,
+) {
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(999.dp),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            } else if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun IosEmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    iconTint: Color = TodoTheme.colors.accent,
+    iconContainerColor: Color = TodoTheme.colors.accentContainer,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val colors = TodoTheme.colors
+    IosGroupedCard(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(iconContainerColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IosPageHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: (@Composable () -> Unit)? = null,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    showBottomDivider: Boolean = false,
+) {
+    val colors = TodoTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.canvas)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) {
+                    subtitle()
+                }
+            }
+            if (actions != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    content = actions,
+                )
+            }
+        }
+        if (showBottomDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
+    }
+}
+
+@Composable
+fun CircularTimerRing(
+    progress: Float,
+    isOverdue: Boolean,
+    modifier: Modifier = Modifier,
+    size: Dp = 76.dp,
+    strokeWidth: Dp = 6.dp,
+    activeColor: Color = TodoTheme.colors.warning,
+    overdueColor: Color = TodoTheme.colors.danger,
+    trackColor: Color = TodoTheme.colors.inputFill,
+    centerContent: @Composable () -> Unit = {},
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 650, easing = TodoMotion.EaseOutQuart),
+        label = "timer_ring_progress",
+    )
+    val ringColor by animateColorAsState(
+        targetValue = if (isOverdue) overdueColor else activeColor,
+        animationSpec = TodoMotion.smoothTween(260),
+        label = "timer_ring_color",
+    )
+
+    val pulseAlpha = if (isOverdue) {
+        val infiniteTransition = rememberInfiniteTransition(label = "timer_overdue_pulse")
+        val alpha by infiniteTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = TodoMotion.EaseOutQuart),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "timer_overdue_alpha",
+        )
+        alpha
+    } else {
+        1f
+    }
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(size)) {
+            val strokePx = strokeWidth.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+            val topLeft = Offset(inset, inset)
+
+            drawArc(
+                color = trackColor,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+
+            val sweep = if (isOverdue) 360f else (360f * animatedProgress).coerceIn(0f, 360f)
+            if (sweep > 0.5f) {
+                drawArc(
+                    color = ringColor.copy(alpha = pulseAlpha),
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+        }
+        centerContent()
+    }
+}
+
+@Composable
+fun IosNumericStepper(
+    textValue: String,
+    onTextChange: (String) -> Unit,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier,
+    unitLabel: String? = null,
+    decrementEnabled: Boolean = true,
+    incrementEnabled: Boolean = true,
+    onDone: () -> Unit = {},
+) {
+    val colors = TodoTheme.colors
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.inputFill)
+            .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Surface(
+            modifier = Modifier.size(34.dp),
+            shape = RoundedCornerShape(9.dp),
+            color = if (decrementEnabled) colors.groupedSurface else Color.Transparent,
+            onClick = onDecrement,
+            enabled = decrementEnabled,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Remove,
+                    contentDescription = "减少",
+                    tint = if (decrementEnabled) colors.textPrimary else colors.textDisabled,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .width(if (unitLabel != null) 76.dp else 54.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            BasicTextField(
+                value = textValue,
+                onValueChange = { raw ->
+                    onTextChange(raw.filter { it.isDigit() }.take(4))
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.titleMedium.tnumTextStyle().copy(
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { onDone() }),
+                modifier = Modifier.weight(1f),
+            )
+            if (unitLabel != null) {
+                Text(
+                    text = unitLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.size(34.dp),
+            shape = RoundedCornerShape(9.dp),
+            color = if (incrementEnabled) colors.groupedSurface else Color.Transparent,
+            onClick = onIncrement,
+            enabled = incrementEnabled,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "增加",
+                    tint = if (incrementEnabled) colors.textPrimary else colors.textDisabled,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}

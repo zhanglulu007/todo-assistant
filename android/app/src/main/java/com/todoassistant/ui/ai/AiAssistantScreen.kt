@@ -9,8 +9,18 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,13 +34,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -49,43 +63,40 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -99,8 +110,17 @@ import com.todoassistant.domain.ai.AiOperationKind
 import com.todoassistant.domain.ai.AiQueryMatch
 import com.todoassistant.domain.ai.AsrProvider
 import com.todoassistant.ui.components.AckModeBadge
-import com.todoassistant.ui.components.StatusPill
+import com.todoassistant.ui.components.IosBadgePill
+import com.todoassistant.ui.components.IosCircularCheckbox
+import com.todoassistant.ui.components.IosGroupedCard
+import com.todoassistant.ui.components.IosInsetDivider
+import com.todoassistant.ui.components.IosPageHeader
+import com.todoassistant.ui.components.IosSectionHeader
 import com.todoassistant.ui.components.TodoFormatting
+import com.todoassistant.ui.components.TodoMotion
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.tnumTextStyle
+import java.net.URI
 import java.util.Locale
 
 private val QUICK_EXAMPLES = listOf(
@@ -114,6 +134,8 @@ private val QUICK_EXAMPLES = listOf(
 @Composable
 fun AiAssistantScreen(
     onOpenSettings: () -> Unit,
+    onEditTask: (String) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     viewModel: AiAssistantViewModel = hiltViewModel(),
 ) {
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
@@ -122,10 +144,39 @@ fun AiAssistantScreen(
     val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
     val elapsedSeconds by viewModel.elapsedSeconds.collectAsStateWithLifecycle()
 
+    val colors = TodoTheme.colors
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val listState = rememberLazyListState()
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val latestIsRecording by rememberUpdatedState(isRecording)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestIsRecording) {
+                viewModel.cancelVoiceRecording()
+            }
+        }
+    }
+
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+    }
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    // Auto-hide keyboard and scroll smoothly to preview/reply when a new plan arrives.
+    LaunchedEffect(uiState.plan) {
+        if (uiState.plan != null) {
+            keyboardController?.hide()
+            listState.animateScrollToItem(2)
+        }
+    }
 
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -163,6 +214,7 @@ fun AiAssistantScreen(
     }
 
     fun onMicButtonClick() {
+        keyboardController?.hide()
         if (isRecording) {
             viewModel.stopVoiceRecordingAndTranscribe()
             return
@@ -194,77 +246,114 @@ fun AiAssistantScreen(
     val writeOps = currentPlan?.writeOperations.orEmpty()
     val selectedWriteOps = writeOps.filter { it.id in uiState.selectedOperationIds }
     val selectedDeleteOps = selectedWriteOps.filter { it.isDestructive }
+    val allSelected = writeOps.isNotEmpty() && selectedWriteOps.size == writeOps.size
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = colors.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            LargeTopAppBar(
-                title = { Text("AI 助手") },
-                actions = {
-                    if (!aiConfig.hasLlmApiKey) {
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "配置 AI API Key",
+            IosPageHeader(
+                title = "助手",
+                showBottomDivider = isScrolled,
+                subtitle = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val onlineActive = aiConfig.isOnlineLlmReady
+                        val modeLabel = if (onlineActive) {
+                            "${resolveProviderDisplayName(aiConfig.llmBaseUrl)} · ${aiConfig.llmModel}"
+                        } else {
+                            "离线规则引擎"
+                        }
+                        IosBadgePill(
+                            text = modeLabel,
+                            leadingIcon = if (onlineActive) Icons.Rounded.AutoAwesome else Icons.Rounded.OfflineBolt,
+                            containerColor = if (onlineActive) colors.aiAccentContainer else colors.inputFill,
+                            contentColor = if (onlineActive) colors.onAiAccentContainer else colors.textSecondary,
+                        )
+                        Surface(
+                            onClick = { viewModel.setPreferOfflineParser(!aiConfig.preferOfflineParser) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (aiConfig.preferOfflineParser) colors.accentContainer else Color.Transparent,
+                            border = BorderStroke(0.5.dp, colors.hairline),
+                        ) {
+                            Text(
+                                text = if (aiConfig.preferOfflineParser) "已切换离线" else "切换离线",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (aiConfig.preferOfflineParser) colors.onAccentContainer else colors.textTertiary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
                     }
                 },
-                scrollBehavior = scrollBehavior,
+                actions = {
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "助手设置",
+                            tint = colors.textSecondary,
+                        )
+                    }
+                },
             )
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+                .padding(innerPadding)
+                .imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Engine Status Bar + Offline Toggle
-            item(key = "engine_status_bar") {
-                AiEngineStatusCard(
-                    config = aiConfig,
-                    onToggleOffline = viewModel::setPreferOfflineParser,
-                    onOpenSettings = onOpenSettings,
-                )
-            }
-
-            // 2. Natural Language & Voice Input Card
-            item(key = "input_card") {
-                ElevatedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ),
+            // 1. Sleek Natural Language & Voice Composer Card
+            item(key = "composer_card") {
+                IosGroupedCard(
+                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier.animateItem(),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = uiState.inputText,
                             onValueChange = viewModel::updateInputText,
-                            label = { Text("自然语言或语音指令") },
-                            placeholder = { Text("例如：每周三晚上8点倒垃圾，要确认") },
+                            placeholder = {
+                                Text(
+                                    text = "说一句话安排待办、修改日程或启动计时…",
+                                    color = colors.textTertiary,
+                                )
+                            },
                             minLines = 2,
                             maxLines = 5,
                             enabled = !isRecording && !uiState.isTranscribing,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = colors.inputFill,
+                                focusedContainerColor = colors.inputFill,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedBorderColor = colors.aiAccent.copy(alpha = 0.65f),
+                            ),
                             trailingIcon = {
                                 if (uiState.inputText.isNotEmpty() && !isRecording) {
                                     IconButton(onClick = viewModel::clearInput) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "清空输入")
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "清空输入",
+                                            tint = colors.textTertiary,
+                                        )
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        // Live WAV Recording Panel
-                        AnimatedVisibility(visible = isRecording) {
+                        // Live Animated Voice Recording Panel
+                        AnimatedVisibility(
+                            visible = isRecording,
+                            enter = expandVertically(TodoMotion.smoothTween(240)) + fadeIn(),
+                            exit = shrinkVertically(TodoMotion.smoothTween(200)) + fadeOut(),
+                        ) {
                             VoiceRecordingPanel(
                                 amplitude = amplitude,
                                 elapsedSeconds = elapsedSeconds,
@@ -276,8 +365,8 @@ fun AiAssistantScreen(
                         // Transcribing Indicator
                         AnimatedVisibility(visible = uiState.isTranscribing) {
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = colors.aiAccentContainer,
+                                contentColor = colors.onAiAccentContainer,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -289,34 +378,45 @@ fun AiAssistantScreen(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
+                                        color = colors.aiAccent,
                                     )
                                     Text(
-                                        text = "正在通过 ${aiConfig.asrProvider.labelZh} 识别语音并解析…",
+                                        text = "正在识别语音并整理待办…",
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                 }
                             }
                         }
 
-                        // Action Buttons Row
+                        // Primary Action Bar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
-                                onClick = { viewModel.planInput() },
+                                onClick = {
+                                    keyboardController?.hide()
+                                    viewModel.planInput()
+                                },
                                 enabled = uiState.inputText.isNotBlank() &&
                                     !uiState.isPlanning &&
                                     !uiState.isTranscribing &&
                                     !isRecording,
-                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.aiAccent,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp),
                             ) {
                                 if (uiState.isPlanning) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        color = LocalContentColor.current,
                                     )
                                 } else {
                                     Icon(
@@ -329,57 +429,54 @@ fun AiAssistantScreen(
                                 Text(if (uiState.isPlanning) "解析中…" else "解析指令")
                             }
 
-                            FilledTonalButton(
-                                onClick = ::onMicButtonClick,
+                            PulsingMicButton(
+                                isRecording = isRecording,
                                 enabled = !uiState.isTranscribing && !uiState.isPlanning,
-                                colors = if (isRecording) {
-                                    ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                } else {
-                                    ButtonDefaults.filledTonalButtonColors()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                    contentDescription = if (isRecording) "停止录音" else "语音输入",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isRecording) "停止" else "语音")
-                            }
+                                onClick = ::onMicButtonClick,
+                            )
                         }
 
-                        // Compact System Speech Chip + Hint
+                        // Footer Hint & Optional System Speech fallback (deduplicated!)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            AssistChip(
-                                onClick = { launchSystemSpeech() },
-                                enabled = !isRecording && !uiState.isTranscribing,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.RecordVoiceOver,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                label = { Text("系统语音") },
-                            )
+                            if (aiConfig.asrProvider != AsrProvider.SYSTEM) {
+                                Surface(
+                                    onClick = { launchSystemSpeech() },
+                                    enabled = !isRecording && !uiState.isTranscribing,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = colors.inputFill,
+                                    contentColor = colors.textSecondary,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RecordVoiceOver,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text("系统语音", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
                             Text(
-                                text = "所有写入操作均先预览再执行",
+                                text = "所有修改均先预览，确认后再执行",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textTertiary,
                             )
                         }
 
                         if (!uiState.errorMessage.isNullOrBlank()) {
                             Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                color = colors.dangerContainer,
+                                contentColor = colors.onDangerContainer,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -404,44 +501,50 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 3. Quick Example Chips
+            // 2. Quick Example Suggestions
             item(key = "quick_examples") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "快捷示例",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IosSectionHeader(title = "试试这样说")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         QUICK_EXAMPLES.forEach { example ->
-                            AssistChip(
-                                onClick = { viewModel.applyQuickExample(example) },
+                            Surface(
+                                onClick = {
+                                    keyboardController?.hide()
+                                    viewModel.applyQuickExample(example)
+                                },
                                 enabled = !isRecording && !uiState.isTranscribing && !uiState.isPlanning,
-                                label = { Text(example) },
-                            )
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.groupedSurface,
+                                border = BorderStroke(0.5.dp, colors.hairline),
+                            ) {
+                                Text(
+                                    text = example,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 4. Assistant Reply & Fallback Info
+            // 3. Assistant Reply Card
             if (currentPlan != null) {
                 item(key = "assistant_reply") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                        ),
+                    IosGroupedCard(
+                        containerColor = colors.aiAccentContainer.copy(alpha = if (colors.isDark) 0.55f else 0.72f),
+                        borderColor = colors.aiAccent.copy(alpha = 0.22f),
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier.animateItem(),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -453,28 +556,29 @@ fun AiAssistantScreen(
                                         Icons.Rounded.AutoAwesome
                                     },
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
+                                    tint = colors.aiAccent,
+                                    modifier = Modifier.size(17.dp),
                                 )
                                 Text(
                                     text = if (currentPlan.usedOfflineFallback) {
-                                        "离线规则解析结果"
+                                        "离线规则解析"
                                     } else {
-                                        "在线模型规划 · ${currentPlan.modelUsed ?: aiConfig.llmModel}"
+                                        "智能规划 · ${currentPlan.modelUsed ?: aiConfig.llmModel}"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onAiAccentContainer,
                                 )
                             }
                             Text(
                                 text = currentPlan.assistantReply,
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary,
                             )
                             if (currentPlan.usedOfflineFallback && !currentPlan.fallbackReason.isNullOrBlank()) {
                                 Text(
                                     text = currentPlan.fallbackReason,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.textSecondary,
                                 )
                             }
                         }
@@ -482,49 +586,72 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 5. Read-Only Query Results Cards (Immediate Display)
+            // 4. Read-Only Query Results Cards
             if (uiState.queryResults.isNotEmpty()) {
                 items(
                     items = uiState.queryResults,
                     key = { (op, _) -> "query_${op.id}" },
                 ) { (op, matches) ->
-                    QueryResultsCard(op = op, matches = matches)
+                    Box(modifier = Modifier.animateItem()) {
+                        QueryResultsCard(
+                            op = op,
+                            matches = matches,
+                            onEditTask = onEditTask,
+                        )
+                    }
                 }
             }
 
-            // 6. Pending Write Operations Preview List
+            // 5. Pending Write Operations Preview List
             if (writeOps.isNotEmpty()) {
                 item(key = "preview_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "待确认操作预览（已选 ${selectedWriteOps.size}/${writeOps.size}）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        TextButton(onClick = viewModel::clearPlan) {
-                            Text("清空")
-                        }
-                    }
+                    IosSectionHeader(
+                        title = "待确认操作（${selectedWriteOps.size}/${writeOps.size}）",
+                        accentColor = colors.textPrimary,
+                        modifier = Modifier.animateItem(),
+                        trailing = {
+                            if (writeOps.size > 1) {
+                                TextButton(
+                                    onClick = {
+                                        if (allSelected) {
+                                            viewModel.deselectAllOperations()
+                                        } else {
+                                            viewModel.selectAllOperations()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(if (allSelected) "取消全选" else "全选", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            TextButton(
+                                onClick = viewModel::clearPlan,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("清空", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                            }
+                        },
+                    )
                 }
 
                 items(
                     items = writeOps,
                     key = { op -> "write_${op.id}" },
                 ) { op ->
-                    OperationPreviewCard(
-                        operation = op,
-                        checked = op.id in uiState.selectedOperationIds,
-                        onToggle = { viewModel.toggleOperationSelection(op.id) },
-                    )
+                    Box(modifier = Modifier.animateItem()) {
+                        OperationPreviewCard(
+                            operation = op,
+                            checked = op.id in uiState.selectedOperationIds,
+                            onToggle = { viewModel.toggleOperationSelection(op.id) },
+                        )
+                    }
                 }
 
                 item(key = "execute_bar") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
@@ -536,21 +663,27 @@ fun AiAssistantScreen(
                                 }
                             },
                             enabled = selectedWriteOps.isNotEmpty() && !uiState.isExecuting,
+                            shape = RoundedCornerShape(12.dp),
                             colors = if (selectedDeleteOps.isNotEmpty()) {
                                 ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
+                                    containerColor = colors.danger,
+                                    contentColor = Color.White,
                                 )
                             } else {
-                                ButtonDefaults.buttonColors()
+                                ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = Color.White,
+                                )
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
                         ) {
                             if (uiState.isExecuting) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    color = LocalContentColor.current,
                                 )
                             } else {
                                 Icon(
@@ -565,17 +698,22 @@ fun AiAssistantScreen(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                if (selectedDeleteOps.isNotEmpty()) {
+                                text = if (selectedDeleteOps.isNotEmpty()) {
                                     "确认执行（含 ${selectedDeleteOps.size} 项删除）"
                                 } else {
                                     "确认执行 (${selectedWriteOps.size})"
                                 },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         OutlinedButton(
                             onClick = viewModel::clearPlan,
                             enabled = !uiState.isExecuting,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, colors.divider),
+                            modifier = Modifier.height(48.dp),
                         ) {
                             Text("取消")
                         }
@@ -583,37 +721,44 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 7. Execution Summary Feedback Card
+            // 6. Dismissible Execution Summary Feedback Card
             uiState.executionSummary?.let { summary ->
                 item(key = "execution_summary") {
-                    ExecutionSummaryCard(summary = summary)
+                    Box(modifier = Modifier.animateItem()) {
+                        ExecutionSummaryCard(
+                            summary = summary,
+                            onDismiss = viewModel::dismissExecutionSummary,
+                        )
+                    }
                 }
             }
         }
     }
 
-    // Secondary Confirmation Dialog for Destructive `delete_task` Operations
+    // Secondary Confirmation Dialog for Destructive `delete_task` Operations (spec/ai-assistant.md §3)
     if (showDeleteConfirmDialog && selectedDeleteOps.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmDialog = false },
+            containerColor = colors.elevatedSurface,
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.DeleteForever,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = colors.danger,
                 )
             },
             title = { Text("确认删除以下待办？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "本次执行包含删除操作。删除后将标记为软删除并同步到已配对设备：",
+                        text = "本次执行包含删除操作。删除后将同步到已配对设备：",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
                     )
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = RoundedCornerShape(10.dp),
+                        color = colors.dangerContainer,
+                        contentColor = colors.onDangerContainer,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -646,9 +791,10 @@ fun AiAssistantScreen(
                         showDeleteConfirmDialog = false
                         viewModel.executeSelectedOperations()
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
+                        containerColor = colors.danger,
+                        contentColor = Color.White,
                     ),
                 ) {
                     Text("确认删除并执行")
@@ -663,85 +809,63 @@ fun AiAssistantScreen(
     }
 }
 
-@Composable
-private fun AiEngineStatusCard(
-    config: AiConfig,
-    onToggleOffline: (Boolean) -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val onlineActive = config.isOnlineLlmReady
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (onlineActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            },
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = if (onlineActive) Icons.Rounded.AutoAwesome else Icons.Rounded.OfflineBolt,
-                    contentDescription = null,
-                    tint = if (onlineActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(20.dp),
-                )
-                Column {
-                    Text(
-                        text = if (onlineActive) {
-                            "DeepSeek 在线 · ${config.llmModel}"
-                        } else {
-                            "离线规则引擎"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = when {
-                            onlineActive -> "语音：${config.asrProvider.labelZh}"
-                            !config.hasLlmApiKey -> "未配置 API Key，已启用本地规则解析"
-                            else -> "已手动切换离线模式"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+private fun resolveProviderDisplayName(baseUrl: String): String {
+    val lower = baseUrl.lowercase(Locale.US)
+    if ("deepseek" in lower) return "DeepSeek"
+    val host = runCatching { URI(baseUrl).host }.getOrNull().orEmpty()
+    return host.removePrefix("api.").ifBlank { "在线模型" }
+}
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilterChip(
-                    selected = config.preferOfflineParser,
-                    onClick = { onToggleOffline(!config.preferOfflineParser) },
-                    label = { Text("离线模式") },
+@Composable
+private fun PulsingMicButton(
+    isRecording: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val pulseScale = if (isRecording) {
+        val transition = rememberInfiniteTransition(label = "mic_pulse")
+        val s by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.18f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(750, easing = TodoMotion.EaseOutQuart),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "mic_pulse_scale",
+        )
+        s
+    } else {
+        1f
+    }
+
+    Box(
+        modifier = Modifier.size(48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isRecording) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .scale(pulseScale)
+                    .clip(CircleShape)
+                    .background(colors.danger.copy(alpha = 0.24f)),
+            )
+        }
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            color = if (isRecording) colors.danger else colors.inputFill,
+            contentColor = if (isRecording) Color.White else colors.aiAccent,
+            modifier = Modifier.size(46.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    contentDescription = if (isRecording) "停止录音" else "语音输入",
+                    modifier = Modifier.size(22.dp),
                 )
-                if (!config.hasLlmApiKey) {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "前往设置配置 Key",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
             }
         }
     }
@@ -754,19 +878,20 @@ private fun VoiceRecordingPanel(
     onStopAndTranscribe: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val colors = TodoTheme.colors
     val barMultipliers = remember {
-        listOf(0.35f, 0.55f, 0.8f, 1.0f, 0.7f, 0.95f, 0.6f, 0.9f, 0.75f, 0.5f, 0.85f, 0.4f)
+        listOf(0.32f, 0.56f, 0.82f, 1.0f, 0.72f, 0.94f, 0.62f, 0.9f, 0.76f, 0.5f, 0.84f, 0.42f, 0.68f, 0.36f)
     }
     val formattedTime = String.format(
         Locale.US,
-        "%02d:%02d / 02:00",
+        "%02d:%02d",
         elapsedSeconds / 60,
         elapsedSeconds % 60,
     )
 
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        color = colors.aiAccentContainer,
+        contentColor = colors.onAiAccentContainer,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -785,47 +910,46 @@ private fun VoiceRecordingPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(colors.danger),
                     )
                     Text(
-                        text = "正在录音 (16kHz WAV)…",
+                        text = "正在聆听，点击停止",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
                     )
                 }
                 Text(
                     text = formattedTime,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
+                    color = colors.aiAccent,
                 )
             }
 
-            // Live Animated Amplitude Waveform
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 barMultipliers.forEach { weight ->
                     val targetFraction = (0.18f + amplitude * weight * 0.82f).coerceIn(0.15f, 1f)
                     val animatedHeight by animateFloatAsState(
                         targetValue = targetFraction,
-                        animationSpec = tween(durationMillis = 120),
+                        animationSpec = tween(durationMillis = 110),
                         label = "voice_bar",
                     )
                     Box(
                         modifier = Modifier
-                            .width(7.dp)
+                            .width(6.dp)
                             .height((32f * animatedHeight).dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.tertiary),
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.aiAccent),
                     )
                 }
             }
@@ -836,6 +960,11 @@ private fun VoiceRecordingPanel(
             ) {
                 Button(
                     onClick = onStopAndTranscribe,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.aiAccent,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -854,89 +983,99 @@ private fun VoiceRecordingPanel(
 private fun QueryResultsCard(
     op: AiOperation,
     matches: List<AiQueryMatch>,
+    onEditTask: (String) -> Unit,
 ) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-    ) {
-        Column(
+    val colors = TodoTheme.colors
+    IosGroupedCard {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = op.summary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IosBadgePill(
+                text = "${matches.size} 项",
+                containerColor = colors.accentContainer,
+                contentColor = colors.onAccentContainer,
+            )
+        }
+
+        if (matches.isEmpty()) {
+            IosInsetDivider(startIndent = 16.dp)
+            Text(
+                text = "没有找到符合条件的待办事项。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(16.dp),
+            )
+        } else {
+            matches.take(20).forEach { item ->
+                IosInsetDivider(startIndent = 16.dp)
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEditTask(item.taskId) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = op.summary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                StatusPill(
-                    text = "${matches.size} 项",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-
-            if (matches.isEmpty()) {
-                Text(
-                    text = "没有找到符合条件的待办事项。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                matches.take(20).forEachIndexed { idx, item ->
-                    if (idx > 0) {
-                        HorizontalDivider()
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                            )
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.subtitle.isNotBlank()) {
                             Text(
                                 text = item.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (item.ackMode != AckMode.NOTIFY) {
-                            AckModeBadge(ackMode = item.ackMode)
-                        }
                     }
-                }
-                if (matches.size > 20) {
-                    Text(
-                        text = "仅显示前 20 项，共 ${matches.size} 项",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (item.ackMode != AckMode.NOTIFY) {
+                        AckModeBadge(ackMode = item.ackMode)
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "编辑",
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+            if (matches.size > 20) {
+                IosInsetDivider(startIndent = 16.dp)
+                Text(
+                    text = "仅显示前 20 项，共 ${matches.size} 项",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textTertiary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
             }
         }
     }
@@ -949,26 +1088,37 @@ private fun OperationPreviewCard(
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
+    val colors = TodoTheme.colors
     val isDelete = operation.isDestructive
-    val containerColor = when {
-        isDelete -> MaterialTheme.colorScheme.errorContainer
-        checked -> MaterialTheme.colorScheme.surfaceContainerLow
-        else -> MaterialTheme.colorScheme.surfaceContainerLowest
-    }
-    val contentColor = if (isDelete) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isDelete && checked -> colors.dangerContainer
+            isDelete -> colors.groupedSurface
+            checked -> colors.groupedSurface
+            else -> colors.groupedSurface.copy(alpha = 0.65f)
+        },
+        animationSpec = TodoMotion.smoothTween(200),
+        label = "op_container",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isDelete && checked -> colors.danger.copy(alpha = 0.55f)
+            checked -> colors.accent.copy(alpha = 0.45f)
+            else -> colors.hairline
+        },
+        animationSpec = TodoMotion.smoothTween(200),
+        label = "op_border",
+    )
 
     val badgeColors = when (operation.kind) {
-        AiOperationKind.CREATE_TASK -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        AiOperationKind.UPDATE_TASK -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        AiOperationKind.COMPLETE_OCCURRENCE -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        AiOperationKind.SNOOZE_OCCURRENCE -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        AiOperationKind.START_TIMER -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        AiOperationKind.DELETE_TASK -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.onError
-        AiOperationKind.QUERY_TASKS -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+        AiOperationKind.CREATE_TASK -> colors.accentContainer to colors.onAccentContainer
+        AiOperationKind.UPDATE_TASK -> colors.aiAccentContainer to colors.onAiAccentContainer
+        AiOperationKind.COMPLETE_OCCURRENCE -> colors.successContainer to colors.onSuccessContainer
+        AiOperationKind.SNOOZE_OCCURRENCE -> colors.warningContainer to colors.onWarningContainer
+        AiOperationKind.START_TIMER -> colors.warningContainer to colors.onWarningContainer
+        AiOperationKind.DELETE_TASK -> colors.danger to Color.White
+        AiOperationKind.QUERY_TASKS -> colors.inputFill to colors.textSecondary
     }
 
     val icon = when (operation.kind) {
@@ -981,50 +1131,50 @@ private fun OperationPreviewCard(
         AiOperationKind.QUERY_TASKS -> Icons.Rounded.Search
     }
 
-    ElevatedCard(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggle),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = containerColor,
-            contentColor = contentColor,
-        ),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(if (checked) 1.dp else 0.5.dp, borderColor),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Checkbox(
+            IosCircularCheckbox(
                 checked = checked,
-                onCheckedChange = { onToggle() },
+                onCheckedChange = onToggle,
+                accentColor = if (isDelete) colors.danger else colors.accent,
+                checkedColor = if (isDelete) colors.danger else colors.accent,
+                contentDescriptionText = if (checked) "取消选中此操作" else "选中此操作",
             )
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    StatusPill(
+                    IosBadgePill(
                         text = operation.kind.labelZh,
+                        leadingIcon = icon,
                         containerColor = badgeColors.first,
                         contentColor = badgeColors.second,
                     )
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
                     if (isDelete) {
                         Text(
-                            text = "高风险 · 需二次确认",
+                            text = "需二次确认",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.danger,
                         )
                     }
                 }
@@ -1036,23 +1186,24 @@ private fun OperationPreviewCard(
                         ?: operation.summary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
                 )
 
                 val detailLines = buildOperationDetailLines(operation)
                 if (detailLines.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         detailLines.forEach { detail ->
-                            StatusPill(
+                            IosBadgePill(
                                 text = detail,
                                 containerColor = if (isDelete) {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                    colors.groupedSurface.copy(alpha = 0.72f)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                    colors.inputFill
                                 },
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentColor = colors.textSecondary,
                             )
                         }
                     }
@@ -1064,13 +1215,14 @@ private fun OperationPreviewCard(
 
 private fun buildOperationDetailLines(op: AiOperation): List<String> {
     val lines = ArrayList<String>()
-    op.triggerType?.let { lines.add(it.labelZh) }
-    op.dueAtIso?.let { iso ->
-        val ms = AiOperationExecutor.parseIsoToEpochMs(iso)
-        lines.add(if (ms != null) TodoFormatting.formatEpochDateTime(ms) else iso)
+    op.triggerType?.let { if (it != com.todoassistant.domain.TriggerType.ONCE) lines.add(it.labelZh) }
+    val dueMs = op.dueAtIso?.let { AiOperationExecutor.parseIsoToEpochMs(it) }
+    if (op.rrule != null) {
+        lines.add(TodoFormatting.formatRruleSummary(op.rrule, dueMs))
+    } else if (op.dueAtIso != null) {
+        lines.add(if (dueMs != null) TodoFormatting.formatEpochDateTime(dueMs) else op.dueAtIso)
     }
-    op.rrule?.let { lines.add(it) }
-    op.intervalDays?.let { lines.add("每隔 $it 天") }
+    op.intervalDays?.let { lines.add("完成后每隔 $it 天") }
     op.timerMinutes?.let { lines.add("倒计时 $it 分钟") }
     if (op.lunarMonth != null && op.lunarDay != null) {
         val m = TodoFormatting.LUNAR_MONTH_NAMES.getOrElse(op.lunarMonth - 1) { "${op.lunarMonth}月" }
@@ -1091,7 +1243,7 @@ private fun buildOperationDetailLines(op: AiOperation): List<String> {
         }
         lines.add("提前 $formatted 预警")
     }
-    op.ackMode?.let { lines.add(it.labelZh) }
+    op.ackMode?.let { if (it != AckMode.NOTIFY) lines.add(it.labelZh) }
     op.action?.let { act -> lines.add(if (act == "skip") "跳过本次" else "标记完成") }
     op.snoozeMinutes?.let { lines.add("推迟 $it 分钟") }
     op.preset?.let { preset ->
@@ -1121,50 +1273,65 @@ private fun buildOperationDetailLines(op: AiOperation): List<String> {
 }
 
 @Composable
-private fun ExecutionSummaryCard(summary: AiExecutionSummary) {
+private fun ExecutionSummaryCard(
+    summary: AiExecutionSummary,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
     val allOk = summary.failedCount == 0
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (allOk) {
-                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
-            } else {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
-            },
-        ),
+    IosGroupedCard(
+        containerColor = if (allOk) colors.successContainer else colors.dangerContainer,
+        borderColor = (if (allOk) colors.success else colors.danger).copy(alpha = 0.28f),
+        contentPadding = PaddingValues(14.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = if (allOk) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "执行结果（成功 ${summary.succeededCount} / 失败 ${summary.failedCount}）",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = if (allOk) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = if (allOk) colors.onSuccessContainer else colors.onDangerContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "执行完成（成功 ${summary.succeededCount} · 失败 ${summary.failedCount}）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (allOk) colors.onSuccessContainer else colors.onDangerContainer,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭结果卡片",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
             summary.results.forEach { item ->
                 Text(
                     text = "${if (item.success) "✓" else "✗"} ${item.message}",
                     style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary,
                 )
             }
             if (!summary.syncStatusMessage.isNullOrBlank()) {
                 Text(
                     text = "同步状态：${summary.syncStatusMessage}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.textSecondary,
                 )
             }
         }

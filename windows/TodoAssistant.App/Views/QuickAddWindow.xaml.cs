@@ -1,10 +1,12 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Data;
@@ -13,6 +15,7 @@ using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
 using Windows.Graphics;
 using Windows.System;
+using Windows.UI.Core;
 using WinRT.Interop;
 
 namespace TodoAssistant.App.Views;
@@ -20,8 +23,8 @@ namespace TodoAssistant.App.Views;
 public sealed partial class QuickAddWindow : Window
 {
     private const int BaseWidth = 580;
-    private const int CompactHeight = 315;
-    private const int ExpandedHeight = 450;
+    private const int CompactHeight = 336;
+    private const int ExpandedHeight = 510;
 
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
@@ -32,6 +35,7 @@ public sealed partial class QuickAddWindow : Window
     private int _selectedPreset; // 0=1h, 1=tonight, 2=tomorrow 09:00, 3=inbox
     private bool _isSaving;
     private bool _isAiParsing;
+    private CancellationTokenSource? _aiParseCts;
     private AiPlanResult? _currentAiPlan;
 
     public QuickAddWindow(TodoRepository repository, AppSettings settings, AiAssistantService aiService)
@@ -55,8 +59,6 @@ public sealed partial class QuickAddWindow : Window
             _appWindow.SetIcon(icoPath);
         }
 
-        _appWindow.Resize(new SizeInt32(BaseWidth, CompactHeight));
-
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsAlwaysOnTop = true;
@@ -65,7 +67,7 @@ public sealed partial class QuickAddWindow : Window
             presenter.IsMinimizable = false;
         }
 
-        CenterOnPrimaryDisplay(BaseWidth, CompactHeight);
+        ResizeAndCenterOnCursorDisplay(BaseWidth, CompactHeight);
 
         AckModeCombo.SelectedIndex = EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode) switch
         {
@@ -74,21 +76,36 @@ public sealed partial class QuickAddWindow : Window
             _ => 0
         };
 
+        RootGrid.ActualThemeChanged += (_, _) =>
+            ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
+        Closed += OnWindowClosed;
+
         UpdateTonightLabelAndPreview();
         Activated += OnWindowActivated;
+    }
+
+    public void ApplyTheme(ElementTheme theme)
+    {
+        RootGrid.RequestedTheme = theme;
+        ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
     }
 
     public void FocusInputAndBringToFront()
     {
         UpdateTonightLabelAndPreview();
+        int targetLogicalH = AiPreviewBorder.Visibility == Visibility.Visible ? ExpandedHeight : CompactHeight;
+        ResizeAndCenterOnCursorDisplay(BaseWidth, targetLogicalH);
+
         _appWindow.Show();
         Activate();
+        ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
         SetForegroundWindow(_hwnd);
+        MotionHelper.AnimateFadeSlideIn(BodyGrid, offsetY: 10, durationMs: 210);
         TitleBox.Focus(FocusState.Programmatic);
         TitleBox.SelectAll();
     }
 
-    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
         if (args.WindowActivationState != WindowActivationState.Deactivated)
         {
@@ -96,20 +113,70 @@ public sealed partial class QuickAddWindow : Window
         }
     }
 
-    private void CenterOnPrimaryDisplay(int width, int height)
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        _aiParseCts?.Cancel();
+        _aiParseCts?.Dispose();
+        _aiParseCts = null;
+    }
+
+    private double GetDpiScale()
+    {
+        if (RootGrid.XamlRoot is { RasterizationScale: > 0 } root)
+        {
+            return root.RasterizationScale;
+        }
+
+        uint dpi = GetDpiForWindow(_hwnd);
+        return dpi > 0 ? dpi / 96.0 : 1.0;
+    }
+
+    private void ResizeForDpi(int logicalWidth, int logicalHeight)
+    {
+        double scale = GetDpiScale();
+        int physW = (int)Math.Round(logicalWidth * scale);
+        int physH = (int)Math.Round(logicalHeight * scale);
+        _appWindow.Resize(new SizeInt32(physW, physH));
+    }
+
+    private void ResizeAndCenterOnCursorDisplay(int logicalWidth, int logicalHeight)
     {
         try
         {
-            WindowId windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
-            DisplayArea display = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+            DisplayArea display;
+            if (GetCursorPos(out NativePoint cursor))
+            {
+                display = DisplayArea.GetFromPoint(new PointInt32(cursor.X, cursor.Y), DisplayAreaFallback.Primary);
+            }
+            else
+            {
+                display = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
+            }
+
+            // Move first onto target display if needed so GetDpiForWindow reflects that monitor's DPI.
             RectInt32 work = display.WorkArea;
-            int x = work.X + Math.Max(0, (work.Width - width) / 2);
-            int y = work.Y + Math.Max(0, (work.Height - height) / 3);
-            _appWindow.Move(new PointInt32(x, y));
+            double scale = GetDpiScale();
+            int physW = Math.Min((int)Math.Round(logicalWidth * scale), Math.Max(420, work.Width - 40));
+            int physH = Math.Min((int)Math.Round(logicalHeight * scale), Math.Max(280, work.Height - 40));
+
+            int x = work.X + Math.Max(0, (work.Width - physW) / 2);
+            int y = work.Y + Math.Max(0, (work.Height - physH) / 3);
+            _appWindow.MoveAndResize(new RectInt32(x, y, physW, physH));
+
+            // Recompute once in case target monitor has a different DPI scale than the initial monitor.
+            double updatedScale = GetDpiScale();
+            if (Math.Abs(updatedScale - scale) > 0.01)
+            {
+                physW = Math.Min((int)Math.Round(logicalWidth * updatedScale), Math.Max(420, work.Width - 40));
+                physH = Math.Min((int)Math.Round(logicalHeight * updatedScale), Math.Max(280, work.Height - 40));
+                x = work.X + Math.Max(0, (work.Width - physW) / 2);
+                y = work.Y + Math.Max(0, (work.Height - physH) / 3);
+                _appWindow.MoveAndResize(new RectInt32(x, y, physW, physH));
+            }
         }
         catch
         {
-            // Keep OS default position if display query fails.
+            ResizeForDpi(logicalWidth, logicalHeight);
         }
     }
 
@@ -167,15 +234,53 @@ public sealed partial class QuickAddWindow : Window
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
-            Close();
+            if (_isAiParsing)
+            {
+                _aiParseCts?.Cancel();
+                return;
+            }
+
+            if (!_isSaving)
+            {
+                Close();
+            }
+
+            return;
+        }
+
+        if (e.Key == VirtualKey.Enter && _currentAiPlan is not null &&
+            AiPreviewBorder.Visibility == Visibility.Visible &&
+            AiConfirmSaveButton.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            _ = ConfirmAiPlanAndCloseAsync();
         }
     }
 
     private void TitleBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter)
+        if (e.Key != VirtualKey.Enter)
         {
-            e.Handled = true;
+            return;
+        }
+
+        e.Handled = true;
+
+        if (_currentAiPlan is not null &&
+            AiPreviewBorder.Visibility == Visibility.Visible &&
+            AiConfirmSaveButton.Visibility == Visibility.Visible)
+        {
+            _ = ConfirmAiPlanAndCloseAsync();
+            return;
+        }
+
+        CoreVirtualKeyStates ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        if ((ctrlState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down)
+        {
+            _ = ParseWithAiAsync();
+        }
+        else
+        {
             _ = SaveAndCloseAsync();
         }
     }
@@ -188,7 +293,16 @@ public sealed partial class QuickAddWindow : Window
         }
     }
 
-    private void CancelButton_Click(object sender, RoutedEventArgs e) => Close();
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isAiParsing)
+        {
+            _aiParseCts?.Cancel();
+            return;
+        }
+
+        Close();
+    }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = SaveAndCloseAsync();
 
@@ -215,7 +329,7 @@ public sealed partial class QuickAddWindow : Window
     {
         _currentAiPlan = null;
         AiPreviewBorder.Visibility = Visibility.Collapsed;
-        _appWindow.Resize(new SizeInt32(BaseWidth, CompactHeight));
+        ResizeForDpi(BaseWidth, CompactHeight);
     }
 
     private async Task ParseWithAiAsync()
@@ -234,21 +348,29 @@ public sealed partial class QuickAddWindow : Window
             return;
         }
 
+        _aiParseCts?.Cancel();
+        _aiParseCts?.Dispose();
+        _aiParseCts = new CancellationTokenSource();
+        CancellationToken ct = _aiParseCts.Token;
+
         _isAiParsing = true;
         AiParseButton.IsEnabled = false;
         SaveButton.IsEnabled = false;
+        AiParseSpinner.IsActive = true;
+        AiParseSpinner.Visibility = Visibility.Visible;
+        AiParseIcon.Visibility = Visibility.Collapsed;
         AiParseButtonLabel.Text = "解析中...";
         HintText.Visibility = Visibility.Collapsed;
 
         try
         {
-            AiPlanResult plan = await _aiService.PlanAsync(input);
+            AiPlanResult plan = await _aiService.PlanAsync(input, ct);
             _currentAiPlan = plan;
 
             string modeLabel = plan.UsedOfflineFallback
                 ? "离线规则解析"
                 : $"在线模型 · {plan.ModelUsed ?? _settings.LlmModel}";
-            AiPreviewHeaderText.Text = $"AI 解析预览（{modeLabel}）";
+            AiPreviewHeaderText.Text = $"智能解析预览 · {modeLabel}";
 
             var writeOps = plan.Operations.Where(o => o.IsWriteOperation).ToList();
             var queryOps = plan.Operations.Where(o => !o.IsWriteOperation).ToList();
@@ -256,7 +378,7 @@ public sealed partial class QuickAddWindow : Window
 
             if (writeOps.Count == 0 && queryOps.Count > 0)
             {
-                IReadOnlyList<AiQueryMatch> matches = await _aiService.ExecuteQueryAsync(queryOps[0]);
+                IReadOnlyList<AiQueryMatch> matches = await _aiService.ExecuteQueryAsync(queryOps[0], ct);
                 string topPreview = matches.Count == 0
                     ? "没有找到符合条件的待办。"
                     : $"共找到 {matches.Count} 条：{string.Join("、", matches.Take(3).Select(m => m.Title))}" +
@@ -281,7 +403,7 @@ public sealed partial class QuickAddWindow : Window
             else if (writeOps.Count == 1)
             {
                 AiPreviewSummaryText.Text = writeOps[0].Summary;
-                AiConfirmSaveButton.Content = "确认保存";
+                AiConfirmSaveButton.Content = "确认保存 (Enter)";
                 AiConfirmSaveButton.Visibility = Visibility.Visible;
                 AiOpenAssistantButton.Visibility = Visibility.Collapsed;
             }
@@ -295,11 +417,17 @@ public sealed partial class QuickAddWindow : Window
             }
 
             AiPreviewBorder.Visibility = Visibility.Visible;
-            _appWindow.Resize(new SizeInt32(BaseWidth, ExpandedHeight));
+            ResizeForDpi(BaseWidth, ExpandedHeight);
+            MotionHelper.AnimateFadeSlideIn(AiPreviewBorder, offsetY: 8, durationMs: 200);
+        }
+        catch (OperationCanceledException)
+        {
+            HintText.Text = "已取消智能解析。";
+            HintText.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
-            HintText.Text = $"AI 解析失败：{ex.Message}";
+            HintText.Text = $"智能解析失败：{ex.Message}";
             HintText.Visibility = Visibility.Visible;
         }
         finally
@@ -307,7 +435,10 @@ public sealed partial class QuickAddWindow : Window
             _isAiParsing = false;
             AiParseButton.IsEnabled = true;
             SaveButton.IsEnabled = true;
-            AiParseButtonLabel.Text = "AI 解析";
+            AiParseSpinner.IsActive = false;
+            AiParseSpinner.Visibility = Visibility.Collapsed;
+            AiParseIcon.Visibility = Visibility.Visible;
+            AiParseButtonLabel.Text = "智能解析";
         }
     }
 
@@ -327,7 +458,6 @@ public sealed partial class QuickAddWindow : Window
             return;
         }
 
-        // Attach optional user notes if single create_task has no notes
         string notes = NotesBox.Text?.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(notes) && writeOps.Count == 1 &&
             writeOps[0].Kind == AiOperationKind.CreateTask &&
@@ -346,6 +476,7 @@ public sealed partial class QuickAddWindow : Window
             AiExecutionSummary summary = await _aiService.ExecuteOperationsAsync(writeOps);
             if (summary.AllSucceeded)
             {
+                MainWindow.ShowGlobalBanner($"已执行 {summary.SuccessCount} 项操作。", severity: InfoBarSeverity.Success);
                 Close();
                 return;
             }
@@ -369,7 +500,7 @@ public sealed partial class QuickAddWindow : Window
 
     private async Task SaveAndCloseAsync()
     {
-        if (_isSaving)
+        if (_isSaving || _isAiParsing)
         {
             return;
         }
@@ -413,6 +544,9 @@ public sealed partial class QuickAddWindow : Window
             };
 
             await _repository.CreateTaskAsync(task, nowMs: nowMs);
+            MainWindow.ShowGlobalBanner(
+                trigger == TriggerType.Inbox ? $"已添加到收件箱：{title}" : $"已创建待办：{title}",
+                severity: InfoBarSeverity.Success);
             Close();
         }
         catch (Exception ex)
@@ -424,7 +558,21 @@ public sealed partial class QuickAddWindow : Window
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint lpPoint);
 }

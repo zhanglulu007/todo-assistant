@@ -8,12 +8,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.ui.navigation.TodoAssistantRoot
 import com.todoassistant.ui.theme.TodoAssistantTheme
+import com.todoassistant.ui.theme.resolveDarkTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var preferencesRepository: DevicePreferencesRepository
 
     private var requestedTab by mutableStateOf<String?>(null)
 
@@ -22,7 +29,10 @@ class MainActivity : ComponentActivity() {
         requestedTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
-            TodoAssistantTheme {
+            val themeMode by preferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
+                initialValue = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+            )
+            TodoAssistantTheme(darkTheme = resolveDarkTheme(themeMode)) {
                 TodoAssistantRoot(
                     requestedTab = requestedTab,
                     onConsumeRequestedTab = { requestedTab = null },

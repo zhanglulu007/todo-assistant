@@ -46,11 +46,38 @@ enum class RruleWeekday(val rfcCode: String, val labelZh: String) {
     SU("SU", "日"),
 }
 
+private data class EditorComparableSnapshot(
+    val title: String,
+    val notes: String,
+    val triggerType: TriggerType,
+    val date: LocalDate,
+    val time: LocalTime,
+    val rruleFrequency: RruleFrequency,
+    val rruleInterval: Int,
+    val rruleWeekdays: Set<RruleWeekday>,
+    val rruleMonthDay: Int,
+    val rruleCountText: String,
+    val intervalDays: Int,
+    val timerMinutes: Int,
+    val leadReminders: Set<Int>,
+    val lunarMonth: Int,
+    val lunarDay: Int,
+    val lunarIsLeap: Boolean,
+    val ackMode: AckMode,
+    val nagIntervalMinutes: Int,
+    val nagMaxCount: Int,
+    val nagGraceMinutes: Int,
+    val calendarMode: CalendarMode,
+    val subtasks: List<SubtaskItem>,
+    val selectedTagIds: Set<String>,
+)
+
 data class TaskEditorUiState(
     val isEditing: Boolean = false,
     val taskId: String? = null,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
+    val hasUnsavedChanges: Boolean = false,
     val title: String = "",
     val notes: String = "",
     val triggerType: TriggerType = TriggerType.ONCE,
@@ -60,13 +87,17 @@ data class TaskEditorUiState(
     // RRULE fields
     val rruleFrequency: RruleFrequency = RruleFrequency.WEEKLY,
     val rruleInterval: Int = 1,
+    val rruleIntervalText: String = "1",
     val rruleWeekdays: Set<RruleWeekday> = setOf(RruleWeekday.MO, RruleWeekday.WE, RruleWeekday.FR),
     val rruleMonthDay: Int = LocalDate.now().dayOfMonth,
+    val rruleMonthDayText: String = LocalDate.now().dayOfMonth.toString(),
     val rruleCountText: String = "",
     // Interval fields
     val intervalDays: Int = 7,
+    val intervalDaysText: String = "7",
     // Timer fields
     val timerMinutes: Int = 30,
+    val timerMinutesText: String = "30",
     // Deadline fields
     val leadReminders: Set<Int> = setOf(1440, 120),
     // Lunar fields
@@ -84,6 +115,7 @@ data class TaskEditorUiState(
     val selectedTagIds: Set<String> = emptySet(),
     val archived: Boolean = false,
     val errorMessage: String? = null,
+    val errorEventId: Int = 0,
 ) {
     val timeOfDayMinutes: Int
         get() = time.hour * 60 + time.minute
@@ -91,7 +123,7 @@ data class TaskEditorUiState(
     fun buildRruleString(): String {
         val parts = ArrayList<String>()
         parts.add("FREQ=${rruleFrequency.rfcName}")
-        val safeInterval = rruleInterval.coerceAtLeast(1)
+        val safeInterval = (rruleIntervalText.toIntOrNull() ?: rruleInterval).coerceIn(1, 99)
         if (safeInterval > 1) {
             parts.add("INTERVAL=$safeInterval")
         }
@@ -103,7 +135,11 @@ data class TaskEditorUiState(
                 }
             }
             RruleFrequency.MONTHLY -> {
-                val md = if (rruleMonthDay == -1) -1 else rruleMonthDay.coerceIn(1, 31)
+                val md = if (rruleMonthDay == -1) {
+                    -1
+                } else {
+                    (rruleMonthDayText.toIntOrNull() ?: rruleMonthDay).coerceIn(1, 31)
+                }
                 parts.add("BYMONTHDAY=$md")
             }
             RruleFrequency.DAILY, RruleFrequency.YEARLY -> Unit
@@ -116,6 +152,33 @@ data class TaskEditorUiState(
     }
 }
 
+private fun TaskEditorUiState.toComparableSnapshot(): EditorComparableSnapshot =
+    EditorComparableSnapshot(
+        title = title,
+        notes = notes,
+        triggerType = triggerType,
+        date = date,
+        time = time,
+        rruleFrequency = rruleFrequency,
+        rruleInterval = rruleInterval,
+        rruleWeekdays = rruleWeekdays,
+        rruleMonthDay = rruleMonthDay,
+        rruleCountText = rruleCountText,
+        intervalDays = intervalDays,
+        timerMinutes = timerMinutes,
+        leadReminders = leadReminders,
+        lunarMonth = lunarMonth,
+        lunarDay = lunarDay,
+        lunarIsLeap = lunarIsLeap,
+        ackMode = ackMode,
+        nagIntervalMinutes = nagIntervalMinutes,
+        nagMaxCount = nagMaxCount,
+        nagGraceMinutes = nagGraceMinutes,
+        calendarMode = calendarMode,
+        subtasks = subtasks,
+        selectedTagIds = selectedTagIds,
+    )
+
 @HiltViewModel
 class TaskEditorViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
@@ -125,6 +188,8 @@ class TaskEditorViewModel @Inject constructor(
 
     private val editingTaskId: String? = savedStateHandle.get<String>("taskId")?.takeIf { it.isNotBlank() }
     private val defaultTypeWire: String? = savedStateHandle.get<String>("defaultType")?.takeIf { it.isNotBlank() }
+
+    private var initialSnapshot: EditorComparableSnapshot? = null
 
     private val _uiState = MutableStateFlow(TaskEditorUiState())
     val uiState: StateFlow<TaskEditorUiState> = _uiState.asStateFlow()
@@ -145,6 +210,14 @@ class TaskEditorViewModel @Inject constructor(
         }
     }
 
+    private fun updateForm(transform: (TaskEditorUiState) -> TaskEditorUiState) {
+        _uiState.update { prev ->
+            val next = transform(prev)
+            val dirty = initialSnapshot != null && next.toComparableSnapshot() != initialSnapshot
+            next.copy(hasUnsavedChanges = dirty)
+        }
+    }
+
     private suspend fun initNewTask() {
         val defaults = preferencesRepository.getDefaultReminderSettings()
         val initialType = defaultTypeWire?.let {
@@ -155,7 +228,7 @@ class TaskEditorViewModel @Inject constructor(
         val defaultTarget = nowZdt.plusHours(1).withMinute(0).withSecond(0).withNano(0)
         val initialAck = if (initialType == TriggerType.TIMER) AckMode.CONFIRM else defaults.defaultAckMode
 
-        _uiState.value = TaskEditorUiState(
+        val initial = TaskEditorUiState(
             isEditing = false,
             isLoading = false,
             triggerType = initialType,
@@ -163,11 +236,14 @@ class TaskEditorViewModel @Inject constructor(
             time = defaultTarget.toLocalTime(),
             timezone = ZoneId.systemDefault().id,
             rruleMonthDay = defaultTarget.dayOfMonth,
+            rruleMonthDayText = defaultTarget.dayOfMonth.toString(),
             ackMode = initialAck,
             nagIntervalMinutes = defaults.defaultNagIntervalMinutes,
             nagMaxCount = defaults.defaultNagMaxCount,
             calendarMode = defaults.defaultCalendarMode,
         )
+        initialSnapshot = initial.toComparableSnapshot()
+        _uiState.value = initial
     }
 
     private suspend fun loadExistingTask(taskId: String) {
@@ -186,8 +262,15 @@ class TaskEditorViewModel @Inject constructor(
             else -> LocalTime.of(9, 0)
         }
         val parsedRrule = parseRrule(task.rrule, date.dayOfMonth)
+        val intervalDays = (task.intervalDays ?: 7).coerceIn(1, 365)
+        val timerMinutes = (task.timerMinutes ?: 30).coerceIn(1, 1440)
+        val monthDayText = if (parsedRrule.monthDay == -1) {
+            date.dayOfMonth.toString()
+        } else {
+            parsedRrule.monthDay.coerceIn(1, 31).toString()
+        }
 
-        _uiState.value = TaskEditorUiState(
+        val initial = TaskEditorUiState(
             isEditing = true,
             taskId = task.id,
             isLoading = false,
@@ -199,11 +282,15 @@ class TaskEditorViewModel @Inject constructor(
             timezone = task.timezone,
             rruleFrequency = parsedRrule.frequency,
             rruleInterval = parsedRrule.interval,
+            rruleIntervalText = parsedRrule.interval.toString(),
             rruleWeekdays = parsedRrule.weekdays,
             rruleMonthDay = parsedRrule.monthDay,
+            rruleMonthDayText = monthDayText,
             rruleCountText = parsedRrule.count?.toString().orEmpty(),
-            intervalDays = task.intervalDays ?: 7,
-            timerMinutes = task.timerMinutes ?: 30,
+            intervalDays = intervalDays,
+            intervalDaysText = intervalDays.toString(),
+            timerMinutes = timerMinutes,
+            timerMinutesText = timerMinutes.toString(),
             leadReminders = task.leadReminders.toSet(),
             lunarMonth = task.lunarMonth ?: 8,
             lunarDay = task.lunarDay ?: 15,
@@ -217,12 +304,14 @@ class TaskEditorViewModel @Inject constructor(
             selectedTagIds = tagIds,
             archived = task.archived,
         )
+        initialSnapshot = initial.toComparableSnapshot()
+        _uiState.value = initial
     }
 
-    fun updateTitle(value: String) = _uiState.update { it.copy(title = value, errorMessage = null) }
-    fun updateNotes(value: String) = _uiState.update { it.copy(notes = value) }
+    fun updateTitle(value: String) = updateForm { it.copy(title = value, errorMessage = null) }
+    fun updateNotes(value: String) = updateForm { it.copy(notes = value) }
 
-    fun selectTriggerType(type: TriggerType) = _uiState.update { state ->
+    fun selectTriggerType(type: TriggerType) = updateForm { state ->
         val nextAck = if (!state.isEditing && type == TriggerType.TIMER && state.ackMode == AckMode.NOTIFY) {
             AckMode.CONFIRM
         } else {
@@ -231,16 +320,42 @@ class TaskEditorViewModel @Inject constructor(
         state.copy(triggerType = type, ackMode = nextAck)
     }
 
-    fun updateDate(date: LocalDate) = _uiState.update { it.copy(date = date, rruleMonthDay = date.dayOfMonth) }
-    fun updateTime(hour: Int, minute: Int) = _uiState.update { it.copy(time = LocalTime.of(hour, minute)) }
+    // Preserve rruleMonthDay == -1 ("每月最后一天") when picking a start date!
+    fun updateDate(date: LocalDate) = updateForm { state ->
+        if (state.rruleMonthDay == -1) {
+            state.copy(date = date)
+        } else {
+            state.copy(
+                date = date,
+                rruleMonthDay = date.dayOfMonth,
+                rruleMonthDayText = date.dayOfMonth.toString(),
+            )
+        }
+    }
 
-    fun applyQuickPreset(date: LocalDate, time: LocalTime) = _uiState.update {
+    fun updateTime(hour: Int, minute: Int) = updateForm { it.copy(time = LocalTime.of(hour, minute)) }
+
+    fun applyQuickPreset(date: LocalDate, time: LocalTime) = updateForm {
         it.copy(date = date, time = time)
     }
 
-    fun updateRruleFrequency(freq: RruleFrequency) = _uiState.update { it.copy(rruleFrequency = freq) }
-    fun updateRruleInterval(interval: Int) = _uiState.update { it.copy(rruleInterval = interval.coerceIn(1, 99)) }
-    fun toggleRruleWeekday(day: RruleWeekday) = _uiState.update { state ->
+    fun updateRruleFrequency(freq: RruleFrequency) = updateForm { it.copy(rruleFrequency = freq) }
+
+    fun updateRruleIntervalText(raw: String) = updateForm { state ->
+        val digits = raw.filter { it.isDigit() }.take(2)
+        val parsed = digits.toIntOrNull()?.coerceIn(1, 99)
+        state.copy(
+            rruleIntervalText = digits,
+            rruleInterval = parsed ?: state.rruleInterval,
+        )
+    }
+
+    fun updateRruleInterval(interval: Int) = updateForm {
+        val clamped = interval.coerceIn(1, 99)
+        it.copy(rruleInterval = clamped, rruleIntervalText = clamped.toString())
+    }
+
+    fun toggleRruleWeekday(day: RruleWeekday) = updateForm { state ->
         val next = if (day in state.rruleWeekdays && state.rruleWeekdays.size > 1) {
             state.rruleWeekdays - day
         } else {
@@ -249,36 +364,75 @@ class TaskEditorViewModel @Inject constructor(
         state.copy(rruleWeekdays = next)
     }
 
-    fun updateRruleMonthDay(day: Int) = _uiState.update {
-        it.copy(rruleMonthDay = if (day == -1) -1 else day.coerceIn(1, 31))
+    fun updateRruleMonthDayText(raw: String) = updateForm { state ->
+        val digits = raw.filter { it.isDigit() }.take(2)
+        val parsed = digits.toIntOrNull()?.coerceIn(1, 31)
+        state.copy(
+            rruleMonthDayText = digits,
+            rruleMonthDay = parsed ?: if (state.rruleMonthDay == -1) state.date.dayOfMonth else state.rruleMonthDay,
+        )
     }
 
-    fun updateRruleCountText(text: String) = _uiState.update {
+    fun updateRruleMonthDay(day: Int) = updateForm { state ->
+        if (day == -1) {
+            state.copy(rruleMonthDay = -1)
+        } else {
+            val clamped = day.coerceIn(1, 31)
+            state.copy(rruleMonthDay = clamped, rruleMonthDayText = clamped.toString())
+        }
+    }
+
+    fun updateRruleCountText(text: String) = updateForm {
         it.copy(rruleCountText = text.filter { ch -> ch.isDigit() }.take(3))
     }
 
-    fun updateIntervalDays(days: Int) = _uiState.update { it.copy(intervalDays = days.coerceIn(1, 365)) }
-    fun updateTimerMinutes(minutes: Int) = _uiState.update { it.copy(timerMinutes = minutes.coerceIn(1, 1440)) }
+    fun updateIntervalDaysText(raw: String) = updateForm { state ->
+        val digits = raw.filter { it.isDigit() }.take(3)
+        val parsed = digits.toIntOrNull()?.coerceIn(1, 365)
+        state.copy(
+            intervalDaysText = digits,
+            intervalDays = parsed ?: state.intervalDays,
+        )
+    }
 
-    fun toggleLeadReminder(minutes: Int) = _uiState.update { state ->
+    fun updateIntervalDays(days: Int) = updateForm {
+        val clamped = days.coerceIn(1, 365)
+        it.copy(intervalDays = clamped, intervalDaysText = clamped.toString())
+    }
+
+    fun updateTimerMinutesText(raw: String) = updateForm { state ->
+        val digits = raw.filter { it.isDigit() }.take(4)
+        val parsed = digits.toIntOrNull()?.coerceIn(1, 1440)
+        state.copy(
+            timerMinutesText = digits,
+            timerMinutes = parsed ?: state.timerMinutes,
+        )
+    }
+
+    fun updateTimerMinutes(minutes: Int) = updateForm {
+        val clamped = minutes.coerceIn(1, 1440)
+        it.copy(timerMinutes = clamped, timerMinutesText = clamped.toString())
+    }
+
+    fun toggleLeadReminder(minutes: Int) = updateForm { state ->
         val next = if (minutes in state.leadReminders) state.leadReminders - minutes else state.leadReminders + minutes
         state.copy(leadReminders = next)
     }
 
-    fun updateLunarMonth(month: Int) = _uiState.update { it.copy(lunarMonth = month.coerceIn(1, 12)) }
-    fun updateLunarDay(day: Int) = _uiState.update { it.copy(lunarDay = day.coerceIn(1, 30)) }
-    fun updateLunarIsLeap(isLeap: Boolean) = _uiState.update { it.copy(lunarIsLeap = isLeap) }
+    fun updateLunarMonth(month: Int) = updateForm { it.copy(lunarMonth = month.coerceIn(1, 12)) }
+    fun updateLunarDay(day: Int) = updateForm { it.copy(lunarDay = day.coerceIn(1, 30)) }
+    fun updateLunarIsLeap(isLeap: Boolean) = updateForm { it.copy(lunarIsLeap = isLeap) }
 
-    fun selectAckMode(mode: AckMode) = _uiState.update { it.copy(ackMode = mode) }
-    fun updateNagInterval(minutes: Int) = _uiState.update { it.copy(nagIntervalMinutes = minutes.coerceIn(1, 180)) }
-    fun updateNagMaxCount(maxCount: Int) = _uiState.update { it.copy(nagMaxCount = maxCount.coerceIn(0, 30)) }
-    fun updateNagGrace(minutes: Int) = _uiState.update { it.copy(nagGraceMinutes = minutes.coerceIn(0, 1440)) }
-    fun selectCalendarMode(mode: CalendarMode) = _uiState.update { it.copy(calendarMode = mode) }
+    fun selectAckMode(mode: AckMode) = updateForm { it.copy(ackMode = mode) }
+    fun updateNagInterval(minutes: Int) = updateForm { it.copy(nagIntervalMinutes = minutes.coerceIn(1, 180)) }
+    fun updateNagMaxCount(maxCount: Int) = updateForm { it.copy(nagMaxCount = maxCount.coerceIn(0, 30)) }
+    fun updateNagGrace(minutes: Int) = updateForm { it.copy(nagGraceMinutes = minutes.coerceIn(0, 1440)) }
+    fun selectCalendarMode(mode: CalendarMode) = updateForm { it.copy(calendarMode = mode) }
 
     fun addSubtask(title: String) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
-        _uiState.update { state ->
+        updateForm { state ->
             val nextItem = SubtaskItem(
                 id = UuidV7.generate(),
                 title = trimmed,
@@ -289,13 +443,13 @@ class TaskEditorViewModel @Inject constructor(
         }
     }
 
-    fun toggleSubtaskDraft(subtaskId: String) = _uiState.update { state ->
+    fun toggleSubtaskDraft(subtaskId: String) = updateForm { state ->
         state.copy(
             subtasks = state.subtasks.map { if (it.id == subtaskId) it.copy(done = !it.done) else it },
         )
     }
 
-    fun removeSubtaskDraft(subtaskId: String) = _uiState.update { state ->
+    fun removeSubtaskDraft(subtaskId: String) = updateForm { state ->
         state.copy(
             subtasks = state.subtasks
                 .filterNot { it.id == subtaskId }
@@ -303,7 +457,7 @@ class TaskEditorViewModel @Inject constructor(
         )
     }
 
-    fun toggleTag(tagId: String) = _uiState.update { state ->
+    fun toggleTag(tagId: String) = updateForm { state ->
         val next = if (tagId in state.selectedTagIds) state.selectedTagIds - tagId else state.selectedTagIds + tagId
         state.copy(selectedTagIds = next)
     }
@@ -311,7 +465,7 @@ class TaskEditorViewModel @Inject constructor(
     fun createAndSelectTag(name: String, colorHex: String) {
         viewModelScope.launch {
             val created = todoRepository.createOrGetTag(name, colorHex)
-            _uiState.update { it.copy(selectedTagIds = it.selectedTagIds + created.id) }
+            updateForm { it.copy(selectedTagIds = it.selectedTagIds + created.id) }
         }
     }
 
@@ -319,10 +473,24 @@ class TaskEditorViewModel @Inject constructor(
         val state = _uiState.value
         val trimmedTitle = state.title.trim()
         if (trimmedTitle.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "请输入待办标题") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = "请输入待办标题",
+                    errorEventId = it.errorEventId + 1,
+                )
+            }
             return
         }
         if (state.isSaving) return
+
+        val resolvedIntervalDays = (state.intervalDaysText.toIntOrNull() ?: state.intervalDays).coerceIn(1, 365)
+        val resolvedTimerMinutes = (state.timerMinutesText.toIntOrNull() ?: state.timerMinutes).coerceIn(1, 1440)
+        val resolvedCalendarMode = if (state.triggerType == TriggerType.INBOX || state.triggerType == TriggerType.TIMER) {
+            CalendarMode.OFF
+        } else {
+            state.calendarMode
+        }
+
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
 
         val zone = RecurrenceEngine.safeZoneId(state.timezone)
@@ -333,8 +501,8 @@ class TaskEditorViewModel @Inject constructor(
             notes = state.notes.trim(),
             triggerType = state.triggerType,
             rrule = if (state.triggerType == TriggerType.RRULE) state.buildRruleString() else null,
-            intervalDays = if (state.triggerType == TriggerType.INTERVAL) state.intervalDays.coerceAtLeast(1) else null,
-            timerMinutes = if (state.triggerType == TriggerType.TIMER) state.timerMinutes.coerceAtLeast(1) else null,
+            intervalDays = if (state.triggerType == TriggerType.INTERVAL) resolvedIntervalDays else null,
+            timerMinutes = if (state.triggerType == TriggerType.TIMER) resolvedTimerMinutes else null,
             dueAtMs = when (state.triggerType) {
                 TriggerType.ONCE, TriggerType.RRULE, TriggerType.DEADLINE, TriggerType.INTERVAL -> combinedEpochMs
                 TriggerType.TIMER, TriggerType.LUNAR, TriggerType.WORKDAY, TriggerType.INBOX -> null
@@ -358,7 +526,7 @@ class TaskEditorViewModel @Inject constructor(
                 maxCount = state.nagMaxCount.coerceAtLeast(0),
                 graceMinutes = state.nagGraceMinutes.coerceAtLeast(0),
             ),
-            calendarMode = state.calendarMode,
+            calendarMode = resolvedCalendarMode,
             subtasks = state.subtasks,
             tagIds = state.selectedTagIds,
             archived = state.archived,
@@ -372,10 +540,16 @@ class TaskEditorViewModel @Inject constructor(
                     todoRepository.createTask(draft)
                 }
             }.onSuccess {
-                _uiState.update { it.copy(isSaving = false) }
+                _uiState.update { it.copy(isSaving = false, hasUnsavedChanges = false) }
                 onSuccess()
             }.onFailure { err ->
-                _uiState.update { it.copy(isSaving = false, errorMessage = err.message ?: "保存失败") }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = err.message ?: "保存失败",
+                        errorEventId = it.errorEventId + 1,
+                    )
+                }
             }
         }
     }

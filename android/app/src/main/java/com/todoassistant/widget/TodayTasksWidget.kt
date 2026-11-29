@@ -16,6 +16,8 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
@@ -84,7 +86,7 @@ private fun TodayTasksWidgetContent(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
-            .cornerRadius(20.dp)
+            .cornerRadius(22.dp)
             .padding(14.dp),
     ) {
         // Header Row
@@ -101,7 +103,7 @@ private fun TodayTasksWidgetContent(
                     text = solarHeader,
                     style = TextStyle(
                         color = GlanceTheme.colors.onSurface,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 1,
@@ -131,9 +133,9 @@ private fun TodayTasksWidgetContent(
             Box(
                 modifier = GlanceModifier
                     .background(GlanceTheme.colors.secondaryContainer)
-                    .cornerRadius(10.dp)
+                    .cornerRadius(12.dp)
                     .clickable(actionRunCallback<RefreshTodayWidgetAction>())
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -152,9 +154,9 @@ private fun TodayTasksWidgetContent(
             Box(
                 modifier = GlanceModifier
                     .background(GlanceTheme.colors.primary)
-                    .cornerRadius(10.dp)
+                    .cornerRadius(12.dp)
                     .clickable(actionStartActivity<QuickAddActivity>())
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -175,9 +177,9 @@ private fun TodayTasksWidgetContent(
                 modifier = GlanceModifier
                     .fillMaxSize()
                     .background(GlanceTheme.colors.surfaceVariant)
-                    .cornerRadius(14.dp)
+                    .cornerRadius(16.dp)
                     .clickable(actionStartActivity<MainActivity>())
-                    .padding(12.dp),
+                    .padding(14.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -189,12 +191,14 @@ private fun TodayTasksWidgetContent(
                 )
             }
         } else {
-            Column(modifier = GlanceModifier.fillMaxWidth()) {
-                snapshot.items.forEachIndexed { index, item ->
-                    if (index > 0) {
-                        Spacer(modifier = GlanceModifier.height(6.dp))
+            LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
+                itemsIndexed(snapshot.items) { index, item ->
+                    Column(modifier = GlanceModifier.fillMaxWidth()) {
+                        if (index > 0) {
+                            Spacer(modifier = GlanceModifier.height(6.dp))
+                        }
+                        TodayWidgetItemRow(item = item, zoneId = zoneId)
                     }
-                    TodayWidgetItemRow(item = item, zoneId = zoneId)
                 }
             }
         }
@@ -245,8 +249,8 @@ private fun TodayWidgetItemRow(
         modifier = GlanceModifier
             .fillMaxWidth()
             .background(rowBg)
-            .cornerRadius(12.dp)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .cornerRadius(14.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -280,13 +284,13 @@ private fun TodayWidgetItemRow(
         Box(
             modifier = GlanceModifier
                 .background(GlanceTheme.colors.primaryContainer)
-                .cornerRadius(8.dp)
+                .cornerRadius(10.dp)
                 .clickable(
                     actionRunCallback<CompleteOccurrenceWidgetAction>(
                         actionParametersOf(CompleteOccurrenceWidgetAction.KEY_OCCURRENCE_ID to occ.id),
                     ),
                 )
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

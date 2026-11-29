@@ -1,13 +1,19 @@
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
+using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
+using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Settings;
 using Windows.Graphics;
+using Windows.System;
 using WinRT.Interop;
 
 namespace TodoAssistant.App.Views;
@@ -17,8 +23,17 @@ public sealed partial class MainWindow : Window
     private readonly IntPtr _hwnd;
     private readonly AppWindow _appWindow;
     private readonly PowerMonitorService _powerMonitor;
+    private readonly DiagnosticsState _diagnostics;
+    private readonly TodoRepository _repository;
+    private readonly AppSettings _settings;
+    private readonly ReminderOrchestratorService _orchestrator;
+
+    private readonly DispatcherTimer _bannerAutoDismissTimer;
+    private Func<Task>? _pendingBannerAction;
     private bool _hasActivated;
     private bool _forceClosing;
+    private bool _suppressNavSelection;
+    private bool _isNewTaskDialogOpen;
 
     public IntPtr WindowHandle => _hwnd;
 
@@ -29,7 +44,12 @@ public sealed partial class MainWindow : Window
 
     public MainWindow(DiagnosticsState diagnostics, PowerMonitorService powerMonitor)
     {
+        _diagnostics = diagnostics;
         _powerMonitor = powerMonitor;
+        _repository = App.Services.GetRequiredService<TodoRepository>();
+        _settings = App.Services.GetRequiredService<AppSettings>();
+        _orchestrator = App.Services.GetRequiredService<ReminderOrchestratorService>();
+
         InitializeComponent();
 
         _hwnd = WindowNative.GetWindowHandle(this);
@@ -38,7 +58,12 @@ public sealed partial class MainWindow : Window
 
         Title = "待办助手";
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        if (AppWindowTitleBar.IsCustomizationSupported())
+        {
+            _appWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        }
+
+        SetTitleBar(TitleBarDragArea);
 
         string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
         if (File.Exists(icoPath))
@@ -54,16 +79,122 @@ public sealed partial class MainWindow : Window
 
         ContentFrame.NavigationFailed += OnContentFrameNavigationFailed;
 
-        ResizeForDpi(1120, 760);
+        ConfigureMinimumSize();
+        ResizeForDpi(1140, 780);
+        UpdateTitleBarInsets();
+
         _appWindow.Closing += OnAppWindowClosing;
+        SizeChanged += (_, _) => UpdateTitleBarInsets();
+        RootGrid.ActualThemeChanged += (_, _) =>
+            ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
+        Closed += OnWindowClosed;
+
+        _bannerAutoDismissTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4500) };
+        _bannerAutoDismissTimer.Tick += (_, _) =>
+        {
+            _bannerAutoDismissTimer.Stop();
+            ShellInfoBar.IsOpen = false;
+        };
 
         _powerMonitor.Attach(_hwnd);
+        _orchestrator.RemindersUpdated += OnRemindersUpdated;
 
-        // Navigate to Today page by default.
-        NavView.SelectedItem = NavView.MenuItems[0];
-        NavigateTo("today");
+        // Navigate to Today page by default without triggering duplicate selection navigation.
+        _suppressNavSelection = true;
+        try
+        {
+            NavView.SelectedItem = TodayNavItem;
+        }
+        finally
+        {
+            _suppressNavSelection = false;
+        }
 
-        _ = diagnostics; // Kept for future shell status indicators in M1+.
+        NavigateTo("today", useTransition: false);
+        _ = RefreshNavBadgesAsync();
+    }
+
+    public void ApplyTheme(ElementTheme theme)
+    {
+        RootGrid.RequestedTheme = theme;
+        ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
+    }
+
+    public static void ShowGlobalBanner(
+        string message,
+        string? title = null,
+        InfoBarSeverity severity = InfoBarSeverity.Informational,
+        string? actionLabel = null,
+        Func<Task>? actionCallback = null,
+        int autoDismissMs = 4500)
+    {
+        App.MainWindowInstance?.ShowBanner(message, title, severity, actionLabel, actionCallback, autoDismissMs);
+    }
+
+    public void ShowBanner(
+        string message,
+        string? title = null,
+        InfoBarSeverity severity = InfoBarSeverity.Informational,
+        string? actionLabel = null,
+        Func<Task>? actionCallback = null,
+        int autoDismissMs = 4500)
+    {
+        _diagnostics.RunOnUi(() =>
+        {
+            _bannerAutoDismissTimer.Stop();
+            _pendingBannerAction = actionCallback;
+
+            ShellInfoBar.Title = title ?? string.Empty;
+            ShellInfoBar.Message = message;
+            ShellInfoBar.Severity = severity;
+
+            if (!string.IsNullOrWhiteSpace(actionLabel) && actionCallback is not null)
+            {
+                ShellInfoBarActionButton.Content = actionLabel;
+                ShellInfoBarActionButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
+            }
+
+            ShellInfoBar.IsOpen = true;
+            MotionHelper.AnimateFadeSlideIn(ShellInfoBar, offsetY: -8, durationMs: 200);
+
+            if (autoDismissMs > 0)
+            {
+                int effectiveMs = actionCallback is not null ? Math.Max(autoDismissMs, 6000) : autoDismissMs;
+                _bannerAutoDismissTimer.Interval = TimeSpan.FromMilliseconds(effectiveMs);
+                _bannerAutoDismissTimer.Start();
+            }
+        });
+    }
+
+    private void ShellInfoBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        _bannerAutoDismissTimer.Stop();
+        _pendingBannerAction = null;
+        ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
+    }
+
+    private async void ShellInfoBarActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        Func<Task>? callback = _pendingBannerAction;
+        _pendingBannerAction = null;
+        _bannerAutoDismissTimer.Stop();
+        ShellInfoBar.IsOpen = false;
+
+        if (callback is not null)
+        {
+            try
+            {
+                await callback();
+            }
+            catch (Exception ex)
+            {
+                ShowBanner($"操作失败：{ex.Message}", severity: InfoBarSeverity.Error);
+            }
+        }
     }
 
     public void ShowAndActivate()
@@ -74,6 +205,8 @@ public sealed partial class MainWindow : Window
             _hasActivated = true;
             Activate();
             _appWindow.Show(activateWindow: true);
+            UpdateTitleBarInsets();
+            ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
         }
         else
         {
@@ -113,10 +246,45 @@ public sealed partial class MainWindow : Window
                $"presenter={presenterState} page={pageName}";
     }
 
+    private double GetDpiScale()
+    {
+        if (RootGrid.XamlRoot is { RasterizationScale: > 0 } root)
+        {
+            return root.RasterizationScale;
+        }
+
+        uint dpi = GetDpiForWindow(_hwnd);
+        return dpi > 0 ? dpi / 96.0 : 1.0;
+    }
+
+    private void ConfigureMinimumSize()
+    {
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            double scale = GetDpiScale();
+            presenter.PreferredMinimumWidth = (int)Math.Round(860 * scale);
+            presenter.PreferredMinimumHeight = (int)Math.Round(620 * scale);
+        }
+    }
+
+    private void UpdateTitleBarInsets()
+    {
+        if (!AppWindowTitleBar.IsCustomizationSupported())
+        {
+            return;
+        }
+
+        double scale = GetDpiScale();
+        double leftDip = Math.Max(0, _appWindow.TitleBar.LeftInset / scale);
+        double rightDip = Math.Max(138, _appWindow.TitleBar.RightInset / scale);
+
+        TitleBarDragArea.Padding = new Thickness(16 + leftDip, 0, 12, 0);
+        TitleBarRightSpacer.Width = rightDip;
+    }
+
     private void ResizeForDpi(int logicalWidth, int logicalHeight)
     {
-        uint dpi = GetDpiForWindow(_hwnd);
-        double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        double scale = GetDpiScale();
         int targetW = (int)Math.Round(logicalWidth * scale);
         int targetH = (int)Math.Round(logicalHeight * scale);
 
@@ -126,10 +294,12 @@ public sealed partial class MainWindow : Window
             RectInt32 work = display.WorkArea;
             if (work.Width > 0 && work.Height > 0)
             {
-                int maxW = Math.Max(720, work.Width - 60);
-                int maxH = Math.Max(540, work.Height - 60);
-                targetW = Math.Clamp(targetW, 720, maxW);
-                targetH = Math.Clamp(targetH, 540, maxH);
+                int minW = (int)Math.Round(860 * scale);
+                int minH = (int)Math.Round(620 * scale);
+                int maxW = Math.Max(minW, work.Width - 60);
+                int maxH = Math.Max(minH, work.Height - 60);
+                targetW = Math.Clamp(targetW, minW, maxW);
+                targetH = Math.Clamp(targetH, minH, maxH);
                 _appWindow.Resize(new SizeInt32(targetW, targetH));
                 int x = work.X + Math.Max(0, (work.Width - targetW) / 2);
                 int y = work.Y + Math.Max(0, (work.Height - targetH) / 2);
@@ -142,7 +312,35 @@ public sealed partial class MainWindow : Window
             // Fall through to default resize.
         }
 
-        _appWindow.Resize(new SizeInt32(Math.Max(800, targetW), Math.Max(600, targetH)));
+        _appWindow.Resize(new SizeInt32(Math.Max(860, targetW), Math.Max(620, targetH)));
+    }
+
+    private void OnRemindersUpdated(object? sender, EventArgs e)
+    {
+        _ = RefreshNavBadgesAsync();
+    }
+
+    public async Task RefreshNavBadgesAsync()
+    {
+        try
+        {
+            TodayViewData data = await _repository.GetTodayViewAsync().ConfigureAwait(false);
+            int overdueCount = data.Overdue.Count;
+            int activeTimerCount = data.ActiveTimers.Count;
+
+            _diagnostics.RunOnUi(() =>
+            {
+                OverdueBadge.Value = overdueCount;
+                OverdueBadge.Visibility = overdueCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+                ActiveTimerBadge.Value = activeTimerCount;
+                ActiveTimerBadge.Visibility = activeTimerCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            });
+        }
+        catch
+        {
+            // Non-fatal badge update failure.
+        }
     }
 
     private void OnContentFrameNavigationFailed(object sender, NavigationFailedEventArgs e)
@@ -158,10 +356,7 @@ public sealed partial class MainWindow : Window
             // Ignore secondary logging failure.
         }
 
-        ShellInfoBar.Title = "页面加载失败";
-        ShellInfoBar.Message = $"{e.SourcePageType?.Name}: {e.Exception?.Message}";
-        ShellInfoBar.Severity = InfoBarSeverity.Error;
-        ShellInfoBar.IsOpen = true;
+        ShowBanner($"{e.SourcePageType?.Name}: {e.Exception?.Message}", title: "页面加载失败", severity: InfoBarSeverity.Error, autoDismissMs: 0);
         e.Handled = true;
     }
 
@@ -178,30 +373,43 @@ public sealed partial class MainWindow : Window
 
     public void NavigateToTag(string tag)
     {
-        object? targetItem = NavView.MenuItems
+        NavigationViewItem? targetItem = NavView.MenuItems
             .Concat(NavView.FooterMenuItems)
             .OfType<NavigationViewItem>()
             .FirstOrDefault(i => string.Equals(i.Tag as string, tag, StringComparison.OrdinalIgnoreCase));
 
-        if (targetItem is not null)
+        if (targetItem is not null && !ReferenceEquals(NavView.SelectedItem, targetItem))
         {
-            NavView.SelectedItem = targetItem;
+            _suppressNavSelection = true;
+            try
+            {
+                NavView.SelectedItem = targetItem;
+            }
+            finally
+            {
+                _suppressNavSelection = false;
+            }
         }
 
-        NavigateTo(tag);
+        NavigateTo(tag, useTransition: true);
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
+        if (_suppressNavSelection)
+        {
+            return;
+        }
+
         if (args.SelectedItem is NavigationViewItem item && item.Tag is string tag)
         {
-            NavigateTo(tag);
+            NavigateTo(tag, useTransition: true);
         }
     }
 
-    private void NavigateTo(string tag)
+    private void NavigateTo(string tag, bool useTransition)
     {
-        Type? pageType = tag switch
+        Type pageType = tag switch
         {
             "today" => typeof(TodayPage),
             "all" => typeof(AllTasksPage),
@@ -214,8 +422,101 @@ public sealed partial class MainWindow : Window
 
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
-            ContentFrame.Navigate(pageType);
+            NavigationTransitionInfo transition = useTransition
+                ? new EntranceNavigationTransitionInfo()
+                : new SuppressNavigationTransitionInfo();
+            ContentFrame.Navigate(pageType, null, transition);
         }
+    }
+
+    private void TitleBarQuickAdd_Click(object sender, RoutedEventArgs e)
+    {
+        App.ShowQuickAddGlobal();
+    }
+
+    private async void TitleBarNewTask_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenNewTaskDialogAsync();
+    }
+
+    private void ShortcutNav_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        string? tag = sender.Key switch
+        {
+            VirtualKey.Number1 => "today",
+            VirtualKey.Number2 => "all",
+            VirtualKey.Number3 => "timer",
+            VirtualKey.Number4 => "ai",
+            VirtualKey.Number5 => "diagnostics",
+            VirtualKey.Number6 => "settings",
+            _ => null
+        };
+
+        if (tag is not null)
+        {
+            NavigateToTag(tag);
+            args.Handled = true;
+        }
+    }
+
+    private async void ShortcutNewTask_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await OpenNewTaskDialogAsync();
+    }
+
+    private void ShortcutQuickAdd_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        App.ShowQuickAddGlobal();
+    }
+
+    private async void ShortcutRefresh_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await RefreshCurrentPageAsync();
+    }
+
+    public async Task OpenNewTaskDialogAsync()
+    {
+        if (_isNewTaskDialogOpen || RootGrid.XamlRoot is null)
+        {
+            return;
+        }
+
+        _isNewTaskDialogOpen = true;
+        try
+        {
+            var dialog = new TaskEditorDialog(_repository, _settings)
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme
+            };
+            await dialog.ShowAsync();
+            if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
+            {
+                await RefreshCurrentPageAsync();
+                await RefreshNavBadgesAsync();
+                if (dialog.WasSaved)
+                {
+                    ShowBanner("已保存待办。", severity: InfoBarSeverity.Success);
+                }
+            }
+        }
+        finally
+        {
+            _isNewTaskDialogOpen = false;
+        }
+    }
+
+    private async Task RefreshCurrentPageAsync()
+    {
+        if (ContentFrame.Content is IRefreshablePage refreshable)
+        {
+            await refreshable.RefreshAsync();
+        }
+
+        await RefreshNavBadgesAsync();
     }
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -226,6 +527,12 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             _appWindow.Hide();
         }
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        _orchestrator.RemindersUpdated -= OnRemindersUpdated;
+        _bannerAutoDismissTimer.Stop();
     }
 
     private const int SwShow = 5;

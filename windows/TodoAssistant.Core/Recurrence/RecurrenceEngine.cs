@@ -129,6 +129,43 @@ public static class RecurrenceEngine
         return alignedStartMs + minutes * MinuteMs;
     }
 
+    /// <summary>
+    /// Validates an RFC 5545 RRULE string (with or without leading "RRULE:" prefix).
+    /// </summary>
+    public static bool TryValidateRRule(string? rrule, out string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(rrule))
+        {
+            errorMessage = "请输入重复规则。";
+            return false;
+        }
+
+        string ruleText = rrule.Trim();
+        if (ruleText.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
+        {
+            ruleText = ruleText["RRULE:".Length..].Trim();
+        }
+
+        if (string.IsNullOrEmpty(ruleText) ||
+            !ruleText.Contains("FREQ=", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = "重复规则缺少有效的频率（FREQ）。";
+            return false;
+        }
+
+        try
+        {
+            _ = new RecurrencePattern(ruleText);
+            errorMessage = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"重复规则格式无效：{ex.Message}";
+            return false;
+        }
+    }
+
     private static IReadOnlyList<long> ExpandSingleDue(long? dueAtMs, long windowStartMs, long windowEndMs)
     {
         if (dueAtMs.HasValue && dueAtMs.Value >= windowStartMs && dueAtMs.Value <= windowEndMs)

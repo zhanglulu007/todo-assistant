@@ -1,41 +1,59 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI;
 using Microsoft.UI.Input;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Ai;
+using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Settings;
 using Windows.System;
-using Windows.UI;
 using Windows.UI.Core;
 
 namespace TodoAssistant.App.Views;
 
-public sealed partial class AiAssistantPage : Page
+public sealed partial class AiAssistantPage : Page, IRefreshablePage
 {
+    private static readonly double[] BarWeights = [0.48, 0.72, 0.92, 1.0, 0.92, 0.72, 0.48];
+    private static readonly double[] BarPhaseOffsets = [0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2];
+
     private readonly AiAssistantService _aiService;
-    private readonly DispatcherTimer _recordTickTimer;
+    private readonly TodoRepository _repository;
+    private readonly AppSettings _settings;
+    private readonly DispatcherTimer _waveTickTimer;
+    private readonly Border[] _waveBars;
+
     private double _latestLevel;
+    private double _smoothedLevel;
+    private double _wavePhase;
 
     public AiAssistantViewModel ViewModel { get; }
 
     public AiAssistantPage()
     {
+        NavigationCacheMode = NavigationCacheMode.Required;
+
         _aiService = App.Services.GetRequiredService<AiAssistantService>();
+        _repository = App.Services.GetRequiredService<TodoRepository>();
+        _settings = App.Services.GetRequiredService<AppSettings>();
         ViewModel = App.Services.GetRequiredService<AiAssistantViewModel>();
+
         InitializeComponent();
 
-        _recordTickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-        _recordTickTimer.Tick += (_, _) =>
-        {
-            if (_aiService.VoiceRecorder.IsRecording)
-            {
-                ViewModel.UpdateRecordingMetrics(_latestLevel, _aiService.VoiceRecorder.Elapsed);
-            }
-        };
+        _waveBars = [WaveBar0, WaveBar1, WaveBar2, WaveBar3, WaveBar4, WaveBar5, WaveBar6];
+        PopulateExamplePrompts();
+
+        _waveTickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _waveTickTimer.Tick += OnWaveTick;
+
+        ActualThemeChanged += (_, _) => UpdateVoiceButtonVisualState();
     }
 
     public static Visibility BoolToVisibility(bool value) =>
@@ -45,23 +63,29 @@ public sealed partial class AiAssistantPage : Page
 
     public static bool CanParse(bool isBusy, bool isRecording) => !isBusy && !isRecording;
 
-    public static InfoBarSeverity ErrorToSeverity(bool isError) =>
-        isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+    public Task RefreshAsync()
+    {
+        ViewModel.RefreshModeStatus();
+        return Task.CompletedTask;
+    }
 
-    public static SolidColorBrush ModePillBackground(bool isOnline) =>
-        isOnline
-            ? new SolidColorBrush(Color.FromArgb(30, 22, 163, 74))
-            : new SolidColorBrush(Color.FromArgb(30, 217, 119, 6));
+    private void PopulateExamplePrompts()
+    {
+        ExamplePromptsWrap.Children.Clear();
+        Style? chipStyle = Application.Current.Resources["IosChipButtonStyle"] as Style;
 
-    public static SolidColorBrush ModePillDot(bool isOnline) =>
-        isOnline
-            ? new SolidColorBrush(Color.FromArgb(255, 22, 163, 74))
-            : new SolidColorBrush(Color.FromArgb(255, 217, 119, 6));
-
-    public static SolidColorBrush ModePillForeground(bool isOnline) =>
-        isOnline
-            ? new SolidColorBrush(Color.FromArgb(255, 22, 163, 74))
-            : new SolidColorBrush(Color.FromArgb(255, 180, 83, 9));
+        foreach (string prompt in ViewModel.ExamplePrompts)
+        {
+            var btn = new Button
+            {
+                Content = prompt,
+                Tag = prompt,
+                Style = chipStyle
+            };
+            btn.Click += ExampleChip_Click;
+            ExamplePromptsWrap.Children.Add(btn);
+        }
+    }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -71,6 +95,7 @@ public sealed partial class AiAssistantPage : Page
         _aiService.VoiceRecorder.AutoStopped += OnRecorderAutoStopped;
 
         ViewModel.RefreshModeStatus();
+        UpdateVoiceButtonVisualState();
         await ViewModel.ConsumePendingHandoffIfAnyAsync();
     }
 
@@ -83,9 +108,72 @@ public sealed partial class AiAssistantPage : Page
 
         if (_aiService.VoiceRecorder.IsRecording)
         {
-            _recordTickTimer.Stop();
+            StopWaveformVisuals();
             _aiService.VoiceRecorder.Cancel();
             ViewModel.SetRecordingState(false);
+            UpdateVoiceButtonVisualState();
+        }
+    }
+
+    private void OnWaveTick(object? sender, object e)
+    {
+        if (!_aiService.VoiceRecorder.IsRecording)
+        {
+            return;
+        }
+
+        // Smooth level envelope at ~30 FPS for organic iOS-style live voice bars
+        _smoothedLevel = (_smoothedLevel * 0.72) + (_latestLevel * 0.28);
+        _wavePhase += 0.28;
+
+        double energy = Math.Clamp(_smoothedLevel * 1.45, 0.08, 1.0);
+        for (int i = 0; i < _waveBars.Length; i++)
+        {
+            double wave = 0.65 + (0.35 * Math.Sin(_wavePhase + BarPhaseOffsets[i]));
+            double height = 6.0 + (26.0 * energy * BarWeights[i] * wave);
+            _waveBars[i].Height = Math.Clamp(height, 6.0, 32.0);
+        }
+
+        ViewModel.UpdateRecordingDuration(_aiService.VoiceRecorder.Elapsed);
+    }
+
+    private void StartWaveformVisuals()
+    {
+        _latestLevel = 0;
+        _smoothedLevel = 0.12;
+        _wavePhase = 0;
+        _waveTickTimer.Start();
+        MotionHelper.StartBreathingOpacity(RecordingPulseDot, minOpacity: 0.3f, cycleMs: 1100);
+        MotionHelper.AnimateFadeSlideIn(VoiceVisualizerStrip, offsetY: 6, durationMs: 180);
+        UpdateVoiceButtonVisualState();
+    }
+
+    private void StopWaveformVisuals()
+    {
+        _waveTickTimer.Stop();
+        MotionHelper.StopBreathingOpacity(RecordingPulseDot);
+        foreach (Border bar in _waveBars)
+        {
+            bar.Height = 8;
+        }
+        UpdateVoiceButtonVisualState();
+    }
+
+    private void UpdateVoiceButtonVisualState()
+    {
+        if (ViewModel.IsRecording)
+        {
+            VoiceToggleButton.Background = ThemeResourceLookup.GetBrush(this, "DangerPrimaryBrush");
+            VoiceToggleButton.Foreground = new SolidColorBrush(Colors.White);
+            VoiceToggleButton.BorderThickness = new Thickness(0);
+            VoiceToggleIcon.Glyph = "\uE71A"; // Stop icon
+        }
+        else
+        {
+            VoiceToggleButton.ClearValue(Control.BackgroundProperty);
+            VoiceToggleButton.ClearValue(Control.ForegroundProperty);
+            VoiceToggleButton.ClearValue(Control.BorderThicknessProperty);
+            VoiceToggleIcon.Glyph = "\uE720"; // Microphone icon
         }
     }
 
@@ -103,14 +191,30 @@ public sealed partial class AiAssistantPage : Page
     {
         DispatcherQueue.TryEnqueue(async () =>
         {
-            _recordTickTimer.Stop();
             ViewModel.SetRecordingState(false);
+            StopWaveformVisuals();
             await ViewModel.TranscribeAndParseAudioAsync(wavBytes);
         });
     }
 
+    private void Page_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && _aiService.VoiceRecorder.IsRecording)
+        {
+            e.Handled = true;
+            CancelRecording();
+        }
+    }
+
     private void PromptInputBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.Escape && _aiService.VoiceRecorder.IsRecording)
+        {
+            e.Handled = true;
+            CancelRecording();
+            return;
+        }
+
         if (e.Key == VirtualKey.Enter)
         {
             CoreVirtualKeyStates ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
@@ -125,13 +229,18 @@ public sealed partial class AiAssistantPage : Page
         }
     }
 
+    private void OpenAiSettings_Click(object sender, RoutedEventArgs e)
+    {
+        App.MainWindowInstance?.NavigateToTag("settings");
+    }
+
     private async void VoiceToggle_Click(object sender, RoutedEventArgs e)
     {
         if (_aiService.VoiceRecorder.IsRecording)
         {
-            _recordTickTimer.Stop();
             byte[] wav = _aiService.VoiceRecorder.StopAndGetWav();
             ViewModel.SetRecordingState(false);
+            StopWaveformVisuals();
             await ViewModel.TranscribeAndParseAudioAsync(wav);
             return;
         }
@@ -141,21 +250,24 @@ public sealed partial class AiAssistantPage : Page
             _latestLevel = 0;
             _aiService.VoiceRecorder.Start();
             ViewModel.SetRecordingState(true);
-            _recordTickTimer.Start();
+            StartWaveformVisuals();
         }
         catch (Exception ex)
         {
-            _recordTickTimer.Stop();
             ViewModel.SetRecordingState(false);
-            ViewModel.ShowBanner("无法启动录音", ex.Message, isError: true);
+            StopWaveformVisuals();
+            MainWindow.ShowGlobalBanner(ex.Message, title: "无法启动录音", severity: InfoBarSeverity.Error);
         }
     }
 
-    private void CancelVoice_Click(object sender, RoutedEventArgs e)
+    private void CancelVoice_Click(object sender, RoutedEventArgs e) => CancelRecording();
+
+    private void CancelRecording()
     {
-        _recordTickTimer.Stop();
         _aiService.VoiceRecorder.Cancel();
         ViewModel.SetRecordingState(false);
+        StopWaveformVisuals();
+        MainWindow.ShowGlobalBanner("已取消本次录音。");
     }
 
     private async void ExampleChip_Click(object sender, RoutedEventArgs e)
@@ -167,16 +279,49 @@ public sealed partial class AiAssistantPage : Page
         }
     }
 
+    private async void QueryMatchRow_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: AiQueryMatchDisplayItem match } || XamlRoot is null)
+        {
+            return;
+        }
+
+        TaskItem? task = await _repository.GetTaskByIdAsync(match.TaskId);
+        if (task is null)
+        {
+            MainWindow.ShowGlobalBanner("未找到该待办（可能已被删除）。", severity: InfoBarSeverity.Warning);
+            return;
+        }
+
+        var dialog = new TaskEditorDialog(_repository, _settings, task)
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme
+        };
+        await dialog.ShowAsync();
+        if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
+        {
+            if (dialog.WasSaved)
+            {
+                MainWindow.ShowGlobalBanner($"已更新「{task.Title}」。", severity: InfoBarSeverity.Success);
+            }
+            else if (dialog.WasDeleted)
+            {
+                MainWindow.ShowGlobalBanner($"已删除「{task.Title}」。");
+            }
+        }
+    }
+
     private async void ConfirmExecute_Click(object sender, RoutedEventArgs e)
     {
         IReadOnlyList<AiOperation> selected = ViewModel.GetSelectedWriteOperations();
         if (selected.Count == 0)
         {
-            ViewModel.ShowBanner("未勾选操作", "请至少勾选一项操作后再点击确认执行。", isError: false);
+            MainWindow.ShowGlobalBanner("请至少勾选一项操作后再点击确认执行。", title: "未勾选操作");
             return;
         }
 
-        // Destructive secondary confirmation guard per spec/ai-assistant.md §3
+        // Preserve destructive secondary confirmation dialog per spec/ai-assistant.md §3
         List<AiOperation> destructiveOps = selected.Where(o => o.IsDestructive).ToList();
         if (destructiveOps.Count > 0)
         {
@@ -188,18 +333,20 @@ public sealed partial class AiAssistantPage : Page
             var listPanel = new StackPanel { Spacing = 8 };
             listPanel.Children.Add(new TextBlock
             {
-                Text = "您勾选的操作包含删除待办（破坏性操作）。确认后以下待办将被软删除并同步到其他设备：",
-                TextWrapping = TextWrapping.Wrap
+                Text = "您勾选的操作包含删除待办（破坏性操作）。确认后以下待办将被删除并同步到其他设备：",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush")
             });
 
+            Brush dangerBrush = ThemeResourceLookup.GetBrush(this, "DangerSoftFgBrush");
             foreach (AiOperation del in destructiveOps)
             {
                 string title = del.TaskTitleHint ?? del.TaskId ?? "未知任务";
                 listPanel.Children.Add(new TextBlock
                 {
                     Text = $"• {title}",
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 220, 38, 38))
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = dangerBrush
                 });
             }
 
@@ -210,7 +357,8 @@ public sealed partial class AiAssistantPage : Page
                 PrimaryButtonText = "确认删除并执行",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close,
-                XamlRoot = XamlRoot
+                XamlRoot = XamlRoot,
+                RequestedTheme = ActualTheme
             };
 
             ContentDialogResult result = await dialog.ShowAsync();

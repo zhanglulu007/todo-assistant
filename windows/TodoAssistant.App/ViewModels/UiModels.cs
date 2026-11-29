@@ -1,19 +1,31 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Microsoft.UI;
 using Microsoft.UI.Xaml.Media;
 using TodoAssistant.Core.Models;
 using Windows.UI;
+using Windows.UI.Text;
 
 namespace TodoAssistant.App.ViewModels;
 
 public sealed class TagBadgeItem
 {
+    public static readonly string[] Palette =
+    [
+        "#007AFF", // Blue
+        "#5856D6", // Indigo
+        "#34C759", // Green
+        "#FF9500", // Orange
+        "#FF3B30", // Red
+        "#06B6D4", // Cyan
+        "#EC4899", // Pink
+        "#8E8E93"  // Gray
+    ];
+
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
-    public string ColorHex { get; init; } = "#2563EB";
-    public SolidColorBrush BackgroundBrush { get; init; } = new(Color.FromArgb(36, 37, 99, 235));
-    public SolidColorBrush ForegroundBrush { get; init; } = new(Color.FromArgb(255, 37, 99, 235));
+    public string ColorHex { get; init; } = "#007AFF";
+    public SolidColorBrush DotBrush { get; init; } = new(Color.FromArgb(255, 0, 122, 255));
+    public SolidColorBrush TintBrush { get; init; } = new(Color.FromArgb(40, 0, 122, 255));
 
     public static TagBadgeItem FromTag(TagItem tag)
     {
@@ -23,8 +35,8 @@ public sealed class TagBadgeItem
             Id = tag.Id,
             Name = tag.Name,
             ColorHex = tag.ColorHex,
-            BackgroundBrush = new SolidColorBrush(Color.FromArgb(34, c.R, c.G, c.B)),
-            ForegroundBrush = new SolidColorBrush(c)
+            DotBrush = new SolidColorBrush(c),
+            TintBrush = new SolidColorBrush(Color.FromArgb(40, c.R, c.G, c.B))
         };
     }
 
@@ -42,11 +54,15 @@ public sealed class TagBadgeItem
             }
         }
 
-        return Color.FromArgb(255, 37, 99, 235);
+        return Color.FromArgb(255, 0, 122, 255);
     }
 }
 
-public sealed record SubtaskRowItem(string TaskId, string SubtaskId, string Title, bool Done);
+public sealed record SubtaskRowItem(string TaskId, string SubtaskId, string Title, bool Done)
+{
+    public TextDecorations TitleDecorations => Done ? TextDecorations.Strikethrough : TextDecorations.None;
+    public double TitleOpacity => Done ? 0.52 : 1.0;
+}
 
 public sealed class OccurrenceDisplayItem
 {
@@ -60,34 +76,50 @@ public sealed class OccurrenceDisplayItem
     public string Notes => Task.Notes;
     public bool HasNotes => !string.IsNullOrWhiteSpace(Task.Notes);
 
+    public bool IsOverdueItem { get; }
+    public bool IsInbox => Task.TriggerType == TriggerType.Inbox;
     public bool IsCompleted => Occurrence.State is OccurrenceState.Done or OccurrenceState.Skipped;
     public bool IsDone => Occurrence.State == OccurrenceState.Done;
     public bool IsSkipped => Occurrence.State == OccurrenceState.Skipped;
     public bool IsMissed => Occurrence.State == OccurrenceState.Missed;
     public bool IsFired => Occurrence.State == OccurrenceState.Fired;
     public bool IsSnoozed => Occurrence.State == OccurrenceState.Snoozed;
+    public bool ShowSnoozeAction => !IsInbox && !IsCompleted;
 
+    // Noise reduction: hide "一次性" and "收件箱" badges when redundant.
     public string TriggerBadgeText => Task.TriggerType.ToDisplayName();
+    public bool ShowTriggerBadge => Task.TriggerType != TriggerType.Once && Task.TriggerType != TriggerType.Inbox;
+
     public string TimeSummaryText { get; }
     public string AckBadgeText => Task.AckMode == AckMode.Notify ? string.Empty : Task.AckMode.ToDisplayName();
     public bool HasAckBadge => Task.AckMode != AckMode.Notify;
+    public string AckTone => Task.AckMode == AckMode.Alarm ? "Danger" : Task.AckMode == AckMode.Confirm ? "Warning" : "Neutral";
 
     public string StatusBadgeText { get; }
     public bool HasStatusBadge => !string.IsNullOrEmpty(StatusBadgeText);
+    public string StatusTone => IsOverdueItem || IsMissed ? "Danger" : (IsSnoozed || IsFired ? "Warning" : "Neutral");
+
+    public string CheckRingTone =>
+        IsOverdueItem || IsMissed
+            ? "Danger"
+            : Task.AckMode == AckMode.Alarm
+                ? "Warning"
+                : "Accent";
 
     public IReadOnlyList<SubtaskItem> Subtasks { get; }
     public IReadOnlyList<SubtaskRowItem> SubtaskRows { get; }
     public bool HasSubtasks => Subtasks.Count > 0;
     public string SubtaskProgressText => HasSubtasks
-        ? $"子任务 {Subtasks.Count(s => s.Done)}/{Subtasks.Count}"
+        ? $"{Subtasks.Count(s => s.Done)}/{Subtasks.Count}"
         : string.Empty;
 
     public IReadOnlyList<TagBadgeItem> TagBadges { get; }
     public bool HasTags => TagBadges.Count > 0;
 
-    public OccurrenceDisplayItem(OccurrenceWithTask source)
+    public OccurrenceDisplayItem(OccurrenceWithTask source, bool isOverdue = false)
     {
         Source = source;
+        IsOverdueItem = isOverdue;
         Subtasks = source.Task.GetSubtasks();
         SubtaskRows = Subtasks.Select(s => new SubtaskRowItem(source.Task.Id, s.Id, s.Title, s.Done)).ToArray();
         TagBadges = source.Tags.Select(TagBadgeItem.FromTag).ToArray();
@@ -99,7 +131,7 @@ public sealed class OccurrenceDisplayItem
     {
         if (task.TriggerType == TriggerType.Inbox || !occ.ScheduledAtMs.HasValue)
         {
-            return "收件箱 · 无定时";
+            return "未设提醒时间";
         }
 
         DateTimeOffset scheduledLocal = DateTimeOffset.FromUnixTimeMilliseconds(occ.ScheduledAtMs.Value).ToLocalTime();
@@ -112,14 +144,14 @@ public sealed class OccurrenceDisplayItem
                 ? "昨天"
                 : schedDate == today.AddDays(1)
                     ? "明天"
-                    : scheduledLocal.ToString("MM-dd");
+                    : scheduledLocal.ToString("M月d日");
 
         string baseText = $"{datePrefix} {scheduledLocal:HH:mm}";
 
         if (occ.State == OccurrenceState.Snoozed && occ.SnoozeUntilMs.HasValue)
         {
             DateTimeOffset snoozeLocal = DateTimeOffset.FromUnixTimeMilliseconds(occ.SnoozeUntilMs.Value).ToLocalTime();
-            return $"{baseText} · 已推迟至 {snoozeLocal:MM-dd HH:mm}";
+            return $"{baseText} · 推迟至 {snoozeLocal:MM-dd HH:mm}";
         }
 
         if (occ.State == OccurrenceState.Done && occ.CompletedAtMs.HasValue)
@@ -175,7 +207,10 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
     public string TaskId => Source.Task.Id;
     public string Title => Source.Task.Title;
     public int DurationMinutes => Math.Max(1, Source.Task.TimerMinutes ?? 1);
+    public string DurationBadgeText => $"{DurationMinutes} 分钟";
     public string AckBadgeText => Source.Task.AckMode.ToDisplayName();
+    public bool HasAckBadge => Source.Task.AckMode != AckMode.Notify;
+    public string AckTone => Source.Task.AckMode == AckMode.Alarm ? "Danger" : "Warning";
 
     [ObservableProperty]
     public partial string RemainingText { get; set; }
@@ -192,6 +227,9 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
     [ObservableProperty]
     public partial string StatusText { get; set; }
 
+    [ObservableProperty]
+    public partial string StatusTone { get; set; }
+
     public ActiveTimerDisplayItem(OccurrenceWithTask source)
     {
         Source = source;
@@ -207,6 +245,7 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
 
         RemainingText = "00:00";
         StatusText = string.Empty;
+        StatusTone = "Warning";
         UpdateTick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
@@ -216,21 +255,23 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
         if (remainingMs <= 0)
         {
             IsOverdue = true;
+            StatusTone = "Danger";
             long overdueSec = Math.Abs(remainingMs) / 1000;
             RemainingText = $"+{FormatSeconds(overdueSec)}";
             ProgressPercent = 100;
             StatusText = Source.Occurrence.NagCount > 0
                 ? $"已到点 · 第 {Source.Occurrence.NagCount} 次提醒"
-                : "计时已结束";
+                : "计时已超时";
         }
         else
         {
             IsOverdue = false;
-            long remSec = (remainingMs + 999) / 1000; // Ceil to whole second for crisp countdown display
+            StatusTone = "Warning";
+            long remSec = (remainingMs + 999) / 1000;
             RemainingText = FormatSeconds(remSec);
             double elapsed = Math.Clamp(_totalDurationMs - remainingMs, 0, _totalDurationMs);
             ProgressPercent = _totalDurationMs > 0 ? Math.Clamp(elapsed * 100.0 / _totalDurationMs, 0, 100) : 0;
-            StatusText = Source.Occurrence.State == OccurrenceState.Snoozed ? "已推迟" : "倒计时中";
+            StatusText = Source.Occurrence.State == OccurrenceState.Snoozed ? "已延长" : "倒计时中";
         }
     }
 
@@ -255,14 +296,22 @@ public sealed class TaskListDisplayItem
     public bool HasNotes => !string.IsNullOrWhiteSpace(Task.Notes);
     public bool IsArchived => Task.Archived;
     public bool IsTimer => Task.TriggerType == TriggerType.Timer;
+    public bool IsRunningTimer { get; }
+
+    public string ArchiveActionLabel => IsArchived ? "恢复" : "归档";
+    public double CardOpacity => IsArchived ? 0.62 : 1.0;
 
     public string TriggerBadgeText => Task.TriggerType.ToDisplayName();
+    public bool ShowTriggerBadge => Task.TriggerType != TriggerType.Once;
+    public string DurationBadgeText => Task.TimerMinutes.HasValue ? $"{Math.Max(1, Task.TimerMinutes.Value)} 分钟" : string.Empty;
+
     public string ScheduleSummaryText { get; }
     public string NextOccurrenceText { get; }
     public bool HasNextOccurrence => !string.IsNullOrEmpty(NextOccurrenceText);
 
     public string AckBadgeText => Task.AckMode == AckMode.Notify ? string.Empty : Task.AckMode.ToDisplayName();
     public bool HasAckBadge => Task.AckMode != AckMode.Notify;
+    public string AckTone => Task.AckMode == AckMode.Alarm ? "Danger" : Task.AckMode == AckMode.Confirm ? "Warning" : "Neutral";
 
     public string SubtaskProgressText { get; }
     public bool HasSubtasks => !string.IsNullOrEmpty(SubtaskProgressText);
@@ -270,16 +319,17 @@ public sealed class TaskListDisplayItem
     public IReadOnlyList<TagBadgeItem> TagBadges { get; }
     public bool HasTags => TagBadges.Count > 0;
 
-    public TaskListDisplayItem(TaskWithTags source)
+    public TaskListDisplayItem(TaskWithTags source, bool isRunningTimer = false)
     {
         Source = source;
+        IsRunningTimer = isRunningTimer;
         TagBadges = source.Tags.Select(TagBadgeItem.FromTag).ToArray();
         ScheduleSummaryText = TaskSummaryFormatter.FormatScheduleSummary(source.Task);
 
         if (source.NextActiveOccurrence?.ScheduledAtMs is long nextMs)
         {
             DateTimeOffset local = DateTimeOffset.FromUnixTimeMilliseconds(nextMs).ToLocalTime();
-            NextOccurrenceText = $"下次：{local:yyyy-MM-dd HH:mm}";
+            NextOccurrenceText = $"下次 {local:M月d日 HH:mm}";
         }
         else
         {
@@ -325,7 +375,7 @@ public static class TaskSummaryFormatter
 
             TriggerType.Interval => $"完成后每隔 {Math.Max(1, task.IntervalDays ?? 1)} 天 · {FormatTimeOfDay(task.TimeOfDayMinutes)}",
 
-            TriggerType.Timer => $"倒计时 {Math.Max(1, task.TimerMinutes ?? 1)} 分钟（手动开始）",
+            TriggerType.Timer => $"倒计时 {Math.Max(1, task.TimerMinutes ?? 1)} 分钟",
 
             TriggerType.Deadline => FormatDeadlineSummary(task),
 
@@ -359,11 +409,11 @@ public static class TaskSummaryFormatter
         return $"截止 {due}（提前 {leadStr}）";
     }
 
-    private static string FormatLeadShort(int min)
+    public static string FormatLeadShort(int min)
     {
         if (min >= 1440 && min % 1440 == 0) return $"{min / 1440}天";
         if (min >= 60 && min % 60 == 0) return $"{min / 60}小时";
-        return $"{min}分";
+        return $"{min}分钟";
     }
 
     private static string FormatLunarSummary(TaskItem task)
@@ -374,31 +424,89 @@ public static class TaskSummaryFormatter
         return $"每年农历 {leap}{LunarMonths[m]}{LunarDays[d]} · {FormatTimeOfDay(task.TimeOfDayMinutes)}";
     }
 
-    private static string FormatRRuleSummary(string rrule)
+    public static string FormatRRuleSummary(string? rrule)
     {
-        string upper = rrule.ToUpperInvariant();
-        if (upper.Contains("FREQ=DAILY")) return "每天重复";
-        if (upper.Contains("FREQ=WEEKLY"))
+        if (string.IsNullOrWhiteSpace(rrule))
         {
-            string intervalPart = upper.Contains("INTERVAL=2") ? "每两周" : "每周";
-            int byDayIdx = upper.IndexOf("BYDAY=", StringComparison.Ordinal);
-            if (byDayIdx >= 0)
+            return "未设置周期";
+        }
+
+        string upper = rrule.Trim().ToUpperInvariant();
+        if (upper.StartsWith("RRULE:", StringComparison.Ordinal))
+        {
+            upper = upper["RRULE:".Length..].Trim();
+        }
+
+        var parts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string kv in upper.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int eq = kv.IndexOf('=');
+            if (eq > 0)
             {
-                string rest = upper[(byDayIdx + 6)..];
-                int semi = rest.IndexOf(';');
-                string days = semi >= 0 ? rest[..semi] : rest;
-                string zh = string.Join("、", days.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(MapWeekday));
-                return $"{intervalPart} {zh}";
+                parts[kv[..eq]] = kv[(eq + 1)..];
             }
-            return intervalPart;
         }
-        if (upper.Contains("FREQ=MONTHLY"))
+
+        int interval = parts.TryGetValue("INTERVAL", out string? intStr) && int.TryParse(intStr, out int iv) && iv > 1
+            ? iv
+            : 1;
+        int count = parts.TryGetValue("COUNT", out string? cntStr) && int.TryParse(cntStr, out int c) && c > 0
+            ? c
+            : 0;
+
+        string freq = parts.GetValueOrDefault("FREQ", string.Empty);
+        string core = freq switch
         {
-            if (upper.Contains("BYMONTHDAY=-1")) return "每月最后一天";
-            return "每月重复";
+            "DAILY" => interval == 1 ? "每天" : $"每 {interval} 天",
+            "WEEKLY" => FormatWeeklyPart(interval, parts.GetValueOrDefault("BYDAY")),
+            "MONTHLY" => FormatMonthlyPart(interval, parts.GetValueOrDefault("BYMONTHDAY"), parts.GetValueOrDefault("BYDAY")),
+            "YEARLY" => interval == 1 ? "每年" : $"每 {interval} 年",
+            _ => "自定义周期规则"
+        };
+
+        if (count > 0)
+        {
+            core += $" · 共 {count} 次";
         }
-        if (upper.Contains("FREQ=YEARLY")) return "每年重复";
-        return rrule;
+
+        return core;
+    }
+
+    private static string FormatWeeklyPart(int interval, string? byDay)
+    {
+        string prefix = interval == 1 ? "每周" : interval == 2 ? "每两周" : $"每 {interval} 周";
+        if (string.IsNullOrWhiteSpace(byDay))
+        {
+            return prefix;
+        }
+
+        string[] tokens = byDay.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string zh = string.Join("、", tokens.Select(MapWeekday));
+        return $"{prefix}{zh}";
+    }
+
+    private static string FormatMonthlyPart(int interval, string? byMonthDay, string? byDay)
+    {
+        string prefix = interval == 1 ? "每月" : $"每 {interval} 个月";
+        if (!string.IsNullOrWhiteSpace(byMonthDay))
+        {
+            if (byMonthDay == "-1")
+            {
+                return $"{prefix}最后一天";
+            }
+
+            if (int.TryParse(byMonthDay, out int day) && day > 0)
+            {
+                return $"{prefix} {day} 日";
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(byDay))
+        {
+            return $"{prefix}按星期重复";
+        }
+
+        return prefix;
     }
 
     private static string MapWeekday(string code) => code switch

@@ -4,8 +4,17 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,27 +27,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,12 +56,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.calendar.CalendarSyncManager
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TaskDraft
@@ -67,12 +83,17 @@ import com.todoassistant.domain.TriggerType
 import com.todoassistant.domain.ai.AiOperationKind
 import com.todoassistant.domain.ai.OfflineNaturalLanguageParser
 import com.todoassistant.sync.SyncEngine
+import com.todoassistant.ui.components.IosSegmentedControl
 import com.todoassistant.ui.components.TodoFormatting
+import com.todoassistant.ui.components.TodoMotion
 import com.todoassistant.ui.theme.TodoAssistantTheme
+import com.todoassistant.ui.theme.TodoTheme
+import com.todoassistant.ui.theme.resolveDarkTheme
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -135,7 +156,10 @@ class QuickAddActivity : ComponentActivity() {
         parsedInputState.value = extractInitialText(intent)
 
         setContent {
-            TodoAssistantTheme {
+            val themeMode by preferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
+                initialValue = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+            )
+            TodoAssistantTheme(darkTheme = resolveDarkTheme(themeMode)) {
                 var defaultSettings by remember { mutableStateOf(DefaultReminderSettings()) }
                 var settingsLoaded by remember { mutableStateOf(false) }
                 val parsed = parsedInputState.value
@@ -335,6 +359,11 @@ private fun QuickAddSheetContent(
         parsedSchedule: ParsedQuickSchedule?,
     ) -> Unit,
 ) {
+    val colors = TodoTheme.colors
+    val scope = rememberCoroutineScope()
+    val titleFocusRequester = remember { FocusRequester() }
+
+    var visible by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(initialTitle) }
     var notes by remember { mutableStateOf(initialNotes) }
     var selectedPreset by remember { mutableStateOf(QuickTimePreset.IN_1_HOUR) }
@@ -342,6 +371,24 @@ private fun QuickAddSheetContent(
     var ackModeInitialized by remember { mutableStateOf(false) }
     var parsedSchedule by remember { mutableStateOf<ParsedQuickSchedule?>(null) }
     var smartParseHint by remember { mutableStateOf<String?>(null) }
+
+    fun dismissAnimated() {
+        scope.launch {
+            visible = false
+            delay(200L)
+            onDismiss()
+        }
+    }
+
+    BackHandler { dismissAnimated() }
+
+    LaunchedEffect(Unit) {
+        visible = true
+        if (initialTitle.isBlank()) {
+            delay(140L)
+            runCatching { titleFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(initialTitle, initialNotes) {
         title = initialTitle
@@ -404,7 +451,7 @@ private fun QuickAddSheetContent(
         } else {
             val scheduleLabel = when (trigger) {
                 TriggerType.ONCE -> dueMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) } ?: "一次性"
-                TriggerType.RRULE -> "${op.rrule.orEmpty()} ${dueMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) }.orEmpty()}".trim()
+                TriggerType.RRULE -> TodoFormatting.formatRruleSummary(op.rrule, dueMs, zoneId)
                 TriggerType.INTERVAL -> "完成后每隔 ${op.intervalDays ?: 1} 天 · ${TodoFormatting.formatTimeOfDay(op.timeOfDayMinutes)}"
                 TriggerType.WORKDAY -> "法定工作日 · ${TodoFormatting.formatTimeOfDay(op.timeOfDayMinutes)}"
                 TriggerType.LUNAR -> {
@@ -434,205 +481,275 @@ private fun QuickAddSheetContent(
         }
     }
 
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (visible) 0.44f else 0f,
+        animationSpec = TodoMotion.smoothTween(220),
+        label = "quick_add_scrim",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.42f))
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onDismiss,
+                onClick = ::dismissAnimated,
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 6.dp,
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(TodoMotion.NavSlideTween) { it } + fadeIn(TodoMotion.smoothTween(180)),
+            exit = slideOutVertically(TodoMotion.smoothTween(200)) { it } + fadeOut(TodoMotion.smoothTween(160)),
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = colors.elevatedSurface,
+                tonalElevation = 0.dp,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 10.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AddTask,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "快速添加待办",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("待办标题 / 自然语言") },
-                        placeholder = { Text("如：明天下午3点开会，要确认") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
+                    // iOS Drag Handle Pill
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(colors.textDisabled),
                     )
-                    FilledTonalButton(
-                        onClick = ::runSmartParse,
-                        enabled = title.isNotBlank(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text("智能解析")
-                    }
-                }
 
-                parsedSchedule?.let { schedule ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = RoundedCornerShape(12.dp),
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "已智能解析：${schedule.summaryLabel}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            IconButton(
-                                onClick = { parsedSchedule = null },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "清除智能解析时间",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.AddTask,
+                                contentDescription = null,
+                                tint = colors.accent,
+                            )
+                            Text(
+                                text = "快速添加",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                            )
                         }
-                    }
-                }
-
-                smartParseHint?.let { hint ->
-                    Text(
-                        text = hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("备注 / 分享原文（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "提醒时间",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        QuickTimePreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = parsedSchedule == null && selectedPreset == preset,
-                                onClick = {
-                                    parsedSchedule = null
-                                    smartParseHint = null
-                                    selectedPreset = preset
-                                },
-                                label = { Text(preset.label) },
+                        IconButton(onClick = ::dismissAnimated) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = colors.textSecondary,
                             )
                         }
                     }
-                }
 
-                if (parsedSchedule != null || selectedPreset != QuickTimePreset.INBOX) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "提醒强度",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            AckMode.entries.forEachIndexed { idx, mode ->
-                                SegmentedButton(
-                                    selected = selectedAckMode == mode,
-                                    onClick = { selectedAckMode = mode },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, AckMode.entries.size),
-                                    label = { Text(mode.labelZh) },
-                                )
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("待办标题或自然语言") },
+                        placeholder = { Text("如：明天下午3点开会，要确认") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = colors.inputFill,
+                            focusedContainerColor = colors.inputFill,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedBorderColor = colors.accent,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (title.isNotBlank()) {
+                                    onSave(title, notes, selectedPreset, selectedAckMode, parsedSchedule)
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(titleFocusRequester),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Surface(
+                            onClick = ::runSmartParse,
+                            enabled = title.isNotBlank(),
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (title.isNotBlank()) colors.aiAccentContainer else colors.inputFill,
+                            contentColor = if (title.isNotBlank()) colors.onAiAccentContainer else colors.textDisabled,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text("智能解析时间与周期", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
-                }
 
-                Button(
-                    onClick = { onSave(title, notes, selectedPreset, selectedAckMode, parsedSchedule) },
-                    enabled = title.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text("保存")
+                    AnimatedVisibility(
+                        visible = parsedSchedule != null,
+                        enter = expandVertically(TodoMotion.smoothTween(220)) + fadeIn(),
+                        exit = shrinkVertically(TodoMotion.smoothTween(180)) + fadeOut(),
+                    ) {
+                        parsedSchedule?.let { schedule ->
+                            Surface(
+                                color = colors.aiAccentContainer,
+                                contentColor = colors.onAiAccentContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "已解析：${schedule.summaryLabel}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { parsedSchedule = null },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "清除智能解析时间",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    smartParseHint?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("备注（可选）") },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = colors.inputFill,
+                            focusedContainerColor = colors.inputFill,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedBorderColor = colors.accent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "提醒时间",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            QuickTimePreset.entries.forEach { preset ->
+                                val selected = parsedSchedule == null && selectedPreset == preset
+                                Surface(
+                                    onClick = {
+                                        parsedSchedule = null
+                                        smartParseHint = null
+                                        selectedPreset = preset
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.accent else colors.inputFill,
+                                    contentColor = if (selected) Color.White else colors.textPrimary,
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = parsedSchedule != null || selectedPreset != QuickTimePreset.INBOX,
+                        enter = expandVertically(TodoMotion.smoothTween(220)) + fadeIn(),
+                        exit = shrinkVertically(TodoMotion.smoothTween(180)) + fadeOut(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "提醒强度",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary,
+                            )
+                            IosSegmentedControl(
+                                options = AckMode.entries,
+                                selectedOption = selectedAckMode,
+                                onSelect = { selectedAckMode = it },
+                                labelProvider = { it.labelZh },
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { onSave(title, notes, selectedPreset, selectedAckMode, parsedSchedule) },
+                        enabled = title.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                    ) {
+                        Text("保存待办", style = MaterialTheme.typography.titleMedium)
+                    }
                 }
             }
         }
