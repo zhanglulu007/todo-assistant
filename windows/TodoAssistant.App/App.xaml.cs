@@ -55,6 +55,9 @@ public partial class App : Application
     {
         try
         {
+            ResetStartupTrace();
+            WriteStartupTrace($"OnLaunched begin pid={Environment.ProcessId} bg={Program.StartInBackground} fromToast={Program.StartedFromToast} args=[{string.Join(" ", Program.CommandLineArgs)}]");
+
             DispatcherQueue uiDispatcher = DispatcherQueue.GetForCurrentThread();
 
             _host = BuildHost();
@@ -84,6 +87,7 @@ public partial class App : Application
             diagnostics.DatabaseJournalMode = (await database.GetJournalModeAsync()).ToUpperInvariant();
             IReadOnlyList<SpikeEventRecord> recentEvents = await database.GetRecentSpikeEventsAsync(200);
             diagnostics.SetSpikeEvents(recentEvents);
+            WriteStartupTrace($"DB initialized journal={diagnostics.DatabaseJournalMode}");
 
             // Start in-app reminder scheduler.
             scheduler.Start();
@@ -93,7 +97,7 @@ public partial class App : Application
             notificationService.MarkColdStartFromToast(Program.StartedFromToast);
             notificationService.Initialize();
 
-            // Create main window immediately so user sees UI without waiting on Kestrel/mDNS startup.
+            // Create main window immediately and activate FIRST before H.NotifyIcon / async background work.
             _mainWindow = new MainWindow(diagnostics, powerMonitor);
             _mainWindow.ClosingToTrayRequested += () =>
             {
@@ -116,29 +120,14 @@ public partial class App : Application
             // Attach global Alt+Shift+Space hotkey on main HWND (distinct subclass ID from PowerMonitorService).
             hotkeyService.HotkeyPressed += (_, _) => ShowQuickAddWindow();
             hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled);
+            WriteStartupTrace($"MainWindow created: {_mainWindow.GetWindowDiagnosticSummary()}");
 
-            // Initialize system tray icon immediately so background mode always has tray access.
-            trayIcon.Initialize(
-                onOpenWindow: ShowMainWindow,
-                onQuickAdd: ShowQuickAddWindow,
-                onStartTimer: OnTrayStartTimer,
-                onToggleQuietHours: OnTrayToggleQuietHours,
-                onExit: () => _ = ExitApplicationAsync(),
-                quietHoursEnabled: settings.QuietHoursEnabled);
-
-            _repoDataChangedHandler = (_, _) => _ = RefreshTrayTimerTemplatesAsync();
-            repository.DataChanged += _repoDataChangedHandler;
-
-            _settingsSavedHandler = (_, updated) => trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
-            settingsStore.SettingsSaved += _settingsSavedHandler;
-
-            await RefreshTrayTimerTemplatesAsync();
-
-            // Show window immediately unless started via --background or COM -ToastActivated.
+            // Show and activate main window IMMEDIATELY (before TaskbarIcon.ForceCreate) so WinUI XAML paints reliably.
             bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
             if (showWindow)
             {
                 ShowMainWindow();
+                WriteStartupTrace($"MainWindow shown: {_mainWindow.GetWindowDiagnosticSummary()}");
             }
             else
             {
@@ -147,6 +136,24 @@ public partial class App : Application
                     action: Program.StartedFromToast ? "started_from_toast" : "started_background",
                     summary: Program.StartedFromToast ? "应用由 Toast 通知冷启动唤起" : "应用已在后台托盘模式启动");
             }
+
+            // Initialize system tray icon AFTER MainWindow.Activate() so H.NotifyIcon never interferes with initial XAML island setup.
+            trayIcon.Initialize(
+                onOpenWindow: ShowMainWindow,
+                onQuickAdd: ShowQuickAddWindow,
+                onStartTimer: OnTrayStartTimer,
+                onToggleQuietHours: OnTrayToggleQuietHours,
+                onExit: () => _ = ExitApplicationAsync(),
+                quietHoursEnabled: settings.QuietHoursEnabled);
+            WriteStartupTrace($"TrayIcon initialized created={trayIcon.IsCreated} status={trayIcon.StatusText}");
+
+            _repoDataChangedHandler = (_, _) => _ = RefreshTrayTimerTemplatesAsync();
+            repository.DataChanged += _repoDataChangedHandler;
+
+            _settingsSavedHandler = (_, updated) => trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
+            settingsStore.SettingsSaved += _settingsSavedHandler;
+
+            _ = RefreshTrayTimerTemplatesAsync();
 
             // Refresh firewall status and LAN IPs without blocking initial window paint.
             _ = Task.Run(() =>
@@ -165,6 +172,7 @@ public partial class App : Application
             // Start M1 Reminder Orchestrator & embedded Kestrel + mDNS server asynchronously.
             await orchestrator.StartAsync();
             await _host.StartAsync();
+            WriteStartupTrace($"Host started cleanly. Window={_mainWindow.GetWindowDiagnosticSummary()}");
         }
         catch (Exception ex)
         {
@@ -367,12 +375,19 @@ public partial class App : Application
 
     internal static void HandleRedirectedActivation(AppActivationArguments e)
     {
+        WriteStartupTrace("HandleRedirectedActivation received");
+        HandleExternalWakeSignal();
+    }
+
+    internal static void HandleExternalWakeSignal()
+    {
         App? app = s_current;
         if (app?._host is null)
         {
             return;
         }
 
+        WriteStartupTrace("HandleExternalWakeSignal -> ShowMainWindow");
         app.ShowMainWindow();
     }
 
@@ -434,6 +449,34 @@ public partial class App : Application
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         LogCrash("unhandled-error", e.Exception.ToString());
+    }
+
+    private static void ResetStartupTrace()
+    {
+        try
+        {
+            string tracePath = Path.Combine(AppPaths.DefaultDataDirectory, "startup-trace.log");
+            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            File.WriteAllText(tracePath, string.Empty);
+        }
+        catch
+        {
+            // Ignore secondary logging failure.
+        }
+    }
+
+    internal static void WriteStartupTrace(string message)
+    {
+        try
+        {
+            string tracePath = Path.Combine(AppPaths.DefaultDataDirectory, "startup-trace.log");
+            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            File.AppendAllText(tracePath, $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // Ignore secondary logging failure.
+        }
     }
 
     private static void LogCrash(string name, string message)

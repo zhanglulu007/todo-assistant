@@ -4,7 +4,9 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Services;
+using TodoAssistant.Core.Settings;
 using Windows.Graphics;
 using WinRT.Interop;
 
@@ -15,6 +17,7 @@ public sealed partial class MainWindow : Window
     private readonly IntPtr _hwnd;
     private readonly AppWindow _appWindow;
     private readonly PowerMonitorService _powerMonitor;
+    private bool _hasActivated;
     private bool _forceClosing;
 
     public IntPtr WindowHandle => _hwnd;
@@ -49,6 +52,8 @@ public sealed partial class MainWindow : Window
             TitleBarIcon.Source = new BitmapImage(new Uri(pngPath));
         }
 
+        ContentFrame.NavigationFailed += OnContentFrameNavigationFailed;
+
         ResizeForDpi(1120, 760);
         _appWindow.Closing += OnAppWindowClosing;
 
@@ -63,28 +68,49 @@ public sealed partial class MainWindow : Window
 
     public void ShowAndActivate()
     {
-        if (IsIconic(_hwnd))
+        if (!_hasActivated)
         {
-            ShowWindow(_hwnd, SwRestore);
+            // WinUI 3 requires Window.Activate() FIRST so DesktopWindowXamlSource attaches and paints cleanly.
+            _hasActivated = true;
+            Activate();
+            _appWindow.Show(activateWindow: true);
         }
         else
         {
-            ShowWindow(_hwnd, SwShow);
+            if (IsIconic(_hwnd))
+            {
+                ShowWindow(_hwnd, SwRestore);
+            }
+            else
+            {
+                ShowWindow(_hwnd, SwShow);
+            }
+
+            if (_appWindow.Presenter is OverlappedPresenter presenter &&
+                presenter.State == OverlappedPresenterState.Minimized)
+            {
+                presenter.Restore();
+            }
+
+            _appWindow.Show(activateWindow: true);
+            Activate();
         }
 
-        if (_appWindow.Presenter is OverlappedPresenter presenter &&
-            presenter.State == OverlappedPresenterState.Minimized)
-        {
-            presenter.Restore();
-        }
-
-        _appWindow.Show(activateWindow: true);
-        Activate();
-
-        // Briefly toggle topmost to reliably surface above other windows when woken from tray or single-instance redirect.
+        // Briefly toggle topmost to reliably surface above PowerShell/Explorer when launched or woken from tray.
         SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetWindowPos(_hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetForegroundWindow(_hwnd);
+    }
+
+    public string GetWindowDiagnosticSummary()
+    {
+        PointInt32 pos = _appWindow.Position;
+        SizeInt32 size = _appWindow.Size;
+        string presenterState = _appWindow.Presenter is OverlappedPresenter p ? p.State.ToString() : _appWindow.Presenter.Kind.ToString();
+        string pageName = ContentFrame.CurrentSourcePageType?.Name ?? "none";
+        return $"hwnd=0x{_hwnd.ToInt64():X} visible={_appWindow.IsVisible} win32Visible={IsWindowVisible(_hwnd)} " +
+               $"iconic={IsIconic(_hwnd)} pos=({pos.X},{pos.Y}) size=({size.Width}x{size.Height}) " +
+               $"presenter={presenterState} page={pageName}";
     }
 
     private void ResizeForDpi(int logicalWidth, int logicalHeight)
@@ -98,17 +124,45 @@ public sealed partial class MainWindow : Window
         {
             DisplayArea display = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
             RectInt32 work = display.WorkArea;
-            targetW = Math.Min(targetW, Math.Max(800, work.Width - 60));
-            targetH = Math.Min(targetH, Math.Max(600, work.Height - 60));
-            _appWindow.Resize(new SizeInt32(targetW, targetH));
-            int x = work.X + Math.Max(0, (work.Width - targetW) / 2);
-            int y = work.Y + Math.Max(0, (work.Height - targetH) / 2);
-            _appWindow.Move(new PointInt32(x, y));
+            if (work.Width > 0 && work.Height > 0)
+            {
+                int maxW = Math.Max(720, work.Width - 60);
+                int maxH = Math.Max(540, work.Height - 60);
+                targetW = Math.Clamp(targetW, 720, maxW);
+                targetH = Math.Clamp(targetH, 540, maxH);
+                _appWindow.Resize(new SizeInt32(targetW, targetH));
+                int x = work.X + Math.Max(0, (work.Width - targetW) / 2);
+                int y = work.Y + Math.Max(0, (work.Height - targetH) / 2);
+                _appWindow.Move(new PointInt32(x, y));
+                return;
+            }
         }
         catch
         {
-            _appWindow.Resize(new SizeInt32(targetW, targetH));
+            // Fall through to default resize.
         }
+
+        _appWindow.Resize(new SizeInt32(Math.Max(800, targetW), Math.Max(600, targetH)));
+    }
+
+    private void OnContentFrameNavigationFailed(object sender, NavigationFailedEventArgs e)
+    {
+        try
+        {
+            string logPath = Path.Combine(AppPaths.DefaultDataDirectory, "navigation-error.log");
+            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            File.AppendAllText(logPath, $"[{DateTimeOffset.Now:O}] Page={e.SourcePageType?.FullName} Error={e.Exception}{Environment.NewLine}");
+        }
+        catch
+        {
+            // Ignore secondary logging failure.
+        }
+
+        ShellInfoBar.Title = "页面加载失败";
+        ShellInfoBar.Message = $"{e.SourcePageType?.Name}: {e.Exception?.Message}";
+        ShellInfoBar.Severity = InfoBarSeverity.Error;
+        ShellInfoBar.IsOpen = true;
+        e.Handled = true;
     }
 
     public void ShowQuickAddPlaceholder()
@@ -193,6 +247,10 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
