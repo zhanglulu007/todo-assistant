@@ -7,9 +7,11 @@ using Microsoft.Windows.AppLifecycle;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.App.Views;
+using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Clock;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Scheduling;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
@@ -201,7 +203,8 @@ public partial class App : Application
 
             TodoRepository repo = Services.GetRequiredService<TodoRepository>();
             AppSettings settings = Services.GetRequiredService<AppSettings>();
-            var win = new QuickAddWindow(repo, settings);
+            AiAssistantService aiService = Services.GetRequiredService<AiAssistantService>();
+            var win = new QuickAddWindow(repo, settings, aiService);
             win.Closed += (_, _) => _quickAddWindow = null;
             _quickAddWindow = win;
             win.FocusInputAndBringToFront();
@@ -339,6 +342,9 @@ public partial class App : Application
                 PowerMonitorService power = Services.GetRequiredService<PowerMonitorService>();
                 power.Dispose();
 
+                AiAssistantService aiAssistant = Services.GetRequiredService<AiAssistantService>();
+                aiAssistant.Dispose();
+
                 IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
                 await scheduler.StopAsync();
 
@@ -401,12 +407,24 @@ public partial class App : Application
         builder.Services.AddSingleton<UdpDiscoveryService>();
         builder.Services.AddSingleton<TrayIconService>();
 
+        // M4 AI Natural Language & Voice services
+        builder.Services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
+        builder.Services.AddSingleton(sp => new AiSecretStore(sp.GetRequiredService<ISecretProtector>()));
+        builder.Services.AddSingleton(_ => HolidayCalendar.Default);
+        builder.Services.AddSingleton(_ => new HttpClient { Timeout = TimeSpan.FromSeconds(45) });
+        builder.Services.AddSingleton<LlmTodoClient>();
+        builder.Services.AddSingleton<AsrClient>();
+        builder.Services.AddSingleton<AiOperationExecutor>();
+        builder.Services.AddSingleton<VoiceRecorderService>();
+        builder.Services.AddSingleton<AiAssistantService>();
+
         builder.Services.AddSingleton<LanSyncServerService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<LanSyncServerService>());
 
         builder.Services.AddTransient<TodayViewModel>();
         builder.Services.AddTransient<AllTasksViewModel>();
         builder.Services.AddTransient<TimerViewModel>();
+        builder.Services.AddTransient<AiAssistantViewModel>();
         builder.Services.AddTransient<DiagnosticsViewModel>();
         builder.Services.AddTransient<SettingsViewModel>();
 

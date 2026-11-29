@@ -13,6 +13,10 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
 - **M3 (System Integration)**:
   - **Quiet Hours & Daily Missed Summary** (`QuietHoursEngine` + `ReminderOrchestratorService`): Configurable overnight quiet hours with optional `alarm` bypass (silently logs fires without disturbing), plus daily missed/unconfirmed digest Toast on scheduled time, startup, and sleep resume.
   - **Enhanced System Tray**: One-click timer template submenu (`一键开始计时`) and live DND toggle (`免打扰模式`) right from the taskbar tray icon, synchronized with Settings UI.
+- **M4 (DeepSeek Natural Language & Voice Assistant)**:
+  - **LLM Function Calling & Offline Fallback** (`TodoAssistant.Core/Ai/`): `LlmTodoClient` (`deepseek-flash` default, 7 tools + lunar/holiday/active-task context), `OfflineNaturalLanguageParser` (100% pass on all 31 shared M4 vectors), and `AiOperationExecutor`.
+  - **Voice Input (ASR)**: Pure Win32 `winmm.dll` 16kHz 16-bit mono WAV recorder (`VoiceRecorderService`) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (shared key) and optional OpenAI-compatible `/v1/audio/transcriptions`.
+  - **Fluent UI & DPAPI Security**: Dedicated `智能助手` page (`AiAssistantPage`), `QuickAddWindow` (`Alt+Shift+Space`) inline AI parse, per-operation preview checkboxes + `ContentDialog` double-confirmation for `delete_task`, and Windows DPAPI (`CryptProtectData`, CurrentUser) encryption in `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json` (never synced).
 
 ## Build, Test & Run
 

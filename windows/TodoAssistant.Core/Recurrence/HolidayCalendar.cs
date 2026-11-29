@@ -89,4 +89,43 @@ public sealed class HolidayCalendar
         // 3. Default weekday rule: Mon-Fri workday, Sat-Sun rest.
         return date.DayOfWeek is >= DayOfWeek.Monday and <= DayOfWeek.Friday;
     }
+
+    public IReadOnlyList<(DateOnly Date, bool IsWorkday, string Label)> GetUpcomingSpecialDays(
+        DateOnly startDate,
+        int days = 14)
+    {
+        var results = new List<(DateOnly Date, bool IsWorkday, string Label)>();
+        int count = Math.Clamp(days, 1, 90);
+        for (int i = 0; i < count; i++)
+        {
+            DateOnly d = startDate.AddDays(i);
+            string key = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            if (_restDates.Contains(key))
+            {
+                results.Add((d, false, "法定节假日/放假"));
+                continue;
+            }
+
+            if (_workDates.Contains(key))
+            {
+                results.Add((d, true, "法定调休补班（工作日）"));
+                continue;
+            }
+
+            if (!_coveredYears.Contains(d.Year))
+            {
+                Lunar.Holiday? holiday = HolidayUtil.GetHoliday(d.Year, d.Month, d.Day);
+                if (holiday is not null)
+                {
+                    string name = string.IsNullOrWhiteSpace(holiday.Name)
+                        ? (holiday.Work ? "调休补班" : "节假日")
+                        : holiday.Name;
+                    results.Add((d, holiday.Work, holiday.Work ? $"{name}调休补班（工作日）" : $"{name}放假"));
+                }
+            }
+        }
+
+        return results;
+    }
 }

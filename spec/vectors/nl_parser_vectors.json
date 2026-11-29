@@ -1,0 +1,411 @@
+{
+  "version": 1,
+  "description": "Shared M4 golden test vectors for OfflineNaturalLanguageParser and LLM tool-call normalization (Android + Windows).",
+  "referenceNowIso": "2026-11-29T10:00:00+08:00",
+  "timezone": "Asia/Shanghai",
+  "existingTimerTitles": ["洗衣服", "煮饭", "番茄钟"],
+  "offlineParseCases": [
+    {
+      "id": "once_tomorrow_afternoon",
+      "input": "明天下午3点开会",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "开会",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-30T15:00:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "once_relative_minutes",
+      "input": "10分钟后关火，强提醒",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "关火",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-29T10:10:00+08:00",
+          "ackMode": "alarm"
+        }
+      ]
+    },
+    {
+      "id": "once_relative_half_hour",
+      "input": "半小时后喝水",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "喝水",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-29T10:30:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "once_tonight_confirm",
+      "input": "今晚8点给爸妈打电话，要确认",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "给爸妈打电话",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-29T20:00:00+08:00",
+          "ackMode": "confirm"
+        }
+      ]
+    },
+    {
+      "id": "once_day_after_tomorrow_half",
+      "input": "后天上午9点半去医院复查",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "去医院复查",
+          "triggerType": "once",
+          "dueAtIso": "2026-12-01T09:30:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "once_next_friday_alarm",
+      "input": "下周五15:00项目评审，强提醒",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "项目评审",
+          "triggerType": "once",
+          "dueAtIso": "2026-12-04T15:00:00+08:00",
+          "ackMode": "alarm"
+        }
+      ]
+    },
+    {
+      "id": "once_explicit_date",
+      "input": "12月15日晚上7点看牙医",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "看牙医",
+          "triggerType": "once",
+          "dueAtIso": "2026-12-15T19:00:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "rrule_weekly_confirm",
+      "input": "每周三晚上8点倒垃圾，要确认",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "倒垃圾",
+          "triggerType": "rrule",
+          "rrule": "FREQ=WEEKLY;BYDAY=WE",
+          "dueAtIso": "2026-12-02T20:00:00+08:00",
+          "timeOfDayMinutes": 1200,
+          "ackMode": "confirm"
+        }
+      ]
+    },
+    {
+      "id": "rrule_weekly_multiday",
+      "input": "每周一、三、五早上7点半跑步",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "跑步",
+          "triggerType": "rrule",
+          "rrule": "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+          "dueAtIso": "2026-11-30T07:30:00+08:00",
+          "timeOfDayMinutes": 450,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "rrule_daily",
+      "input": "每天早上8点吃维生素，需确认",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "吃维生素",
+          "triggerType": "rrule",
+          "rrule": "FREQ=DAILY",
+          "dueAtIso": "2026-11-30T08:00:00+08:00",
+          "timeOfDayMinutes": 480,
+          "ackMode": "confirm"
+        }
+      ]
+    },
+    {
+      "id": "rrule_monthly_day",
+      "input": "每月10号早上9点还信用卡，要确认",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "还信用卡",
+          "triggerType": "rrule",
+          "rrule": "FREQ=MONTHLY;BYMONTHDAY=10",
+          "dueAtIso": "2026-12-10T09:00:00+08:00",
+          "timeOfDayMinutes": 540,
+          "ackMode": "confirm"
+        }
+      ]
+    },
+    {
+      "id": "rrule_monthly_last_day",
+      "input": "每月最后一天下午6点提交月报",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "提交月报",
+          "triggerType": "rrule",
+          "rrule": "FREQ=MONTHLY;BYMONTHDAY=-1",
+          "dueAtIso": "2026-11-30T18:00:00+08:00",
+          "timeOfDayMinutes": 1080,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "interval_after_completion",
+      "input": "完成后每隔7天换床单",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "换床单",
+          "triggerType": "interval",
+          "intervalDays": 7,
+          "timeOfDayMinutes": 540,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "workday_morning_checkin",
+      "input": "每个工作日早上9点打卡，要确认",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "打卡",
+          "triggerType": "workday",
+          "timeOfDayMinutes": 540,
+          "ackMode": "confirm"
+        }
+      ]
+    },
+    {
+      "id": "lunar_birthday",
+      "input": "农历八月十五晚上7点赏月",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "赏月",
+          "triggerType": "lunar",
+          "lunarMonth": 8,
+          "lunarDay": 15,
+          "lunarIsLeap": false,
+          "timeOfDayMinutes": 1140,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "lunar_leap_month",
+      "input": "农历闰六月初五早上9点提醒体检",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "体检",
+          "triggerType": "lunar",
+          "lunarMonth": 6,
+          "lunarDay": 5,
+          "lunarIsLeap": true,
+          "timeOfDayMinutes": 540,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "deadline_with_leads",
+      "input": "12月10日18点截止交房租，提前3天和2小时提醒",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "交房租",
+          "triggerType": "deadline",
+          "dueAtIso": "2026-12-10T18:00:00+08:00",
+          "leadReminders": [4320, 120],
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "inbox_no_time",
+      "input": "买牛奶和全麦面包",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "买牛奶和全麦面包",
+          "triggerType": "inbox",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "start_existing_timer",
+      "input": "洗衣服开始计时",
+      "expectedOperations": [
+        {
+          "kind": "start_timer",
+          "taskTitleHint": "洗衣服"
+        }
+      ]
+    },
+    {
+      "id": "start_adhoc_timer",
+      "input": "倒计时20分钟敷面膜",
+      "expectedOperations": [
+        {
+          "kind": "start_timer",
+          "taskTitleHint": "敷面膜",
+          "timerMinutes": 20
+        }
+      ]
+    },
+    {
+      "id": "complete_task",
+      "input": "完成倒垃圾",
+      "expectedOperations": [
+        {
+          "kind": "complete_occurrence",
+          "taskTitleHint": "倒垃圾",
+          "action": "done"
+        }
+      ]
+    },
+    {
+      "id": "skip_task",
+      "input": "跳过跑步",
+      "expectedOperations": [
+        {
+          "kind": "complete_occurrence",
+          "taskTitleHint": "跑步",
+          "action": "skip"
+        }
+      ]
+    },
+    {
+      "id": "snooze_minutes",
+      "input": "把开会推迟30分钟",
+      "expectedOperations": [
+        {
+          "kind": "snooze_occurrence",
+          "taskTitleHint": "开会",
+          "snoozeMinutes": 30
+        }
+      ]
+    },
+    {
+      "id": "snooze_tomorrow",
+      "input": "把今晚倒垃圾推到明天",
+      "expectedOperations": [
+        {
+          "kind": "snooze_occurrence",
+          "taskTitleHint": "倒垃圾",
+          "preset": "tomorrow_morning"
+        }
+      ]
+    },
+    {
+      "id": "delete_task_destructive",
+      "input": "删除周六测试提醒",
+      "expectedOperations": [
+        {
+          "kind": "delete_task",
+          "taskTitleHint": "周六测试提醒",
+          "risk": "destructive"
+        }
+      ]
+    },
+    {
+      "id": "query_today",
+      "input": "今天有什么待办",
+      "expectedOperations": [
+        {
+          "kind": "query_tasks",
+          "scope": "today",
+          "risk": "read"
+        }
+      ]
+    },
+    {
+      "id": "query_overdue",
+      "input": "查看逾期的提醒",
+      "expectedOperations": [
+        {
+          "kind": "query_tasks",
+          "scope": "overdue",
+          "risk": "read"
+        }
+      ]
+    },
+    {
+      "id": "compound_snooze_and_timer",
+      "input": "把今晚倒垃圾推到明天，顺便洗衣服开始计时",
+      "expectedOperations": [
+        {
+          "kind": "snooze_occurrence",
+          "taskTitleHint": "倒垃圾",
+          "preset": "tomorrow_morning"
+        },
+        {
+          "kind": "start_timer",
+          "taskTitleHint": "洗衣服"
+        }
+      ]
+    }
+  ],
+  "toolCallNormalizationCases": [
+    {
+      "id": "normalize_create_with_rrule_prefix",
+      "toolName": "create_task",
+      "argumentsJson": "{\"title\":\"倒垃圾\",\"triggerType\":\"rrule\",\"rrule\":\"RRULE:FREQ=WEEKLY;BYDAY=WE\",\"dueAtIso\":\"2026-12-02T20:00:00+08:00\",\"ackMode\":\"confirm\",\"tags\":[\"家务\"]}",
+      "expected": {
+        "kind": "create_task",
+        "risk": "normal",
+        "title": "倒垃圾",
+        "triggerType": "rrule",
+        "rrule": "FREQ=WEEKLY;BYDAY=WE",
+        "dueAtIso": "2026-12-02T20:00:00+08:00",
+        "ackMode": "confirm",
+        "tags": ["家务"]
+      }
+    },
+    {
+      "id": "normalize_delete_always_destructive",
+      "toolName": "delete_task",
+      "argumentsJson": "{\"taskTitleHint\":\"旧测试任务\",\"reason\":\"用户要求删除\"}",
+      "expected": {
+        "kind": "delete_task",
+        "risk": "destructive",
+        "taskTitleHint": "旧测试任务"
+      }
+    },
+    {
+      "id": "normalize_query_always_read",
+      "toolName": "query_tasks",
+      "argumentsJson": "{\"scope\":\"upcoming\",\"daysAhead\":7}",
+      "expected": {
+        "kind": "query_tasks",
+        "risk": "read",
+        "scope": "upcoming",
+        "daysAhead": 7
+      }
+    }
+  ]
+}

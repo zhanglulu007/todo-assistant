@@ -11,7 +11,7 @@
             <StackPanel Spacing="4">
                 <TextBlock Text="设置" FontSize="28" FontWeight="SemiBold" />
                 <TextBlock
-                    Text="开机启动、全局快捷键、默认提醒策略与局域网双向同步配对"
+                    Text="AI 智能助手与语音配置、局域网双向同步配对、开机启动、全局快捷键与默认提醒策略"
                     Style="{StaticResource CaptionSecondaryTextStyle}"
                     FontSize="13" />
             </StackPanel>
@@ -26,6 +26,238 @@
                 IsOpen="{x:Bind ViewModel.IsStatusOpen, Mode=TwoWay}"
                 Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                 Severity="Informational" />
+
+            <!-- M4 AI Assistant & Voice Configuration Card -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="AI 智能助手与语音配置" Style="{StaticResource SectionTitleTextStyle}" />
+                            <TextBlock
+                                Text="支持 DeepSeek / OpenAI 兼容模型工具调用与语音转文字，离线或无密钥时自动无缝回退本地规则解析。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button
+                                Content="保存接口配置"
+                                Click="SaveAiEndpoints_Click" />
+                            <Button
+                                Content="测试连通性"
+                                Style="{StaticResource AccentButtonStyle}"
+                                IsEnabled="{x:Bind views:SettingsPage.NotBool(ViewModel.IsTestingLlmConnection), Mode=OneWay}"
+                                Click="TestLlmConnection_Click" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- LLM Base URL & Model -->
+                    <Grid ColumnSpacing="16" RowSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBox
+                            Grid.Row="0"
+                            Grid.Column="0"
+                            Grid.ColumnSpan="2"
+                            Header="LLM Base URL"
+                            PlaceholderText="https://api.deepseek.com"
+                            Text="{x:Bind ViewModel.LlmBaseUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            LostFocus="AiEndpointInput_LostFocus" />
+
+                        <ComboBox
+                            Grid.Row="1"
+                            Grid.Column="0"
+                            Header="预设模型"
+                            HorizontalAlignment="Stretch"
+                            SelectedIndex="{x:Bind ViewModel.LlmModelPresetIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="deepseek-flash（推荐 · DeepSeek-V4.1-Flash）" />
+                            <ComboBoxItem Content="deepseek-v4-pro" />
+                            <ComboBoxItem Content="deepseek-chat" />
+                            <ComboBoxItem Content="自定义模型" />
+                        </ComboBox>
+
+                        <TextBox
+                            Grid.Row="1"
+                            Grid.Column="1"
+                            Header="模型名称（可自定义）"
+                            PlaceholderText="deepseek-flash"
+                            Text="{x:Bind ViewModel.LlmModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            LostFocus="AiEndpointInput_LostFocus" />
+                    </Grid>
+
+                    <!-- DeepSeek API Key (DPAPI Encrypted) -->
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="DeepSeek API Key" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Border
+                                Background="{x:Bind views:SettingsPage.KeyBadgeBackground(ViewModel.HasLlmApiKey), Mode=OneWay}"
+                                CornerRadius="4"
+                                Padding="8,2"
+                                VerticalAlignment="Center">
+                                <TextBlock
+                                    Text="{x:Bind ViewModel.LlmApiKeyStatusText, Mode=OneWay}"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Foreground="{x:Bind views:SettingsPage.KeyBadgeForeground(ViewModel.HasLlmApiKey), Mode=OneWay}" />
+                            </Border>
+                        </StackPanel>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <PasswordBox
+                                x:Name="LlmApiKeyBox"
+                                Grid.Column="0"
+                                PlaceholderText="输入 API Key（sk-...），点击保存后仅以加密形式留存" />
+                            <Button
+                                Grid.Column="1"
+                                Content="保存密钥"
+                                Click="SaveLlmApiKey_Click" />
+                            <Button
+                                Grid.Column="2"
+                                Content="清除密钥"
+                                IsEnabled="{x:Bind ViewModel.HasLlmApiKey, Mode=OneWay}"
+                                Click="ClearLlmApiKey_Click" />
+                        </Grid>
+
+                        <TextBlock
+                            Text="{x:Bind ViewModel.LlmTestResultText, Mode=OneWay}"
+                            Style="{StaticResource CaptionSecondaryTextStyle}"
+                            TextWrapping="Wrap"
+                            Visibility="{x:Bind views:SettingsPage.BoolToVisibility(ViewModel.HasLlmTestResult), Mode=OneWay}" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2,0,2" />
+
+                    <!-- ASR Provider -->
+                    <StackPanel Spacing="10">
+                        <ComboBox
+                            Header="语音识别（ASR）服务提供商"
+                            HorizontalAlignment="Stretch"
+                            SelectedIndex="{x:Bind ViewModel.AsrProviderIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="DeepSeek 原生语音 (共用密钥)" />
+                            <ComboBoxItem Content="OpenAI 兼容语音接口" />
+                            <ComboBoxItem Content="禁用云端语音" />
+                        </ComboBox>
+
+                        <!-- Conditional OpenAI-compatible ASR fields -->
+                        <StackPanel
+                            Spacing="10"
+                            Visibility="{x:Bind views:SettingsPage.BoolToVisibility(ViewModel.IsOpenAiAsrSelected), Mode=OneWay}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBox
+                                    Grid.Column="0"
+                                    Header="ASR Base URL"
+                                    PlaceholderText="https://api.siliconflow.cn/v1"
+                                    Text="{x:Bind ViewModel.AsrBaseUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    LostFocus="AiEndpointInput_LostFocus" />
+
+                                <TextBox
+                                    Grid.Column="1"
+                                    Header="ASR 模型名称"
+                                    PlaceholderText="FunAudioLLM/SenseVoiceSmall"
+                                    Text="{x:Bind ViewModel.AsrModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    LostFocus="AiEndpointInput_LostFocus" />
+                            </Grid>
+
+                            <StackPanel Spacing="6">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBlock Text="独立语音 API Key（可选）" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Border
+                                        Background="{x:Bind views:SettingsPage.KeyBadgeBackground(ViewModel.HasAsrApiKey), Mode=OneWay}"
+                                        CornerRadius="4"
+                                        Padding="8,2"
+                                        VerticalAlignment="Center">
+                                        <TextBlock
+                                            Text="{x:Bind ViewModel.AsrApiKeyStatusText, Mode=OneWay}"
+                                            FontSize="11"
+                                            Foreground="{x:Bind views:SettingsPage.KeyBadgeForeground(ViewModel.HasAsrApiKey), Mode=OneWay}" />
+                                    </Border>
+                                </StackPanel>
+
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <PasswordBox
+                                        x:Name="AsrApiKeyBox"
+                                        Grid.Column="0"
+                                        PlaceholderText="留空则默认共用上方 LLM API Key" />
+                                    <Button
+                                        Grid.Column="1"
+                                        Content="保存语音密钥"
+                                        Click="SaveAsrApiKey_Click" />
+                                    <Button
+                                        Grid.Column="2"
+                                        Content="清除"
+                                        IsEnabled="{x:Bind ViewModel.HasAsrApiKey, Mode=OneWay}"
+                                        Click="ClearAsrApiKey_Click" />
+                                </Grid>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2,0,2" />
+
+                    <!-- Offline Parser Toggle -->
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="默认使用离线规则解析" FontWeight="SemiBold" />
+                            <TextBlock
+                                Text="开启后不调用云端大模型，直接使用本地确定性中文自然语言规则引擎（零延迟、完全离线）。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            OnContent="已开启"
+                            OffContent="已关闭"
+                            IsOn="{x:Bind ViewModel.PreferOfflineAiParser, Mode=TwoWay}" />
+                    </Grid>
+
+                    <!-- Privacy Note -->
+                    <Border
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        CornerRadius="6"
+                        Padding="12,8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE72E;" FontSize="13" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock
+                                Text="API Key 仅使用 Windows DPAPI 加密保存在本机，绝不参与同步。"
+                                Style="{StaticResource CaptionSecondaryTextStyle}"
+                                TextWrapping="Wrap"
+                                VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
 
             <!-- LAN Sync & Pairing Card -->
             <Border Style="{StaticResource CardBorderStyle}">

@@ -9,6 +9,7 @@ using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
 
 namespace TodoAssistant.App.Views;
 
@@ -30,6 +31,18 @@ public sealed partial class SettingsPage : Page
 
     public static Visibility BoolToVisibility(bool value) =>
         value ? Visibility.Visible : Visibility.Collapsed;
+
+    public static bool NotBool(bool value) => !value;
+
+    public static SolidColorBrush KeyBadgeBackground(bool hasKey) =>
+        hasKey
+            ? new SolidColorBrush(Color.FromArgb(30, 22, 163, 74))
+            : new SolidColorBrush(Color.FromArgb(24, 128, 128, 128));
+
+    public static SolidColorBrush KeyBadgeForeground(bool hasKey) =>
+        hasKey
+            ? new SolidColorBrush(Color.FromArgb(255, 22, 163, 74))
+            : new SolidColorBrush(Color.FromArgb(255, 110, 110, 110));
 
     public static string FormatWsCount(int count) =>
         count > 0 ? $"{count} 台设备在线实时同步中" : "0 台在线（等待手机连接）";
@@ -243,5 +256,53 @@ public sealed partial class SettingsPage : Page
         {
             await ViewModel.RemovePairedDeviceAsync(item);
         }
+    }
+
+    private void SaveAiEndpoints_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SaveAiEndpointSettings(showToast: true);
+    }
+
+    private void AiEndpointInput_LostFocus(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SaveAiEndpointSettings(showToast: false);
+    }
+
+    private void SaveLlmApiKey_Click(object sender, RoutedEventArgs e)
+    {
+        string raw = LlmApiKeyBox.Password;
+        ViewModel.SaveLlmApiKey(raw);
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            LlmApiKeyBox.Password = string.Empty;
+        }
+    }
+
+    private void ClearLlmApiKey_Click(object sender, RoutedEventArgs e)
+    {
+        LlmApiKeyBox.Password = string.Empty;
+        ViewModel.ClearLlmApiKey();
+    }
+
+    private void SaveAsrApiKey_Click(object sender, RoutedEventArgs e)
+    {
+        string raw = AsrApiKeyBox.Password;
+        ViewModel.SaveAsrApiKey(raw);
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            AsrApiKeyBox.Password = string.Empty;
+        }
+    }
+
+    private void ClearAsrApiKey_Click(object sender, RoutedEventArgs e)
+    {
+        AsrApiKeyBox.Password = string.Empty;
+        ViewModel.ClearAsrApiKey();
+    }
+
+    private async void TestLlmConnection_Click(object sender, RoutedEventArgs e)
+    {
+        string? unsavedKey = string.IsNullOrWhiteSpace(LlmApiKeyBox.Password) ? null : LlmApiKeyBox.Password;
+        await ViewModel.TestLlmConnectionAsync(unsavedKey);
     }
 }

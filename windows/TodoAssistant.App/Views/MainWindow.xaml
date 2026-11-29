@@ -39,7 +39,7 @@
                     Padding="6,2"
                     VerticalAlignment="Center">
                     <TextBlock
-                        Text="M3 双端系统集成"
+                        Text="M4 智能语音助手"
                         FontSize="11"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Border>
@@ -70,6 +70,11 @@
                 <NavigationViewItem Tag="timer" Content="计时">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE916;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Tag="ai" Content="智能助手">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE99A;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>

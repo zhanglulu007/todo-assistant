@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
         const val TAB_TODAY = "today"
         const val TAB_ALL = "all"
         const val TAB_TIMER = "timer"
+        const val TAB_AI = "ai"
         const val TAB_SETTINGS = "settings"
     }
 }

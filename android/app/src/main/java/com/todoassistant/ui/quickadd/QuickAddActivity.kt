@@ -27,8 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddTask
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,12 +56,18 @@ import com.todoassistant.calendar.CalendarSyncManager
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TaskDraft
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.ai.AiOperationExecutor
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
+import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
 import com.todoassistant.domain.QuickAddTextParser
+import com.todoassistant.domain.RecurrenceEngine
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.domain.ai.AiOperationKind
+import com.todoassistant.domain.ai.OfflineNaturalLanguageParser
 import com.todoassistant.sync.SyncEngine
+import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.theme.TodoAssistantTheme
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
@@ -81,6 +89,20 @@ private enum class QuickTimePreset(val label: String) {
     TOMORROW_09("明天09:00"),
     INBOX("收件箱"),
 }
+
+private data class ParsedQuickSchedule(
+    val triggerType: TriggerType,
+    val dueAtMs: Long? = null,
+    val rrule: String? = null,
+    val intervalDays: Int? = null,
+    val timerMinutes: Int? = null,
+    val timeOfDayMinutes: Int? = null,
+    val leadReminders: List<Int> = emptyList(),
+    val lunarMonth: Int? = null,
+    val lunarDay: Int? = null,
+    val lunarIsLeap: Boolean = false,
+    val summaryLabel: String,
+)
 
 @AndroidEntryPoint
 class QuickAddActivity : ComponentActivity() {
@@ -127,14 +149,16 @@ class QuickAddActivity : ComponentActivity() {
                     initialTitle = parsed.title,
                     initialNotes = parsed.notes,
                     defaultAckMode = defaultSettings.defaultAckMode,
+                    defaultCalendarMode = defaultSettings.defaultCalendarMode,
                     settingsLoaded = settingsLoaded,
                     onDismiss = { finish() },
-                    onSave = { title, notes, preset, ackMode ->
+                    onSave = { title, notes, preset, ackMode, parsedSchedule ->
                         saveTaskAndFinish(
                             title = title,
                             notes = notes,
                             preset = preset,
                             ackMode = ackMode,
+                            parsedSchedule = parsedSchedule,
                             defaults = defaultSettings,
                         )
                     },
@@ -175,6 +199,7 @@ class QuickAddActivity : ComponentActivity() {
         notes: String,
         preset: QuickTimePreset,
         ackMode: AckMode,
+        parsedSchedule: ParsedQuickSchedule?,
         defaults: DefaultReminderSettings,
     ) {
         val trimmedTitle = title.trim()
@@ -182,22 +207,59 @@ class QuickAddActivity : ComponentActivity() {
 
         val nowMs = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
-        val (triggerType, dueAtMs) = resolvePreset(preset, nowMs, zoneId)
-
-        val draft = TaskDraft(
-            title = trimmedTitle,
-            notes = notes.trim(),
-            triggerType = triggerType,
-            dueAtMs = dueAtMs,
-            timezone = zoneId.id,
-            ackMode = ackMode,
-            nagPolicy = defaults.toNagPolicy(),
-            calendarMode = defaults.defaultCalendarMode,
-        )
+        val draft = if (parsedSchedule != null) {
+            val resolvedDueAtMs = if (parsedSchedule.triggerType == TriggerType.INTERVAL && parsedSchedule.dueAtMs == null) {
+                RecurrenceEngine.computeNextIntervalMs(
+                    intervalDays = parsedSchedule.intervalDays ?: 1,
+                    timeOfDayMinutes = parsedSchedule.timeOfDayMinutes ?: 540,
+                    timezone = zoneId.id,
+                    completedAtMs = nowMs,
+                )
+            } else {
+                parsedSchedule.dueAtMs
+            }
+            TaskDraft(
+                title = trimmedTitle,
+                notes = notes.trim(),
+                triggerType = parsedSchedule.triggerType,
+                rrule = parsedSchedule.rrule,
+                intervalDays = parsedSchedule.intervalDays,
+                timerMinutes = parsedSchedule.timerMinutes,
+                dueAtMs = resolvedDueAtMs,
+                timeOfDayMinutes = parsedSchedule.timeOfDayMinutes,
+                timezone = zoneId.id,
+                leadReminders = parsedSchedule.leadReminders,
+                lunarMonth = parsedSchedule.lunarMonth,
+                lunarDay = parsedSchedule.lunarDay,
+                lunarIsLeap = parsedSchedule.lunarIsLeap,
+                ackMode = ackMode,
+                nagPolicy = defaults.toNagPolicy(),
+                calendarMode = if (parsedSchedule.triggerType == TriggerType.TIMER) {
+                    CalendarMode.OFF
+                } else {
+                    defaults.defaultCalendarMode
+                },
+            )
+        } else {
+            val (triggerType, dueAtMs) = resolvePreset(preset, nowMs, zoneId)
+            TaskDraft(
+                title = trimmedTitle,
+                notes = notes.trim(),
+                triggerType = triggerType,
+                dueAtMs = dueAtMs,
+                timezone = zoneId.id,
+                ackMode = ackMode,
+                nagPolicy = defaults.toNagPolicy(),
+                calendarMode = defaults.defaultCalendarMode,
+            )
+        }
 
         appScope.launch {
             runCatching {
-                todoRepository.createTask(draft, nowMs)
+                val created = todoRepository.createTask(draft, nowMs)
+                if (draft.triggerType == TriggerType.TIMER) {
+                    todoRepository.startTimer(created.id, nowMs)
+                }
                 widgetUpdater.updateAllWidgets()
                 calendarSyncManager.syncAllToCalendar(nowMs)
                 if (syncEngine.isPaired()) {
@@ -262,25 +324,113 @@ private fun QuickAddSheetContent(
     initialTitle: String,
     initialNotes: String,
     defaultAckMode: AckMode,
+    defaultCalendarMode: CalendarMode,
     settingsLoaded: Boolean,
     onDismiss: () -> Unit,
-    onSave: (title: String, notes: String, preset: QuickTimePreset, ackMode: AckMode) -> Unit,
+    onSave: (
+        title: String,
+        notes: String,
+        preset: QuickTimePreset,
+        ackMode: AckMode,
+        parsedSchedule: ParsedQuickSchedule?,
+    ) -> Unit,
 ) {
     var title by remember { mutableStateOf(initialTitle) }
     var notes by remember { mutableStateOf(initialNotes) }
     var selectedPreset by remember { mutableStateOf(QuickTimePreset.IN_1_HOUR) }
     var selectedAckMode by remember { mutableStateOf(defaultAckMode) }
     var ackModeInitialized by remember { mutableStateOf(false) }
+    var parsedSchedule by remember { mutableStateOf<ParsedQuickSchedule?>(null) }
+    var smartParseHint by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(initialTitle, initialNotes) {
         title = initialTitle
         notes = initialNotes
+        parsedSchedule = null
+        smartParseHint = null
     }
 
     LaunchedEffect(settingsLoaded, defaultAckMode) {
         if (settingsLoaded && !ackModeInitialized) {
             selectedAckMode = defaultAckMode
             ackModeInitialized = true
+        }
+    }
+
+    fun runSmartParse() {
+        val raw = title.trim()
+        if (raw.isEmpty()) return
+        val zoneId = ZoneId.systemDefault()
+        val plan = OfflineNaturalLanguageParser.parse(
+            inputText = raw,
+            nowMs = System.currentTimeMillis(),
+            timezone = zoneId.id,
+            defaultAckMode = selectedAckMode,
+            defaultCalendarMode = defaultCalendarMode,
+        )
+        val op = plan.operations.firstOrNull {
+            it.kind == AiOperationKind.CREATE_TASK || it.kind == AiOperationKind.START_TIMER
+        }
+        if (op == null) {
+            smartParseHint = "未识别出时间或提醒规则，可手动选择下方预设"
+            return
+        }
+
+        if (op.kind == AiOperationKind.START_TIMER) {
+            val mins = op.timerMinutes ?: 20
+            title = op.taskTitleHint?.ifBlank { null } ?: raw
+            selectedAckMode = AckMode.CONFIRM
+            parsedSchedule = ParsedQuickSchedule(
+                triggerType = TriggerType.TIMER,
+                timerMinutes = mins,
+                summaryLabel = "倒计时 $mins 分钟 · 需确认",
+            )
+            smartParseHint = null
+            return
+        }
+
+        val cleanTitle = op.title?.trim()?.ifBlank { null } ?: raw
+        val trigger = op.triggerType ?: TriggerType.INBOX
+        val dueMs = op.dueAtIso?.let { AiOperationExecutor.parseIsoToEpochMs(it, zoneId) }
+        val ack = op.ackMode ?: selectedAckMode
+
+        title = cleanTitle
+        selectedAckMode = ack
+
+        if (trigger == TriggerType.INBOX) {
+            selectedPreset = QuickTimePreset.INBOX
+            parsedSchedule = null
+            smartParseHint = "已解析为收件箱待办（无固定时间）"
+        } else {
+            val scheduleLabel = when (trigger) {
+                TriggerType.ONCE -> dueMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) } ?: "一次性"
+                TriggerType.RRULE -> "${op.rrule.orEmpty()} ${dueMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) }.orEmpty()}".trim()
+                TriggerType.INTERVAL -> "完成后每隔 ${op.intervalDays ?: 1} 天 · ${TodoFormatting.formatTimeOfDay(op.timeOfDayMinutes)}"
+                TriggerType.WORKDAY -> "法定工作日 · ${TodoFormatting.formatTimeOfDay(op.timeOfDayMinutes)}"
+                TriggerType.LUNAR -> {
+                    val m = TodoFormatting.LUNAR_MONTH_NAMES.getOrElse((op.lunarMonth ?: 1) - 1) { "正月" }
+                    val d = TodoFormatting.LUNAR_DAY_NAMES.getOrElse((op.lunarDay ?: 1) - 1) { "初一" }
+                    val leap = if (op.lunarIsLeap) "闰" else ""
+                    "农历 $leap$m$d · ${TodoFormatting.formatTimeOfDay(op.timeOfDayMinutes)}"
+                }
+                TriggerType.DEADLINE -> "截止 ${dueMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) }.orEmpty()}".trim()
+                TriggerType.TIMER -> "倒计时 ${op.timerMinutes ?: 1} 分钟"
+                TriggerType.INBOX -> "收件箱"
+            }
+            parsedSchedule = ParsedQuickSchedule(
+                triggerType = trigger,
+                dueAtMs = dueMs,
+                rrule = op.rrule,
+                intervalDays = op.intervalDays,
+                timerMinutes = op.timerMinutes,
+                timeOfDayMinutes = op.timeOfDayMinutes,
+                leadReminders = op.leadReminders,
+                lunarMonth = op.lunarMonth,
+                lunarDay = op.lunarDay,
+                lunarIsLeap = op.lunarIsLeap,
+                summaryLabel = "$scheduleLabel · ${ack.labelZh}",
+            )
+            smartParseHint = null
         }
     }
 
@@ -344,14 +494,84 @@ private fun QuickAddSheetContent(
                     }
                 }
 
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("待办标题") },
-                    placeholder = { Text("输入需要提醒的事情…") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("待办标题 / 自然语言") },
+                        placeholder = { Text("如：明天下午3点开会，要确认") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = ::runSmartParse,
+                        enabled = title.isNotBlank(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("智能解析")
+                    }
+                }
+
+                parsedSchedule?.let { schedule ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "已智能解析：${schedule.summaryLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            IconButton(
+                                onClick = { parsedSchedule = null },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清除智能解析时间",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                smartParseHint?.let { hint ->
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
                 OutlinedTextField(
                     value = notes,
@@ -374,15 +594,19 @@ private fun QuickAddSheetContent(
                     ) {
                         QuickTimePreset.entries.forEach { preset ->
                             FilterChip(
-                                selected = selectedPreset == preset,
-                                onClick = { selectedPreset = preset },
+                                selected = parsedSchedule == null && selectedPreset == preset,
+                                onClick = {
+                                    parsedSchedule = null
+                                    smartParseHint = null
+                                    selectedPreset = preset
+                                },
                                 label = { Text(preset.label) },
                             )
                         }
                     }
                 }
 
-                if (selectedPreset != QuickTimePreset.INBOX) {
+                if (parsedSchedule != null || selectedPreset != QuickTimePreset.INBOX) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "提醒强度",
@@ -403,7 +627,7 @@ private fun QuickAddSheetContent(
                 }
 
                 Button(
-                    onClick = { onSave(title, notes, selectedPreset, selectedAckMode) },
+                    onClick = { onSave(title, notes, selectedPreset, selectedAckMode, parsedSchedule) },
                     enabled = title.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.4.0-m3`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.5.0-m4`).
 
 ## Implemented Milestones
 
@@ -18,6 +18,10 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **Share & Text Selection (`QuickAddActivity`)**: Translucent Material 3 sheet handling `ACTION_SEND` (`text/plain`) and `ACTION_PROCESS_TEXT` (`添加为待办`).
   - **Live Updates Countdown**: API 36/37 native `Notification.ProgressStyle` + `setRequestPromotedOngoing(true)` + `setShortCriticalText` + chronometer countdown (`TimerLiveUpdateService` / `TimerLiveUpdateController`) with direct `完成` and `+10分钟` buttons.
   - **Quiet Hours & Daily Missed Summary**: `QuietHoursEngine` (overnight window + optional `alarm` bypass) and `MissedSummaryScheduler` / `MissedSummaryReceiver` daily digest (`08:30` default).
+- **M4 (DeepSeek Natural Language & Voice Assistant)**:
+  - **LLM Function Calling & Offline Fallback**: `LlmTodoClient` (`POST /v1/chat/completions`, default `deepseek-flash`, 7 standardized tools with lunar/holiday/active-task context) + pure-Kotlin `OfflineNaturalLanguageParser` passing all 31 shared vectors in `spec/vectors/nl_parser_vectors.json`.
+  - **Voice Input (ASR)**: `WavVoiceRecorder` (`AudioRecord` 16kHz 16-bit mono PCM WAV) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (shared API key), optional OpenAI-compatible `/v1/audio/transcriptions`, and Android system `RecognizerIntent` fallback.
+  - **Preview Confirmation & Security**: Dedicated `助手` tab (`AiAssistantScreen`) + `QuickAddActivity` smart parse, per-operation checkboxes, mandatory secondary `AlertDialog` confirmation for `delete_task`, and hardware `AndroidKeyStore` encryption for API keys (never synced).
 
 ## Prerequisites
 

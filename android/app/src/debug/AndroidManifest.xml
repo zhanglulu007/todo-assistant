@@ -33,5 +33,16 @@
                 <action android:name="com.todoassistant.DEBUG_SKIP_LIVE_TIMER" />
             </intent-filter>
         </receiver>
+
+        <!-- Debug-only exported receiver for ADB automated M4 AI & ASR verification. Never included in release builds. -->
+        <receiver
+            android:name=".debug.DebugM4Receiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.todoassistant.DEBUG_AI_SET_KEY" />
+                <action android:name="com.todoassistant.DEBUG_AI_PARSE" />
+                <action android:name="com.todoassistant.DEBUG_AI_ASR" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

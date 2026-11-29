@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.todoassistant.data.SecretStorage
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
@@ -17,6 +18,8 @@ import com.todoassistant.domain.NagPolicy
 import com.todoassistant.domain.PingProtocol
 import com.todoassistant.domain.QuietHoursPolicy
 import com.todoassistant.domain.UuidV7
+import com.todoassistant.domain.ai.AiConfig
+import com.todoassistant.domain.ai.AsrProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -31,6 +34,7 @@ private val Context.todoPreferencesDataStore: DataStore<Preferences> by preferen
 @Singleton
 class DevicePreferencesRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val secretStorage: SecretStorage,
 ) {
     private val dataStore = context.todoPreferencesDataStore
 
@@ -183,6 +187,118 @@ class DevicePreferencesRepository @Inject constructor(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // M4: AI Assistant & Voice Preferences (Device-Local, NEVER Synced)
+    // -------------------------------------------------------------------------
+
+    val aiConfigFlow: Flow<AiConfig> = dataStore.data.map { prefs ->
+        AiConfig(
+            llmBaseUrl = prefs[KEY_AI_LLM_BASE_URL]?.trim()?.ifBlank { null }
+                ?: AiConfig.DEFAULT_LLM_BASE_URL,
+            llmModel = prefs[KEY_AI_LLM_MODEL]?.trim()?.ifBlank { null }
+                ?: AiConfig.DEFAULT_LLM_MODEL,
+            asrProvider = AsrProvider.fromWireName(prefs[KEY_AI_ASR_PROVIDER]),
+            asrBaseUrl = prefs[KEY_AI_ASR_BASE_URL]?.trim().orEmpty(),
+            asrModel = prefs[KEY_AI_ASR_MODEL]?.trim().orEmpty(),
+            preferOfflineParser = prefs[KEY_AI_PREFER_OFFLINE] ?: false,
+            hasLlmApiKey = !prefs[KEY_AI_LLM_API_KEY_ENC].isNullOrBlank(),
+            hasAsrApiKey = !prefs[KEY_AI_ASR_API_KEY_ENC].isNullOrBlank(),
+        )
+    }
+
+    suspend fun getAiConfig(): AiConfig = aiConfigFlow.first()
+
+    suspend fun setLlmBaseUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/').ifBlank { AiConfig.DEFAULT_LLM_BASE_URL }
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_LLM_BASE_URL] = cleaned
+        }
+    }
+
+    suspend fun setLlmModel(model: String) {
+        val cleaned = model.trim().ifBlank { AiConfig.DEFAULT_LLM_MODEL }
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_LLM_MODEL] = cleaned
+        }
+    }
+
+    suspend fun setAsrProvider(provider: AsrProvider) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ASR_PROVIDER] = provider.wireName
+        }
+    }
+
+    suspend fun setAsrBaseUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ASR_BASE_URL] = cleaned
+        }
+    }
+
+    suspend fun setAsrModel(model: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ASR_MODEL] = model.trim()
+        }
+    }
+
+    suspend fun setPreferOfflineParser(preferOffline: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_PREFER_OFFLINE] = preferOffline
+        }
+    }
+
+    suspend fun saveLlmApiKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            clearLlmApiKey()
+            return
+        }
+        val encrypted = secretStorage.encryptSecret(trimmed.toByteArray(Charsets.UTF_8))
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_LLM_API_KEY_ENC] = encrypted
+        }
+    }
+
+    suspend fun getLlmApiKey(): String? {
+        val encrypted = dataStore.data.first()[KEY_AI_LLM_API_KEY_ENC]
+        if (encrypted.isNullOrBlank()) return null
+        return runCatching {
+            secretStorage.decryptSecret(encrypted).toString(Charsets.UTF_8).trim().ifBlank { null }
+        }.getOrNull()
+    }
+
+    suspend fun clearLlmApiKey() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_AI_LLM_API_KEY_ENC)
+        }
+    }
+
+    suspend fun saveAsrApiKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            clearAsrApiKey()
+            return
+        }
+        val encrypted = secretStorage.encryptSecret(trimmed.toByteArray(Charsets.UTF_8))
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ASR_API_KEY_ENC] = encrypted
+        }
+    }
+
+    suspend fun getAsrApiKey(): String? {
+        val encrypted = dataStore.data.first()[KEY_AI_ASR_API_KEY_ENC]
+        if (encrypted.isNullOrBlank()) return null
+        return runCatching {
+            secretStorage.decryptSecret(encrypted).toString(Charsets.UTF_8).trim().ifBlank { null }
+        }.getOrNull()
+    }
+
+    suspend fun clearAsrApiKey() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_AI_ASR_API_KEY_ENC)
+        }
+    }
+
     suspend fun getOrCreateDeviceId(): String {
         val existing = dataStore.data.first()[KEY_DEVICE_ID]
         if (!existing.isNullOrBlank()) return existing
@@ -224,6 +340,14 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_MISSED_SUMMARY_TIME_MINUTES = intPreferencesKey("missed_summary_time_minutes")
         private val KEY_LAST_DIGEST_DATE_ISO = stringPreferencesKey("last_digest_date_iso")
         private val KEY_CALENDAR_SYNC_ENABLED = booleanPreferencesKey("calendar_sync_enabled")
+        private val KEY_AI_LLM_BASE_URL = stringPreferencesKey("ai_llm_base_url")
+        private val KEY_AI_LLM_MODEL = stringPreferencesKey("ai_llm_model")
+        private val KEY_AI_LLM_API_KEY_ENC = stringPreferencesKey("ai_llm_api_key_enc")
+        private val KEY_AI_ASR_PROVIDER = stringPreferencesKey("ai_asr_provider")
+        private val KEY_AI_ASR_BASE_URL = stringPreferencesKey("ai_asr_base_url")
+        private val KEY_AI_ASR_MODEL = stringPreferencesKey("ai_asr_model")
+        private val KEY_AI_ASR_API_KEY_ENC = stringPreferencesKey("ai_asr_api_key_enc")
+        private val KEY_AI_PREFER_OFFLINE = booleanPreferencesKey("ai_prefer_offline")
         const val DEFAULT_PING_ENDPOINT = "192.168.50.118:${PingProtocol.DEFAULT_PORT}"
     }
 }

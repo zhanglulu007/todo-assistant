@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
@@ -26,6 +27,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.ui.ai.AiAssistantScreen
 import com.todoassistant.ui.all.AllTasksScreen
 import com.todoassistant.ui.diagnostics.DiagnosticsScreen
 import com.todoassistant.ui.editor.TaskEditorScreen
@@ -42,6 +44,7 @@ private enum class TopLevelTab(
     TODAY("today", "今天", Icons.Rounded.Today),
     ALL("all", "全部", Icons.Rounded.Checklist),
     TIMER("timer", "计时", Icons.Rounded.Timer),
+    AI("ai", "助手", Icons.Rounded.AutoAwesome),
     SETTINGS("settings", "设置", Icons.Rounded.Settings),
 }
 
@@ -147,6 +150,19 @@ fun TodoAssistantRoot(
                     },
                     onEditTemplate = { taskId ->
                         navController.navigate(taskEditorRoute(taskId = taskId))
+                    },
+                )
+            }
+            composable(TopLevelTab.AI.route) {
+                AiAssistantScreen(
+                    onOpenSettings = {
+                        navController.navigate(TopLevelTab.SETTINGS.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     },
                 )
             }

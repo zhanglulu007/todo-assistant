@@ -32,6 +32,14 @@ public sealed class AppSettings
     public int MissedSummaryTimeMinutes { get; set; } = 510;
     public string? LastDigestDateIso { get; set; }
 
+    // M4 AI Natural Language & Voice preferences (non-secret; API keys stored encrypted separately)
+    public string LlmBaseUrl { get; set; } = "https://api.deepseek.com";
+    public string LlmModel { get; set; } = "deepseek-flash";
+    public string AsrProvider { get; set; } = "deepseek";
+    public string AsrBaseUrl { get; set; } = string.Empty;
+    public string AsrModel { get; set; } = string.Empty;
+    public bool PreferOfflineAiParser { get; set; }
+
     public QuietHoursPolicy GetQuietHoursPolicy() => new(
         Enabled: QuietHoursEnabled,
         StartMinutes: Math.Clamp(QuietHoursStartMinutes, 0, 1439),
@@ -63,6 +71,9 @@ public static class AppPaths
 
     public static string GetDatabasePath(string? dataDirectory = null) =>
         Path.Combine(dataDirectory ?? DefaultDataDirectory, "todoassistant.db");
+
+    public static string GetAiSecretsPath(string? dataDirectory = null) =>
+        Path.Combine(dataDirectory ?? DefaultDataDirectory, "ai_secrets.json");
 }
 
 public sealed class SettingsStore
@@ -204,6 +215,51 @@ public sealed class SettingsStore
                     settings.LastDigestDateIso = trimmedDigestDate;
                     needsSave = true;
                 }
+            }
+
+            string normalizedLlmBase = string.IsNullOrWhiteSpace(settings.LlmBaseUrl)
+                ? "https://api.deepseek.com"
+                : settings.LlmBaseUrl.Trim();
+            if (!string.Equals(settings.LlmBaseUrl, normalizedLlmBase, StringComparison.Ordinal))
+            {
+                settings.LlmBaseUrl = normalizedLlmBase;
+                needsSave = true;
+            }
+
+            string normalizedLlmModel = string.IsNullOrWhiteSpace(settings.LlmModel)
+                ? "deepseek-flash"
+                : settings.LlmModel.Trim();
+            if (!string.Equals(settings.LlmModel, normalizedLlmModel, StringComparison.Ordinal))
+            {
+                settings.LlmModel = normalizedLlmModel;
+                needsSave = true;
+            }
+
+            string normalizedAsrProvider = (settings.AsrProvider?.Trim().ToLowerInvariant()) switch
+            {
+                "deepseek" => "deepseek",
+                "openai_compatible" => "openai_compatible",
+                "none" or "system" or "disabled" => "none",
+                _ => "deepseek"
+            };
+            if (!string.Equals(settings.AsrProvider, normalizedAsrProvider, StringComparison.Ordinal))
+            {
+                settings.AsrProvider = normalizedAsrProvider;
+                needsSave = true;
+            }
+
+            string normalizedAsrBase = settings.AsrBaseUrl?.Trim() ?? string.Empty;
+            if (!string.Equals(settings.AsrBaseUrl, normalizedAsrBase, StringComparison.Ordinal))
+            {
+                settings.AsrBaseUrl = normalizedAsrBase;
+                needsSave = true;
+            }
+
+            string normalizedAsrModel = settings.AsrModel?.Trim() ?? string.Empty;
+            if (!string.Equals(settings.AsrModel, normalizedAsrModel, StringComparison.Ordinal))
+            {
+                settings.AsrModel = normalizedAsrModel;
+                needsSave = true;
             }
 
             if (needsSave)

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -27,12 +28,16 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsPaused
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +49,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +66,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +76,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -78,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.todoassistant.BuildConfig
 import com.todoassistant.calendar.CalendarSyncManager
+import com.todoassistant.data.ai.LlmTodoClient
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
@@ -85,6 +95,8 @@ import com.todoassistant.domain.DefaultReminderSettings
 import com.todoassistant.domain.MissedSummaryPolicy
 import com.todoassistant.domain.QuietHoursPolicy
 import com.todoassistant.domain.SyncUiState
+import com.todoassistant.domain.ai.AiConfig
+import com.todoassistant.domain.ai.AsrProvider
 import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.StatusPill
@@ -110,6 +122,7 @@ class SettingsViewModel @Inject constructor(
     private val syncEngine: SyncEngine,
     private val calendarSyncManager: CalendarSyncManager,
     private val missedSummaryScheduler: MissedSummaryScheduler,
+    private val llmTodoClient: LlmTodoClient,
 ) : ViewModel() {
     val deviceId: StateFlow<String?> = preferencesRepository.deviceIdFlow.stateIn(
         scope = viewModelScope,
@@ -163,6 +176,21 @@ class SettingsViewModel @Inject constructor(
 
     private val _summaryFeedback = MutableStateFlow<String?>(null)
     val summaryFeedback: StateFlow<String?> = _summaryFeedback.asStateFlow()
+
+    val aiConfig: StateFlow<AiConfig> = preferencesRepository.aiConfigFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = AiConfig(),
+    )
+
+    private val _aiTestingConnection = MutableStateFlow(false)
+    val aiTestingConnection: StateFlow<Boolean> = _aiTestingConnection.asStateFlow()
+
+    private val _aiFeedback = MutableStateFlow<String?>(null)
+    val aiFeedback: StateFlow<String?> = _aiFeedback.asStateFlow()
+
+    private val _aiFeedbackIsError = MutableStateFlow(false)
+    val aiFeedbackIsError: StateFlow<Boolean> = _aiFeedbackIsError.asStateFlow()
 
     val syncState: StateFlow<SyncUiState> = syncEngine.uiState
 
@@ -310,6 +338,128 @@ class SettingsViewModel @Inject constructor(
             syncEngine.unpair()
         }
     }
+
+    // -------------------------------------------------------------------------
+    // M4: AI Assistant & Voice Settings
+    // -------------------------------------------------------------------------
+
+    fun saveLlmEndpointAndModel(baseUrl: String, model: String) {
+        viewModelScope.launch {
+            preferencesRepository.setLlmBaseUrl(baseUrl)
+            preferencesRepository.setLlmModel(model)
+            _aiFeedbackIsError.value = false
+            _aiFeedback.value = "已保存 AI 服务地址与模型设置"
+        }
+    }
+
+    fun selectLlmModel(model: String) {
+        viewModelScope.launch {
+            preferencesRepository.setLlmModel(model)
+        }
+    }
+
+    fun saveLlmApiKey(rawKey: String) {
+        viewModelScope.launch {
+            val trimmed = rawKey.trim()
+            if (trimmed.isEmpty()) {
+                _aiFeedbackIsError.value = true
+                _aiFeedback.value = "请输入有效的 API Key"
+                return@launch
+            }
+            runCatching {
+                preferencesRepository.saveLlmApiKey(trimmed)
+            }.onSuccess {
+                _aiFeedbackIsError.value = false
+                _aiFeedback.value = "DeepSeek API Key 已通过 Android Keystore 加密保存"
+            }.onFailure { err ->
+                _aiFeedbackIsError.value = true
+                _aiFeedback.value = "保存 API Key 失败：${err.message ?: "Keystore 错误"}"
+            }
+        }
+    }
+
+    fun clearLlmApiKey() {
+        viewModelScope.launch {
+            preferencesRepository.clearLlmApiKey()
+            _aiFeedbackIsError.value = false
+            _aiFeedback.value = "已清除本机保存的 LLM API Key"
+        }
+    }
+
+    fun testAiConnection(baseUrlDraft: String, modelDraft: String, unsavedKeyDraft: String) {
+        viewModelScope.launch {
+            if (_aiTestingConnection.value) return@launch
+            _aiTestingConnection.value = true
+            _aiFeedback.value = null
+            try {
+                preferencesRepository.setLlmBaseUrl(baseUrlDraft)
+                preferencesRepository.setLlmModel(modelDraft)
+                val trimmedDraftKey = unsavedKeyDraft.trim()
+                if (trimmedDraftKey.isNotEmpty()) {
+                    preferencesRepository.saveLlmApiKey(trimmedDraftKey)
+                }
+                val config = preferencesRepository.getAiConfig()
+                val key = preferencesRepository.getLlmApiKey()
+                val result = llmTodoClient.testConnection(config, key)
+                _aiFeedbackIsError.value = !result.ok
+                _aiFeedback.value = result.message
+            } catch (t: Throwable) {
+                _aiFeedbackIsError.value = true
+                _aiFeedback.value = "连通性测试异常：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                _aiTestingConnection.value = false
+            }
+        }
+    }
+
+    fun setAsrProvider(provider: AsrProvider) {
+        viewModelScope.launch {
+            preferencesRepository.setAsrProvider(provider)
+        }
+    }
+
+    fun saveCustomAsrConfig(baseUrl: String, model: String) {
+        viewModelScope.launch {
+            preferencesRepository.setAsrBaseUrl(baseUrl)
+            preferencesRepository.setAsrModel(model)
+            _aiFeedbackIsError.value = false
+            _aiFeedback.value = "已保存自定义语音识别服务配置"
+        }
+    }
+
+    fun saveAsrApiKey(rawKey: String) {
+        viewModelScope.launch {
+            val trimmed = rawKey.trim()
+            if (trimmed.isEmpty()) {
+                _aiFeedbackIsError.value = true
+                _aiFeedback.value = "请输入有效的 ASR API Key"
+                return@launch
+            }
+            runCatching {
+                preferencesRepository.saveAsrApiKey(trimmed)
+            }.onSuccess {
+                _aiFeedbackIsError.value = false
+                _aiFeedback.value = "ASR API Key 已通过 Android Keystore 加密保存"
+            }.onFailure { err ->
+                _aiFeedbackIsError.value = true
+                _aiFeedback.value = "保存 ASR Key 失败：${err.message ?: "Keystore 错误"}"
+            }
+        }
+    }
+
+    fun clearAsrApiKey() {
+        viewModelScope.launch {
+            preferencesRepository.clearAsrApiKey()
+            _aiFeedbackIsError.value = false
+            _aiFeedback.value = "已清除本机保存的 ASR API Key"
+        }
+    }
+
+    fun setPreferOfflineParser(preferOffline: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferOfflineParser(preferOffline)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -330,6 +480,10 @@ fun SettingsScreen(
     val quietHoursPolicy by viewModel.quietHoursPolicy.collectAsStateWithLifecycle()
     val missedSummaryPolicy by viewModel.missedSummaryPolicy.collectAsStateWithLifecycle()
     val summaryFeedback by viewModel.summaryFeedback.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val aiTestingConnection by viewModel.aiTestingConnection.collectAsStateWithLifecycle()
+    val aiFeedback by viewModel.aiFeedback.collectAsStateWithLifecycle()
+    val aiFeedbackIsError by viewModel.aiFeedbackIsError.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var showManualEndpointDialog by remember { mutableStateOf(false) }
@@ -364,6 +518,26 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // M4: AI Assistant & Voice Card
+            item(key = "ai_assistant_card") {
+                AiAssistantSettingsCard(
+                    config = aiConfig,
+                    isTesting = aiTestingConnection,
+                    feedback = aiFeedback,
+                    feedbackIsError = aiFeedbackIsError,
+                    onSaveLlmConfig = viewModel::saveLlmEndpointAndModel,
+                    onSelectModelChip = viewModel::selectLlmModel,
+                    onSaveLlmApiKey = viewModel::saveLlmApiKey,
+                    onClearLlmApiKey = viewModel::clearLlmApiKey,
+                    onTestConnection = viewModel::testAiConnection,
+                    onSelectAsrProvider = viewModel::setAsrProvider,
+                    onSaveCustomAsrConfig = viewModel::saveCustomAsrConfig,
+                    onSaveAsrApiKey = viewModel::saveAsrApiKey,
+                    onClearAsrApiKey = viewModel::clearAsrApiKey,
+                    onTogglePreferOffline = viewModel::setPreferOfflineParser,
+                )
+            }
+
             // M2: LAN Sync Card
             item(key = "lan_sync_card") {
                 LanSyncSettingsCard(
@@ -1299,4 +1473,385 @@ private fun ManualEndpointDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiAssistantSettingsCard(
+    config: AiConfig,
+    isTesting: Boolean,
+    feedback: String?,
+    feedbackIsError: Boolean,
+    onSaveLlmConfig: (baseUrl: String, model: String) -> Unit,
+    onSelectModelChip: (String) -> Unit,
+    onSaveLlmApiKey: (String) -> Unit,
+    onClearLlmApiKey: () -> Unit,
+    onTestConnection: (baseUrl: String, model: String, unsavedKey: String) -> Unit,
+    onSelectAsrProvider: (AsrProvider) -> Unit,
+    onSaveCustomAsrConfig: (baseUrl: String, model: String) -> Unit,
+    onSaveAsrApiKey: (String) -> Unit,
+    onClearAsrApiKey: () -> Unit,
+    onTogglePreferOffline: (Boolean) -> Unit,
+) {
+    var baseUrlInput by remember { mutableStateOf(config.llmBaseUrl) }
+    var modelInput by remember { mutableStateOf(config.llmModel) }
+    var llmApiKeyInput by remember { mutableStateOf("") }
+    var llmKeyVisible by remember { mutableStateOf(false) }
+
+    var asrBaseUrlInput by remember { mutableStateOf(config.asrBaseUrl) }
+    var asrModelInput by remember { mutableStateOf(config.asrModel) }
+    var asrApiKeyInput by remember { mutableStateOf("") }
+    var asrKeyVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(config.llmBaseUrl) {
+        baseUrlInput = config.llmBaseUrl
+    }
+    LaunchedEffect(config.llmModel) {
+        modelInput = config.llmModel
+    }
+    LaunchedEffect(config.asrBaseUrl) {
+        asrBaseUrlInput = config.asrBaseUrl
+    }
+    LaunchedEffect(config.asrModel) {
+        asrModelInput = config.asrModel
+    }
+
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "AI 智能助手与语音",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                when {
+                    config.preferOfflineParser -> StatusPill(
+                        text = "离线模式",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    config.hasLlmApiKey -> StatusPill(
+                        text = "已配置 Key",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    else -> StatusPill(
+                        text = "未配置 Key",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = baseUrlInput,
+                onValueChange = { baseUrlInput = it },
+                label = { Text("LLM Base URL") },
+                placeholder = { Text(AiConfig.DEFAULT_LLM_BASE_URL) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text(
+                text = "模型选择（推荐 DeepSeek）",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                AiConfig.RECOMMENDED_MODELS.forEach { presetModel ->
+                    FilterChip(
+                        selected = modelInput.trim() == presetModel,
+                        onClick = {
+                            modelInput = presetModel
+                            onSelectModelChip(presetModel)
+                        },
+                        label = { Text(presetModel) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    label = { Text("自定义模型名") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = { onSaveLlmConfig(baseUrlInput, modelInput) },
+                ) {
+                    Text("保存")
+                }
+            }
+
+            OutlinedTextField(
+                value = llmApiKeyInput,
+                onValueChange = { llmApiKeyInput = it },
+                label = { Text("DeepSeek API Key") },
+                placeholder = {
+                    Text(if (config.hasLlmApiKey) "输入新 Key 以覆盖已有密钥" else "sk-...")
+                },
+                singleLine = true,
+                visualTransformation = if (llmKeyVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Key, contentDescription = null)
+                },
+                trailingIcon = {
+                    IconButton(onClick = { llmKeyVisible = !llmKeyVisible }) {
+                        Icon(
+                            imageVector = if (llmKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (llmKeyVisible) "隐藏密钥" else "显示密钥",
+                        )
+                    }
+                },
+                supportingText = {
+                    if (config.hasLlmApiKey) {
+                        Text(
+                            text = "已通过 Android Keystore 加密保存",
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val toSave = llmApiKeyInput
+                        if (toSave.isNotBlank()) {
+                            onSaveLlmApiKey(toSave)
+                            llmApiKeyInput = ""
+                        }
+                    },
+                    enabled = llmApiKeyInput.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("保存密钥")
+                }
+                if (config.hasLlmApiKey) {
+                    OutlinedButton(
+                        onClick = {
+                            llmApiKeyInput = ""
+                            onClearLlmApiKey()
+                        },
+                    ) {
+                        Text("清除")
+                    }
+                }
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    val draftKey = llmApiKeyInput
+                    onTestConnection(baseUrlInput, modelInput, draftKey)
+                    if (draftKey.isNotBlank()) {
+                        llmApiKeyInput = ""
+                    }
+                },
+                enabled = !isTesting && (config.hasLlmApiKey || llmApiKeyInput.isNotBlank()),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(Icons.Rounded.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(if (isTesting) "测试连通性中…" else "测试连通性")
+            }
+
+            if (!feedback.isNullOrBlank()) {
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (feedbackIsError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            }
+
+            HorizontalDivider()
+
+            Text(
+                text = "语音识别引擎 (ASR)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                AsrProvider.entries.forEach { provider ->
+                    FilterChip(
+                        selected = config.asrProvider == provider,
+                        onClick = { onSelectAsrProvider(provider) },
+                        label = { Text(provider.labelZh) },
+                    )
+                }
+            }
+
+            if (config.asrProvider == AsrProvider.OPENAI_COMPATIBLE) {
+                OutlinedTextField(
+                    value = asrBaseUrlInput,
+                    onValueChange = { asrBaseUrlInput = it },
+                    label = { Text("自定义 ASR Base URL") },
+                    placeholder = { Text("例如 https://api.siliconflow.cn") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = asrModelInput,
+                        onValueChange = { asrModelInput = it },
+                        label = { Text("ASR 模型名") },
+                        placeholder = { Text("FunAudioLLM/SenseVoiceSmall") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = { onSaveCustomAsrConfig(asrBaseUrlInput, asrModelInput) },
+                    ) {
+                        Text("保存")
+                    }
+                }
+                OutlinedTextField(
+                    value = asrApiKeyInput,
+                    onValueChange = { asrApiKeyInput = it },
+                    label = { Text("ASR API Key（可选，留空复用上方 Key）") },
+                    singleLine = true,
+                    visualTransformation = if (asrKeyVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { asrKeyVisible = !asrKeyVisible }) {
+                            Icon(
+                                imageVector = if (asrKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null,
+                            )
+                        }
+                    },
+                    supportingText = {
+                        if (config.hasAsrApiKey) {
+                            Text(
+                                text = "已通过 Android Keystore 加密保存独立 ASR Key",
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val toSave = asrApiKeyInput
+                            if (toSave.isNotBlank()) {
+                                onSaveAsrApiKey(toSave)
+                                asrApiKeyInput = ""
+                            }
+                        },
+                        enabled = asrApiKeyInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("保存 ASR 密钥")
+                    }
+                    if (config.hasAsrApiKey) {
+                        OutlinedButton(
+                            onClick = {
+                                asrApiKeyInput = ""
+                                onClearAsrApiKey()
+                            },
+                        ) {
+                            Text("清除")
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "默认使用离线规则解析",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "开启后直接调用本地确定性规则引擎，不向云端发送指令",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.preferOfflineParser,
+                    onCheckedChange = onTogglePreferOffline,
+                )
+            }
+
+            Text(
+                text = "API Key 仅使用 Android Keystore 硬件加密保存在本机，绝不参与同步。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

@@ -152,6 +152,7 @@ public sealed partial class MainWindow : Window
             "today" => typeof(TodayPage),
             "all" => typeof(AllTasksPage),
             "timer" => typeof(TimerPage),
+            "ai" => typeof(AiAssistantPage),
             "diagnostics" => typeof(DiagnosticsPage),
             "settings" => typeof(SettingsPage),
             _ => typeof(TodayPage)

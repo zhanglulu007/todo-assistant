@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using TodoAssistant.App.Services;
+using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Diagnostics;
 using TodoAssistant.Core.Models;
@@ -29,6 +30,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly PairingSessionManager _pairingManager;
     private readonly LanSyncServerService _lanServer;
     private readonly ReminderOrchestratorService _orchestrator;
+    private readonly AiAssistantService _aiService;
 
     private bool _suppressChanges;
 
@@ -101,6 +103,52 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string EffectivePortSummary { get; set; }
 
+    // M4 AI & Voice settings
+    [ObservableProperty]
+    public partial string LlmBaseUrl { get; set; }
+
+    [ObservableProperty]
+    public partial string LlmModel { get; set; }
+
+    [ObservableProperty]
+    public partial int LlmModelPresetIndex { get; set; } // 0=deepseek-flash, 1=deepseek-v4-pro, 2=deepseek-chat, 3=custom
+
+    [ObservableProperty]
+    public partial bool HasLlmApiKey { get; set; }
+
+    [ObservableProperty]
+    public partial string LlmApiKeyStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial int AsrProviderIndex { get; set; } // 0=deepseek, 1=openai_compatible, 2=none
+
+    [ObservableProperty]
+    public partial bool IsOpenAiAsrSelected { get; set; }
+
+    [ObservableProperty]
+    public partial string AsrBaseUrl { get; set; }
+
+    [ObservableProperty]
+    public partial string AsrModel { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasAsrApiKey { get; set; }
+
+    [ObservableProperty]
+    public partial string AsrApiKeyStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial bool PreferOfflineAiParser { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsTestingLlmConnection { get; set; }
+
+    [ObservableProperty]
+    public partial string LlmTestResultText { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasLlmTestResult { get; set; }
+
     public int SyncPort => _settings.SyncPort;
     public int UdpDiscoveryPort => _settings.UdpDiscoveryPort;
     public string HotkeyDisplayText => _hotkeyService.ShortcutDisplayText;
@@ -115,7 +163,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         DiagnosticsState diagnostics,
         PairingSessionManager pairingManager,
         LanSyncServerService lanServer,
-        ReminderOrchestratorService orchestrator)
+        ReminderOrchestratorService orchestrator,
+        AiAssistantService aiService)
     {
         _autostart = autostart;
         _settingsStore = settingsStore;
@@ -126,6 +175,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _pairingManager = pairingManager;
         _lanServer = lanServer;
         _orchestrator = orchestrator;
+        _aiService = aiService;
         Diagnostics = diagnostics;
 
         AutostartCommandPreview = string.Empty;
@@ -135,6 +185,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         PairingSuccessMessage = string.Empty;
         HasNoPairedDevices = true;
         EffectivePortSummary = string.Empty;
+
+        LlmBaseUrl = string.Empty;
+        LlmModel = string.Empty;
+        LlmApiKeyStatusText = string.Empty;
+        AsrBaseUrl = string.Empty;
+        AsrModel = string.Empty;
+        AsrApiKeyStatusText = string.Empty;
+        LlmTestResultText = string.Empty;
 
         SyncFromState();
     }
@@ -175,6 +233,31 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             int effectiveTcp = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
             EffectivePortSummary = $"TCP {effectiveTcp} · UDP {_settings.UdpDiscoveryPort}";
+
+            // M4 AI & Voice state
+            LlmBaseUrl = string.IsNullOrWhiteSpace(_settings.LlmBaseUrl) ? "https://api.deepseek.com" : _settings.LlmBaseUrl;
+            LlmModel = string.IsNullOrWhiteSpace(_settings.LlmModel) ? "deepseek-flash" : _settings.LlmModel;
+            LlmModelPresetIndex = LlmModel switch
+            {
+                "deepseek-flash" => 0,
+                "deepseek-v4-pro" => 1,
+                "deepseek-chat" => 2,
+                _ => 3
+            };
+
+            AsrProvider provider = AiEnumExtensions.ParseAsrProvider(_settings.AsrProvider);
+            AsrProviderIndex = provider switch
+            {
+                AsrProvider.DeepSeek => 0,
+                AsrProvider.OpenAiCompatible => 1,
+                _ => 2
+            };
+            IsOpenAiAsrSelected = provider == AsrProvider.OpenAiCompatible;
+            AsrBaseUrl = _settings.AsrBaseUrl ?? string.Empty;
+            AsrModel = _settings.AsrModel ?? string.Empty;
+            PreferOfflineAiParser = _settings.PreferOfflineAiParser;
+
+            RefreshSecretBadges();
         }
         finally
         {
@@ -435,6 +518,206 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingsStore.Save(_settings);
         _orchestrator.RefreshDigestSchedule();
         ShowStatus($"已保存每日汇总推送时间：{FormatMinutes(minutes)}。");
+    }
+
+    partial void OnLlmModelPresetIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        string? presetModel = value switch
+        {
+            0 => "deepseek-flash",
+            1 => "deepseek-v4-pro",
+            2 => "deepseek-chat",
+            _ => null
+        };
+        if (presetModel is not null && !string.Equals(LlmModel, presetModel, StringComparison.Ordinal))
+        {
+            LlmModel = presetModel;
+            SaveAiEndpointSettings(showToast: true);
+        }
+    }
+
+    partial void OnAsrProviderIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        AsrProvider provider = value switch
+        {
+            0 => AsrProvider.DeepSeek,
+            1 => AsrProvider.OpenAiCompatible,
+            _ => AsrProvider.None
+        };
+        IsOpenAiAsrSelected = provider == AsrProvider.OpenAiCompatible;
+        _settings.AsrProvider = provider.ToWireString();
+        _settingsStore.Save(_settings);
+        _aiService.NotifyConfigChanged();
+
+        string label = provider switch
+        {
+            AsrProvider.DeepSeek => "DeepSeek 原生语音 (共用密钥)",
+            AsrProvider.OpenAiCompatible => "OpenAI 兼容语音接口",
+            _ => "已禁用云端语音"
+        };
+        ShowStatus($"已保存语音识别提供商：{label}。");
+    }
+
+    partial void OnPreferOfflineAiParserChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.PreferOfflineAiParser = value;
+        _settingsStore.Save(_settings);
+        _aiService.NotifyConfigChanged();
+        ShowStatus(value
+            ? "已开启默认使用离线规则解析（不访问云端 LLM）。"
+            : "已开启优先使用在线 DeepSeek 模型解析（失败时仍自动回退离线规则）。");
+    }
+
+    public void RefreshSecretBadges()
+    {
+        HasLlmApiKey = _aiService.HasLlmApiKey;
+        LlmApiKeyStatusText = HasLlmApiKey ? "已通过 Windows DPAPI 加密保存" : "未配置";
+        HasAsrApiKey = _aiService.HasAsrApiKey;
+        AsrApiKeyStatusText = HasAsrApiKey ? "已通过 Windows DPAPI 加密保存" : "未单独配置（将共用 LLM 密钥）";
+    }
+
+    public void SaveAiEndpointSettings(bool showToast = true)
+    {
+        string baseUrl = string.IsNullOrWhiteSpace(LlmBaseUrl)
+            ? "https://api.deepseek.com"
+            : LlmBaseUrl.Trim();
+        string model = string.IsNullOrWhiteSpace(LlmModel)
+            ? "deepseek-flash"
+            : LlmModel.Trim();
+        string asrBase = AsrBaseUrl?.Trim() ?? string.Empty;
+        string asrModel = AsrModel?.Trim() ?? string.Empty;
+
+        _settings.LlmBaseUrl = baseUrl;
+        _settings.LlmModel = model;
+        _settings.AsrBaseUrl = asrBase;
+        _settings.AsrModel = asrModel;
+        _settingsStore.Save(_settings);
+        _aiService.NotifyConfigChanged();
+
+        _suppressChanges = true;
+        try
+        {
+            LlmBaseUrl = baseUrl;
+            LlmModel = model;
+            LlmModelPresetIndex = model switch
+            {
+                "deepseek-flash" => 0,
+                "deepseek-v4-pro" => 1,
+                "deepseek-chat" => 2,
+                _ => 3
+            };
+            AsrBaseUrl = asrBase;
+            AsrModel = asrModel;
+        }
+        finally
+        {
+            _suppressChanges = false;
+        }
+
+        if (showToast)
+        {
+            ShowStatus($"已保存 AI 接口配置（模型：{model}）。");
+        }
+    }
+
+    public void SaveLlmApiKey(string? rawKey)
+    {
+        string trimmed = rawKey?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            ShowStatus("请输入有效的 API Key 后再点击保存。");
+            return;
+        }
+
+        try
+        {
+            _aiService.SaveLlmApiKey(trimmed);
+            RefreshSecretBadges();
+            ShowStatus("已使用 Windows DPAPI（CurrentUser）加密保存 DeepSeek API Key，仅限本机读取，绝不参与同步。");
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"保存 API Key 失败：{ex.Message}");
+        }
+    }
+
+    public void ClearLlmApiKey()
+    {
+        _aiService.ClearLlmApiKey();
+        RefreshSecretBadges();
+        ShowStatus("已清除本机保存的 DeepSeek API Key。");
+    }
+
+    public void SaveAsrApiKey(string? rawKey)
+    {
+        string trimmed = rawKey?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            ShowStatus("请输入有效的语音 API Key 后再点击保存。");
+            return;
+        }
+
+        try
+        {
+            _aiService.SaveAsrApiKey(trimmed);
+            RefreshSecretBadges();
+            ShowStatus("已使用 Windows DPAPI 加密保存独立语音 API Key。");
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"保存语音 API Key 失败：{ex.Message}");
+        }
+    }
+
+    public void ClearAsrApiKey()
+    {
+        _aiService.ClearAsrApiKey();
+        RefreshSecretBadges();
+        ShowStatus("已清除独立语音 API Key（将回退共用 LLM 密钥）。");
+    }
+
+    public async Task TestLlmConnectionAsync(string? unsavedApiKey = null)
+    {
+        if (IsTestingLlmConnection)
+        {
+            return;
+        }
+
+        SaveAiEndpointSettings(showToast: false);
+        IsTestingLlmConnection = true;
+        LlmTestResultText = "正在测试模型接口连通性（GET /models，不消耗 Token）...";
+        HasLlmTestResult = true;
+
+        try
+        {
+            AiRuntimeConfig cfg = _aiService.GetRuntimeConfig();
+            LlmConnectionTestResult result = await _aiService
+                .TestLlmConnectionAsync(cfg, unsavedApiKey)
+                .ConfigureAwait(false);
+
+            Diagnostics.RunOnUi(() =>
+            {
+                LlmTestResultText = result.Message;
+                HasLlmTestResult = true;
+                ShowStatus(result.Message);
+            });
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RunOnUi(() =>
+            {
+                LlmTestResultText = $"测试失败：{ex.Message}";
+                HasLlmTestResult = true;
+                ShowStatus($"测试失败：{ex.Message}");
+            });
+        }
+        finally
+        {
+            Diagnostics.RunOnUi(() => IsTestingLlmConnection = false);
+        }
     }
 
     [RelayCommand]
