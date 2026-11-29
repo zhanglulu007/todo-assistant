@@ -911,40 +911,56 @@ private fun DateAndTimeRow(
             onClick = onPickDate,
             shape = RoundedCornerShape(12.dp),
             color = colors.inputFill,
-            modifier = Modifier.weight(1.25f),
+            modifier = Modifier.weight(1.3f),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                Text(
-                    text = "$dateLabel ${TodoFormatting.formatLocalDate(date)}",
-                    style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                )
+                Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = TodoFormatting.formatLocalDate(date),
+                        style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         Surface(
             onClick = onPickTime,
             shape = RoundedCornerShape(12.dp),
             color = colors.inputFill,
-            modifier = Modifier.weight(0.85f),
+            modifier = Modifier.weight(0.9f),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                Text(
-                    text = "$timeLabel ${"%02d:%02d".format(time.hour, time.minute)}",
-                    style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                )
+                Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "%02d:%02d".format(time.hour, time.minute),
+                        style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
