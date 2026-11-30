@@ -229,6 +229,5 @@ class DiagnosticsViewModel @Inject constructor(
         if (lanDiscoveryManager.state.value.isDiscovering) {
             lanDiscoveryManager.stopDiscovery()
         }
-        super.onCleared()
     }
 }

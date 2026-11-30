@@ -353,7 +353,7 @@ fun <T> IosSegmentedControl(
 
         Surface(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .width(segmentWidth)
                 .fillMaxHeight(),
             shape = RoundedCornerShape(8.5.dp),

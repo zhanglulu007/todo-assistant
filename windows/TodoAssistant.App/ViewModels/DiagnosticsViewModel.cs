@@ -150,6 +150,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         var sb = new StringBuilder();
         sb.AppendLine("=== TodoAssistant Windows 系统诊断摘要 ===");
+        sb.AppendLine($"应用版本: {State.AppVersion}");
         sb.AppendLine($"时间: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine($"设备名称: {State.DeviceName}");
         sb.AppendLine($"设备 ID: {State.DeviceId}");

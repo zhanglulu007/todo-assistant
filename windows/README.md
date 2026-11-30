@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant**, built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.0.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -26,15 +26,14 @@ From the repository root (`todo-assistant/`):
 # Unit & golden-vector tests
 dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj
 
-# Build Debug / Release
+# Build Debug / Release & Publish self-contained x64 bundle
 dotnet build windows/TodoAssistant.sln -c Debug
 dotnet build windows/TodoAssistant.sln -c Release
+dotnet publish windows/TodoAssistant.App/TodoAssistant.App.csproj -c Release -p:Platform=x64 -o "$env:LOCALAPPDATA\Programs\TodoAssistant"
 
-# Launch (normal window + tray icon)
-& ".\windows\TodoAssistant.App\bin\x64\Debug\net10.0-windows10.0.22621.0\win-x64\TodoAssistant.App.exe"
-
-# Background launch (minimized to system tray)
-& ".\windows\TodoAssistant.App\bin\x64\Debug\net10.0-windows10.0.22621.0\win-x64\TodoAssistant.App.exe" --background
+# Launch installed Release build (normal window / background tray)
+& "$env:LOCALAPPDATA\Programs\TodoAssistant\TodoAssistant.App.exe"
+& "$env:LOCALAPPDATA\Programs\TodoAssistant\TodoAssistant.App.exe" --background
 ```
 
 ## Windows Firewall Rule

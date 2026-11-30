@@ -234,12 +234,11 @@ class TimerLiveUpdateController @Inject constructor(
             val doneAction = Notification.Action.Builder(null as Icon?, "完成", donePendingIntent).build()
             val snoozeAction = Notification.Action.Builder(null as Icon?, "+10分钟", snooze10mPendingIntent).build()
 
-            return Notification.Builder(context, AlarmConstants.CHANNEL_TIMER_LIVE)
+            val builder = Notification.Builder(context, AlarmConstants.CHANNEL_TIMER_LIVE)
                 .setSmallIcon(R.drawable.ic_notification_alarm)
                 .setContentTitle(title)
                 .setContentText(contentText)
                 .setStyle(progressStyle)
-                .setRequestPromotedOngoing(true)
                 .setShortCriticalText(shortCriticalText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -252,7 +251,10 @@ class TimerLiveUpdateController @Inject constructor(
                 .setContentIntent(contentPendingIntent)
                 .addAction(doneAction)
                 .addAction(snoozeAction)
-                .build()
+            if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                builder.setRequestPromotedOngoing(true)
+            }
+            return builder.build()
         }
 
         private fun buildCompatNotification(

@@ -311,6 +311,5 @@ class AiAssistantViewModel @Inject constructor(
 
     override fun onCleared() {
         wavVoiceRecorder.cancel()
-        super.onCleared()
     }
 }

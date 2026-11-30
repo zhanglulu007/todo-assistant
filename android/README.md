@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 0.5.0-m4`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.0.0`, `versionCode = 10000`).
 
 ## Implemented Milestones
 
@@ -33,14 +33,17 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
 Run inside `android/` (PowerShell):
 
 ```powershell
-# Run JVM unit tests (all golden vectors: HLC, Recurrence, NagPolicy, SyncCrypto, SyncMerge, plus OkHttp MockWebServer tests)
-.\gradlew.bat testDebugUnitTest
+# Run JVM unit tests (all 7 golden vectors + OkHttp MockWebServer tests) and Lint
+.\gradlew.bat testDebugUnitTest lintDebug --no-configuration-cache
 
-# Build debug APK
+# Build Debug / Release APK (R8 minified + shrunk)
 .\gradlew.bat assembleDebug
+.\gradlew.bat assembleRelease --no-configuration-cache
 ```
 
-Debug APK output: `app\build\outputs\apk\debug\app-debug.apk`.
+APK outputs:
+- Debug: `app\build\outputs\apk\debug\app-debug.apk`
+- Release: `app\build\outputs\apk\release\app-release.apk` (uses `android/keystore.properties` if present, otherwise falls back to local debug keystore for seamless sideload upgrades)
 
 ## Install & Debug Commands (ADB)
 

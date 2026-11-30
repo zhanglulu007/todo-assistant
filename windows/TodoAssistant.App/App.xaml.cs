@@ -100,10 +100,16 @@ public partial class App : Application
             IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
             NotificationService notificationService = Services.GetRequiredService<NotificationService>();
             ReminderOrchestratorService orchestrator = Services.GetRequiredService<ReminderOrchestratorService>();
+            AutostartService autostartService = Services.GetRequiredService<AutostartService>();
             FirewallService firewallService = Services.GetRequiredService<FirewallService>();
             TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
             PowerMonitorService powerMonitor = Services.GetRequiredService<PowerMonitorService>();
             GlobalHotkeyService hotkeyService = Services.GetRequiredService<GlobalHotkeyService>();
+
+            if (autostartService.RefreshPathIfEnabled())
+            {
+                WriteStartupTrace($"Autostart path refreshed to {autostartService.GetCurrentCommand()}");
+            }
 
             diagnostics.DeviceId = settings.DeviceId;
             diagnostics.DeviceName = settings.DeviceName;

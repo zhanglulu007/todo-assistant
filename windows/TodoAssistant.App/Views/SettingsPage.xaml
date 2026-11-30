@@ -757,19 +757,23 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="设备名称" Style="{StaticResource IosCaptionStyle}" />
-                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceName, Mode=OneWay}" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="应用版本" Style="{StaticResource IosCaptionStyle}" />
+                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.AppVersion, Mode=OneWay}" Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" IsTextSelectionEnabled="True" />
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="设备标识" Style="{StaticResource IosCaptionStyle}" />
-                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceId, Mode=OneWay}" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="设备名称" Style="{StaticResource IosCaptionStyle}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceName, Mode=OneWay}" IsTextSelectionEnabled="True" />
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="配置文件" Style="{StaticResource IosCaptionStyle}" />
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.SettingsPath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="设备标识" Style="{StaticResource IosCaptionStyle}" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DeviceId, Mode=OneWay}" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" />
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="本地数据库" Style="{StaticResource IosCaptionStyle}" />
-                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DatabasePath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="配置文件" Style="{StaticResource IosCaptionStyle}" />
+                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.SettingsPath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="本地数据库" Style="{StaticResource IosCaptionStyle}" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{x:Bind ViewModel.Diagnostics.DatabasePath, Mode=OneWay}" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                         </Grid>
                     </StackPanel>
                 </Border>

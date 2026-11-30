@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     // Kotlin itself is built into AGP 9; only compiler plugins are applied explicitly.
@@ -8,6 +10,15 @@ plugins {
     alias(libs.plugins.room)
 }
 
+val releaseKeystoreProps = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use(::load)
+    }
+}
+val hasExternalReleaseKeystore = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !releaseKeystoreProps.getProperty(it).isNullOrBlank() }
+
 android {
     namespace = "com.todoassistant"
     // AndroidX core 1.19+ requires compileSdk 37.
@@ -16,11 +27,22 @@ android {
     defaultConfig {
         applicationId = "com.todoassistant"
         minSdk = 34
-        // Kept at API 36 for M0 stability while compiling against API 37 (Xiaomi 15 runs Android 17 / API 37).
+        // Kept at API 36 for stability while compiling against API 37 (Xiaomi 15 runs Android 17 / API 37).
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0-m4"
+        versionCode = 10000
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasExternalReleaseKeystore) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystoreProps.getProperty("storeFile"))
+                storePassword = releaseKeystoreProps.getProperty("storePassword")
+                keyAlias = releaseKeystoreProps.getProperty("keyAlias")
+                keyPassword = releaseKeystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -31,8 +53,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // TODO(M1): real signing config. Debug key keeps sideload testing simple for now.
-            signingConfig = signingConfigs.getByName("debug")
+            // Uses external android/keystore.properties when configured; otherwise falls back to
+            // the local machine keystore for seamless in-place sideload upgrades.
+            signingConfig = if (hasExternalReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

@@ -10,10 +10,16 @@ Thumbs.db
 android/.gradle/
 android/**/build/
 android/local.properties
+android/keystore.properties
 android/.kotlin/
 *.apk
 *.aab
+*.jks
+*.keystore
 captures/
+
+# Release artifacts
+releases/
 
 # .NET
 windows/**/bin/

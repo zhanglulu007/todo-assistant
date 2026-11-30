@@ -39,13 +39,48 @@ public sealed class AutostartService
         using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
         if (enabled)
         {
-            string exePath = Environment.ProcessPath
-                ?? Path.Combine(AppContext.BaseDirectory, "TodoAssistant.App.exe");
-            key.SetValue(ValueName, $"\"{exePath}\" --background", RegistryValueKind.String);
+            key.SetValue(ValueName, BuildLaunchCommand(), RegistryValueKind.String);
         }
         else
         {
             key.DeleteValue(ValueName, throwOnMissingValue: false);
         }
+    }
+
+    /// <summary>
+    /// Ensures an enabled autostart entry always tracks the current executable path
+    /// (for example when upgrading from a Debug build or relocating the installed release folder).
+    /// </summary>
+    public bool RefreshPathIfEnabled()
+    {
+        try
+        {
+            string? current = GetCurrentCommand();
+            if (string.IsNullOrWhiteSpace(current))
+            {
+                return false;
+            }
+
+            string desired = BuildLaunchCommand();
+            if (string.Equals(current, desired, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
+            key.SetValue(ValueName, desired, RegistryValueKind.String);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string BuildLaunchCommand()
+    {
+        string exePath = Environment.ProcessPath
+            ?? Path.Combine(AppContext.BaseDirectory, "TodoAssistant.App.exe");
+        return $"\"{exePath}\" --background";
     }
 }

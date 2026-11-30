@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Reflection;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Dispatching;
 using TodoAssistant.Core.Data;
@@ -10,6 +11,8 @@ public sealed partial class DiagnosticsState : ObservableObject
 {
     private const int MaxInMemoryLogs = 250;
     private DispatcherQueue? _dispatcherQueue;
+
+    public string AppVersion { get; } = ResolveAppVersion();
 
     public ObservableCollection<HttpRequestLogEntry> HttpRequests { get; } = [];
     public ObservableCollection<SpikeEventRecord> SpikeEvents { get; } = [];
@@ -185,5 +188,22 @@ public sealed partial class DiagnosticsState : ObservableObject
 
             LanAddressesSummary = summary;
         });
+    }
+
+    private static string ResolveAppVersion()
+    {
+        Assembly assembly = typeof(DiagnosticsState).Assembly;
+        string? info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            string clean = info.Split('+', 2)[0].Split('-', 2)[0].Trim();
+            if (!string.IsNullOrWhiteSpace(clean))
+            {
+                return clean.StartsWith('v') ? clean : $"v{clean}";
+            }
+        }
+
+        Version? version = assembly.GetName().Version;
+        return version is null ? "v1.0.0" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
     }
 }
