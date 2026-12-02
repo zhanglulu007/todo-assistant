@@ -1,27 +1,30 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.0.0`, `versionCode = 10000`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.1.0`, `versionCode = 10100`).
 
 ## Implemented Milestones
 
-- **M0 (Spikes)**: `AlarmManager.setAlarmClock()` exact alarms on HyperOS, high-importance notification channel, full-screen strong-reminder activity (`FullScreenAlarmActivity`), boot/time-change rescheduling (`BootReceiver`), API 34+ `NsdManager` discovery, `NetworkMonitor`, and 6-item HyperOS permission guide under **设置 → 开发者 / 诊断**.
-- **M1 (Single-Device Core)**: Pure Kotlin `HlcClock`, `RecurrenceEngine` (all 8 trigger types incl. `lib-recur` RRULE, `cn.6tail:lunar` lunar calendar, bundled 2026–2027 Chinese workdays/holidays), `ReminderStateMachine`, Room v2 schema & repository, primary + pre-armed backup exact alarms, and complete Material 3 UI (`今天` / `全部` / `计时` / `设置` / 任务编辑器).
+- **M0 (Spikes)**: `AlarmManager.setAlarmClock()` exact alarms on HyperOS, high-importance notification channel, full-screen strong-reminder activity (`FullScreenAlarmActivity`), boot/time-change rescheduling (`BootReceiver`), API 34+ `NsdManager` discovery, `NetworkMonitor`, and HyperOS permission diagnostics.
+- **M1 (Single-Device Core)**: Pure Kotlin `HlcClock`, `RecurrenceEngine` (all 8 trigger types incl. `lib-recur` RRULE, `cn.6tail:lunar` lunar calendar, bundled 2026–2027 Chinese workdays/holidays), `ReminderStateMachine`, Room SQLite schema & repository, primary + pre-armed backup exact alarms, and Material 3 UI.
 - **M2 (LAN Bidirectional Sync)**:
-  - **Crypto & Wire Spec**: Pure JVM `SyncCrypto` (HMAC-SHA256 key derivation & request/response signing, AES-256-GCM envelope encryption, `PairingUri`), `SyncModels` & `SyncDigest`, Room v2 → v3 migration (`sync_peers` + `local_seq` indexes), and hardware-backed `AndroidKeyStore` secret encryption (`SecretStorage`).
+  - **Crypto & Wire Spec**: Pure JVM `SyncCrypto` (HMAC-SHA256 key derivation & request/response signing, AES-256-GCM envelope encryption, `PairingUri`), `SyncModels` & `SyncDigest`, Room `sync_peers` + `local_seq` indexes, and hardware-backed `AndroidKeyStore` secret encryption (`SecretStorage`).
   - **Sync Engine & Discovery**: Incremental `pull -> LWW merge -> push -> digest check -> full-sync fallback`, endpoint resolution (`manual/Tailscale` → `lastKnown` → mDNS `_todoassist._tcp` → UDP `52818` `TODOASSIST_DISCOVER 1`), foreground authenticated WebSocket (`/api/v1/ws`), and UDP `TODOASSIST_ONLINE` listener.
-  - **All Automatic Triggers**: Local mutation (2s debounce), app foreground, network/Wi-Fi/VPN changes (`NetworkMonitor`), notification actions (`完成`/`推迟`/`跳过` immediate push), **1.5s pre-fire quick check** (`OccurrenceAlarmReceiver`), periodic 15-min WorkManager (`@HiltWorker`), boot sync (`BootReceiver`), and manual pull-to-refresh.
+  - **All Automatic Triggers**: Local mutation (2s debounce), app foreground, network/Wi-Fi/VPN changes (`NetworkMonitor`), notification actions (`完成`/`推迟`/`跳过` immediate push), **1.5s pre-fire quick check** (`OccurrenceAlarmReceiver`) with local alert dispatch (`LocalFireAlertDispatcher`), periodic 15-min WorkManager (`@HiltWorker`), boot sync (`BootReceiver`), and manual pull-to-refresh.
   - **Offline QR Pairing UI**: CameraX + ZXing QR scanner + paste-code fallback in `PairingScreen`, plus **局域网同步** management card in `SettingsScreen`.
 - **M3 (System Integration)**:
-  - **System Calendar (`CalendarContract`)**: Dedicated local calendar (`"待办助手"`), Room v3 → v4 `calendar_event_mappings` with SHA-256 content-hash deduplication, honoring per-task `off` / `display` / `remind` modes.
-  - **Home Screen Widgets (`Jetpack Glance 1.2.0`)**: `TodayTasksWidget` (solar + lunar header, one-tap complete + M2 sync, `+` QuickAdd) and `TimerShortcutsWidget` (running timer banner + one-tap template launch).
-  - **Quick Settings Tiles (`TileService`)**: `QuickAddTileService` (`添加待办`) and `QuickTimerTileService` (`一键计时`).
-  - **Share & Text Selection (`QuickAddActivity`)**: Translucent Material 3 sheet handling `ACTION_SEND` (`text/plain`) and `ACTION_PROCESS_TEXT` (`添加为待办`).
-  - **Live Updates Countdown**: API 36/37 native `Notification.ProgressStyle` + `setRequestPromotedOngoing(true)` + `setShortCriticalText` + chronometer countdown (`TimerLiveUpdateService` / `TimerLiveUpdateController`) with direct `完成` and `+10分钟` buttons.
-  - **Quiet Hours & Daily Missed Summary**: `QuietHoursEngine` (overnight window + optional `alarm` bypass) and `MissedSummaryScheduler` / `MissedSummaryReceiver` daily digest (`08:30` default).
+  - **System Calendar (`CalendarContract`)**: Dedicated local calendar (`"待办助手"`), `calendar_event_mappings` with SHA-256 content-hash deduplication, honoring per-task `off` / `display` / `remind` modes.
+  - **Home Screen Widgets (`Jetpack Glance 1.2.0`)**: `TodayTasksWidget` (solar + lunar header, reactive Room Flow updates, one-tap complete + M2 sync, `+` QuickAdd, HyperOS-safe layout & minute countdown), `TimerWidget` (running timer banner / balanced 2×2 idle preset grid + custom widget config), and `QuickAddWidget` (1×1 quick launch).
+  - **Quick Settings Tiles (`TileService`)**: `QuickAddTileService` (`添加待办`) and `QuickTimerTileService` (`一键计时`, with `+10 分钟` extension when running and `TilePreferencesActivity` customization).
+  - **Share & Text Selection (`QuickAddActivity`)**: Translucent Material 3 sheet (`QuickAddSheet`) handling `ACTION_SEND` (`text/plain`) and `ACTION_PROCESS_TEXT` (`添加为待办`), with inline offline/AI natural language parsing.
+  - **Quiet Hours & Daily Missed Summary**: `QuietHoursEngine` (overnight window + silent delivery + deferred nag repeat + optional `alarm` bypass) and `MissedSummaryScheduler` / `DigestNotifier` daily digest (`08:30` default).
 - **M4 (DeepSeek Natural Language & Voice Assistant)**:
   - **LLM Function Calling & Offline Fallback**: `LlmTodoClient` (`POST /v1/chat/completions`, default `deepseek-flash`, 7 standardized tools with lunar/holiday/active-task context) + pure-Kotlin `OfflineNaturalLanguageParser` passing all 31 shared vectors in `spec/vectors/nl_parser_vectors.json`.
   - **Voice Input (ASR)**: `WavVoiceRecorder` (`AudioRecord` 16kHz 16-bit mono PCM WAV) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (shared API key), optional OpenAI-compatible `/v1/audio/transcriptions`, and Android system `RecognizerIntent` fallback.
-  - **Preview Confirmation & Security**: Dedicated `助手` tab (`AiAssistantScreen`) + `QuickAddActivity` smart parse, per-operation checkboxes, mandatory secondary `AlertDialog` confirmation for `delete_task`, and hardware `AndroidKeyStore` encryption for API keys (never synced).
+  - **Preview Confirmation & Security**: Dedicated `助手` tab (`AiAssistantScreen`) + `QuickAddSheet` smart parse, per-operation checkboxes, mandatory secondary `AlertDialog` confirmation for `delete_task`, and hardware `AndroidKeyStore` encryption for API keys (never synced).
+- **v1.1 (System Surfaces, UX Overhaul & HyperOS 4.0 Hardening)**:
+  - **Unified Presentation & Reliability Foundation**: Pure-Kotlin `ReminderPresentation` model (backed by `spec/vectors/presentation_vectors.json`), Room v4 → v5 migration (ephemeral timer flags), `UndoToken` snapshot-based undo/restore across tabs, `AppStartup` idempotent boot/unlock initialization, `DailyMaintenanceScheduler` (`00:00:30` daily rollover), tiered alarm scheduling (`setAlarmClock` vs `setExactAndAllowWhileIdle`), and `LocalFireAlertDispatcher` so online PC sync never suppresses phone notifications/alarms.
+  - **Notification, Live Updates & HyperOS Super Island**: v2 notification channel architecture (`NotificationChannelRegistry`, `ReminderNotifier`, `TimerNotifier`, `DigestNotifier`), zero-FGS Android 16/17 promoted Live Updates (`FLAG_PROMOTED_ONGOING` + `Notification.ProgressStyle` + `TimerProgressScheduler`), experimental HyperOS Focus Notification (`HyperIslandSupport` / `HyperIslandParamBuilder`), dedicated `AlarmRingerService` (`.setSilent(true)` against HyperOS ringtone override) & lock-screen `FullScreenAlarmActivity`.
+  - **Navigation, Onboarding & Accessibility**: 4-tab layout (`今天` / `计划` / `计时` / `设置`) + `LaunchRequest` deep-link routing, `TaskDetailSheet`, 3-step `OnboardingScreen`, 7-item **提醒可靠性中心** (`ReliabilityScreen` + `TestReminderReceiver`), progressive `TaskEditorScreen` (with `"不限次数"` & custom nag stepper), and 1.5× large-font accessibility pass verified on Xiaomi 15 (HyperOS 4.0 / Android 17).
 
 ## Prerequisites
 
@@ -33,7 +36,7 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
 Run inside `android/` (PowerShell):
 
 ```powershell
-# Run JVM unit tests (all 7 golden vectors + OkHttp MockWebServer tests) and Lint
+# Run JVM unit tests (all 8 golden vectors + OkHttp MockWebServer tests) and Lint
 .\gradlew.bat testDebugUnitTest lintDebug --no-configuration-cache
 
 # Build Debug / Release APK (R8 minified + shrunk)

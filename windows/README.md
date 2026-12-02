@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.0.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.1.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -17,6 +17,9 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - **LLM Function Calling & Offline Fallback** (`TodoAssistant.Core/Ai/`): `LlmTodoClient` (`deepseek-flash` default, 7 tools + lunar/holiday/active-task context), `OfflineNaturalLanguageParser` (100% pass on all 31 shared M4 vectors), and `AiOperationExecutor`.
   - **Voice Input (ASR)**: Pure Win32 `winmm.dll` 16kHz 16-bit mono WAV recorder (`VoiceRecorderService`) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (shared key) and optional OpenAI-compatible `/v1/audio/transcriptions`.
   - **Fluent UI & DPAPI Security**: Dedicated `智能助手` page (`AiAssistantPage`), `QuickAddWindow` (`Alt+Shift+Space`) inline AI parse, per-operation preview checkboxes + `ContentDialog` double-confirmation for `delete_task`, and Windows DPAPI (`CryptProtectData`, CurrentUser) encryption in `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json` (never synced).
+- **v1.1 (Cross-Platform Spec & State Machine Alignment)**:
+  - Synchronized `ReminderStateMachine` with v1.1 shared spec (`spec/recurrence.md` & `spec/vectors/nag_policy_vectors.json`): deadline lead-reminder snooze semantics (preserving `PENDING` and remaining lead/due triggers), terminal state guards, and D3 `notify` timer auto-completion on due.
+  - Synchronized `QuietHoursEngine.ComputeDeferredNextFireMs` with D5 quiet-hours nag deferral (`spec/vectors/dnd_summary_vectors.json`).
 
 ## Build, Test & Run
 

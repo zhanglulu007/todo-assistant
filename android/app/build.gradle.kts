@@ -29,8 +29,8 @@ android {
         minSdk = 34
         // Kept at API 36 for stability while compiling against API 37 (Xiaomi 15 runs Android 17 / API 37).
         targetSdk = 36
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 10100
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

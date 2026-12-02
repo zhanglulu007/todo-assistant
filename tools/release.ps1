@@ -2,12 +2,12 @@
 .SYNOPSIS
     Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP).
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.0.0
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.0.0 -DeployWindows
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.1.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.1.0 -DeployWindows
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.1.0",
     [switch]$SkipTests,
     [switch]$DeployWindows,
     [string]$WindowsInstallDir = (Join-Path $env:LOCALAPPDATA "Programs\TodoAssistant"),

@@ -4,6 +4,41 @@
 
 ---
 
+## [1.1.0] - 2026-12-02
+
+Android 端系统集成界面与交互易用性全面升级，并同步更新双端共享协议规范、黄金测试向量与 Windows 核心状态机，完成小米 15（HyperOS 4.0 / Android 17）两轮真机深度回归验收。
+
+### 跨端规范与状态机升级（Android + Windows）
+- 新增第 8 份共享黄金测试向量 `spec/vectors/presentation_vectors.json` 及纯领域展示状态模型 `ReminderPresentation`，统一今日页、详情页、通知与小部件的状态表达（含「仅通知」跨天不再误算逾期，决策 D2）。
+- 同步双端状态机（`ReminderStateMachine`）与规范（`spec/recurrence.md`、`spec/data-model.md`、`spec/vectors/nag_policy_vectors.json`）：
+  - 终态守卫：已完成/已跳过的实例重复触发或二次操作不再重复生成动作日志或额外间隔实例；
+  - 截止预警稍后语义：截止日提前预警点击推迟后保持 `PENDING`，保留未触发的后续预警与最终截止提醒；
+  - 决策 D3：「仅通知」模式计时器到点后自动标记完成并收口，不再无限停留超时态；
+  - 支持通用撤销快照恢复（`* --(undo/restore)--> 任意先前状态`）。
+- 同步双端免打扰催办延后逻辑（`QuietHoursEngine.ComputeDeferredNextFireMs` 与 `spec/vectors/dnd_summary_vectors.json`，决策 D5）：免打扰期间静默投递至通知栏，重复催办顺延至免打扰结束。
+- Android 与 PC 局域网联机并发提醒保护：新增 `LocalFireAlertDispatcher` 与远端 `FIRED` 同步触发补发通道，确保 Windows 端先触发并同步实例后，Android 端仍按自身设置弹出通知或全屏强提醒。
+
+### Android 通知、锁屏、实时活动与 HyperOS 超级岛
+- 升级为 **v2 语义通知渠道体系**（`NotificationChannelRegistry` / `ReminderNotifier` / `TimerNotifier` / `DigestNotifier`），按仅通知、需确认催办、强提醒、实时计时、计时完成、每日汇总分级分流并同步维护分组汇总通知。
+- 重构实时倒计时为 **零前台服务（Zero-FGS）Android 16/17 标准 Live Update**（`FLAG_PROMOTED_ONGOING` + `Notification.ProgressStyle` + `TimerProgressScheduler`），实测在 HyperOS 4.0 上免企业白名单自动晋升至顶部超级岛胶囊与展开卡片，并保留 HyperOS 超级岛实验开关与自动降级机制（详见 [spike-hyperisland.md](docs/android-v1.1/spike-hyperisland.md)）。
+- 独立 `AlarmRingerService` 负责强提醒铃声/渐强音量/震动控制，并对通知构造显式启用 `.setSilent(true)` 规避 HyperOS 4.0 对 `alarm_v2` 渠道回填默认铃声导致的双重重叠；全屏强提醒页 `FullScreenAlarmActivity` 适配锁屏弹出与防误触交互。
+- 新增分级闹钟调度（强提醒/需确认主触发使用 `setAlarmClock`，其余使用 `setExactAndAllowWhileIdle`）、`AppStartup` 幂等启动与解锁初始化、`DailyMaintenanceScheduler` 每日 `00:00:30` 自动跨天维护。
+
+### Android 桌面小部件与快捷设置磁贴
+- 全面改造 Jetpack Glance 桌面小部件数据管道：改为响应式 Room `Flow` 驱动 + 全操作路径同步刷新 + 统一 iOS 浅/深色语义配色，修复小部件状态滞后问题。
+- 重构三大桌面小部件：`TodayTasksWidget`（日期+农历抬头、分块固定列表兼容 HyperOS 4.0 桌面避免 `LazyColumn` 高度塌陷、一键完成/刷新/+速记）、`TimerWidget`（运行中横幅/均衡 2×2 模板网格与自定义模板配置页）及新增 1×1 `QuickAddWidget` 速记入口。
+- 针对 HyperOS 4.0 桌面 `RemoteViews.setChronometer` 倒计时基准偏移缺陷，自动切换为分钟级原生 Glance 文本并由 `TimerProgressScheduler` 按分钟翻页刷新。
+- 快捷设置磁贴升级：`QuickTimerTileService` 支持运行中「+10 分钟」延长原计时（不再误调用 `snooze`），并支持通过 `TilePreferencesActivity` 自定义默认模板。
+
+### Android 交互与易用性改造
+- 信息架构升级为 **4 个主 Tab（今天 / 计划 / 计时 / 设置）**：「计划」整合即将到来、收件箱、全部任务与已完成；全链路统一 `LaunchRequest` 深链跳转（含跨日期自动切换今日页目标日期）。
+- 新增 `TaskDetailSheet` 详情半弹窗、`UndoToken` 全链路快照级撤销（恢复 HLC/催办进度/撤销自动生成的下一次间隔实例）与悬浮在 FAB 上方的 Root Snackbar。
+- 全面升级 **快速添加（`QuickAddSheet`）与任务编辑器（`TaskEditorScreen`）**：支持离线/AI 自然语言实时解析预览、底部操作栏紧贴键盘悬浮、渐进式折叠高级选项、催办次数支持「不限次数」与「自定义…」步进对话框，并修复编辑/改期时误补出过去实例与 RRULE 往返丢失问题。
+- 新增 3 步首次启动引导（`OnboardingScreen`）与 7 项 **提醒可靠性中心**（`ReliabilityScreen` + 一键 `TestReminderReceiver` 10 秒链路自测 + 正确跳转系统 `ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`）。
+- 计时页支持快速临时倒计时（Room v5 标记，完成后自动软删除，不污染同步协议）、模板编辑与稳定顶部锚点滚动；助手页补齐模板填充光标定位；完成 1.5× 大字号无障碍适配及全局语义配色清理。
+
+---
+
 ## [1.0.0] - 2026-11-30
 
 首个正式版发布，完成双原生（Android + Windows）核心提醒、局域网无感双向同步、双端系统集成、DeepSeek 自然语言与语音助手及统一 iOS 风格 UI/UX 重构。
