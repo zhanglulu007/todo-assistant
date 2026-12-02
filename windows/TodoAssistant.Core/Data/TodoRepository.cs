@@ -828,7 +828,7 @@ public sealed class TodoRepository
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
 
             long snoozeUntilMs = computeTargetMs(occ);
-            OccurrenceTransitionResult transition = ReminderStateMachine.OnSnooze(occ, snoozeUntilMs, now);
+            OccurrenceTransitionResult transition = ReminderStateMachine.OnSnooze(occ, task, snoozeUntilMs, now);
             Occurrence next = transition.Updated;
             next.Hlc = _hlc.Tick(now);
             next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);

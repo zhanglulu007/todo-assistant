@@ -2,9 +2,11 @@
 <resources>
     <string name="app_name">待办助手</string>
     <string name="widget_today_label">今日待办</string>
-    <string name="widget_today_description">查看今日待办、逾期事项与进行中的计时器，支持一键完成</string>
+    <string name="widget_today_description">查看今日待办、需要处理的逾期提醒与进行中的计时器，支持一键完成</string>
     <string name="widget_timer_label">一键计时</string>
-    <string name="widget_timer_description">快速启动常用计时模板，显示进行中的倒计时</string>
+    <string name="widget_timer_description">快速启动常用计时模板，实时显示倒计时并支持延长或完成</string>
+    <string name="widget_quickadd_label">快速添加</string>
+    <string name="widget_quickadd_description">一键记录待办或直达语音助手输入</string>
     <string name="tile_quick_add_label">添加待办</string>
     <string name="tile_quick_timer_label">一键计时</string>
     <string name="share_add_to_todo">添加到待办助手</string>

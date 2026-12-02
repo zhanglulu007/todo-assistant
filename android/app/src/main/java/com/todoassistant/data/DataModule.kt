@@ -3,6 +3,7 @@ package com.todoassistant.data
 import android.content.Context
 import androidx.room.Room
 import com.todoassistant.data.local.ActionLogDao
+import com.todoassistant.data.local.AdhocTimerDao
 import com.todoassistant.data.local.CalendarEventMappingDao
 import com.todoassistant.data.local.MetaDao
 import com.todoassistant.data.local.OccurrenceDao
@@ -10,6 +11,7 @@ import com.todoassistant.data.local.SpikeAlarmLogDao
 import com.todoassistant.data.local.SyncPeerDao
 import com.todoassistant.data.local.TagDao
 import com.todoassistant.data.local.TaskDao
+import com.todoassistant.data.local.TimerTemplateLocalMetaDao
 import com.todoassistant.data.local.TodoDatabase
 import com.todoassistant.domain.PingProtocol
 import dagger.Module
@@ -46,6 +48,7 @@ object DataModule {
                 TodoDatabase.MIGRATION_1_2,
                 TodoDatabase.MIGRATION_2_3,
                 TodoDatabase.MIGRATION_3_4,
+                TodoDatabase.MIGRATION_4_5,
             )
             .build()
 
@@ -80,6 +83,14 @@ object DataModule {
     @Provides
     fun provideCalendarEventMappingDao(database: TodoDatabase): CalendarEventMappingDao =
         database.calendarEventMappingDao()
+
+    @Provides
+    fun provideAdhocTimerDao(database: TodoDatabase): AdhocTimerDao =
+        database.adhocTimerDao()
+
+    @Provides
+    fun provideTimerTemplateLocalMetaDao(database: TodoDatabase): TimerTemplateLocalMetaDao =
+        database.timerTemplateLocalMetaDao()
 
     @Provides
     @Singleton

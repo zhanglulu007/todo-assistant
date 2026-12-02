@@ -56,11 +56,30 @@ interface OccurrenceDao {
     @Query("SELECT * FROM occurrences WHERE deleted = 0 ORDER BY CASE WHEN scheduled_at_ms IS NULL THEN 1 ELSE 0 END, scheduled_at_ms ASC")
     fun observeAllNonDeleted(): Flow<List<OccurrenceEntity>>
 
+    @Query(
+        """
+        SELECT * FROM occurrences
+        WHERE deleted = 0
+          AND (
+            state IN ('pending', 'fired', 'snoozed', 'missed')
+            OR scheduled_at_ms IS NULL
+            OR (scheduled_at_ms BETWEEN :windowStartMs AND :windowEndMs)
+            OR (completed_at_ms BETWEEN :windowStartMs AND :windowEndMs)
+            OR (snooze_until_ms BETWEEN :windowStartMs AND :windowEndMs)
+          )
+        ORDER BY CASE WHEN scheduled_at_ms IS NULL THEN 1 ELSE 0 END, scheduled_at_ms ASC
+        """,
+    )
+    fun observeRelevantInWindow(windowStartMs: Long, windowEndMs: Long): Flow<List<OccurrenceEntity>>
+
     @Query("SELECT * FROM occurrences WHERE deleted = 0 ORDER BY CASE WHEN scheduled_at_ms IS NULL THEN 1 ELSE 0 END, scheduled_at_ms ASC")
     suspend fun getAllNonDeleted(): List<OccurrenceEntity>
 
     @Query("SELECT * FROM occurrences WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): OccurrenceEntity?
+
+    @Query("SELECT * FROM occurrences WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<OccurrenceEntity?>
 
     @Query("SELECT EXISTS(SELECT 1 FROM occurrences WHERE id = :id)")
     suspend fun exists(id: String): Boolean
@@ -73,6 +92,9 @@ interface OccurrenceDao {
 
     @Query("SELECT * FROM occurrences WHERE task_id = :taskId AND deleted = 0 AND state = 'pending'")
     suspend fun getPendingByTaskId(taskId: String): List<OccurrenceEntity>
+
+    @Query("SELECT * FROM occurrences WHERE task_id = :taskId AND deleted = 0 AND state IN ('pending', 'fired', 'snoozed')")
+    suspend fun getActiveByTaskId(taskId: String): List<OccurrenceEntity>
 
     @Query(
         """
@@ -105,6 +127,11 @@ interface OccurrenceDao {
     suspend fun getChangedSince(sinceSeq: Long): List<OccurrenceEntity>
 }
 
+data class OccurrenceStartTimeRow(
+    val occurrenceId: String,
+    val startedAtMs: Long,
+)
+
 @Dao
 interface ActionLogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -118,6 +145,19 @@ interface ActionLogDao {
 
     @Query("SELECT * FROM action_logs WHERE occurrence_id = :occurrenceId ORDER BY at_ms DESC")
     fun observeByOccurrenceId(occurrenceId: String): Flow<List<ActionLogEntity>>
+
+    @Query("SELECT at_ms FROM action_logs WHERE occurrence_id = :occurrenceId AND action = 'start_timer' ORDER BY at_ms DESC LIMIT 1")
+    suspend fun getLatestStartTimerAtMs(occurrenceId: String): Long?
+
+    @Query(
+        """
+        SELECT occurrence_id AS occurrenceId, MAX(at_ms) AS startedAtMs
+        FROM action_logs
+        WHERE action = 'start_timer' AND occurrence_id IN (:occurrenceIds)
+        GROUP BY occurrence_id
+        """,
+    )
+    suspend fun getStartTimerAtMsForOccurrences(occurrenceIds: List<String>): List<OccurrenceStartTimeRow>
 
     @Query("SELECT * FROM action_logs ORDER BY at_ms DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 50): List<ActionLogEntity>
@@ -271,4 +311,43 @@ interface CalendarEventMappingDao {
 
     @Query("DELETE FROM calendar_event_mappings")
     suspend fun deleteAll()
+}
+
+@Dao
+interface AdhocTimerDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: AdhocTimerTaskEntity)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM adhoc_timer_tasks WHERE task_id = :taskId)")
+    suspend fun isAdhoc(taskId: String): Boolean
+
+    @Query("SELECT task_id FROM adhoc_timer_tasks")
+    fun observeAdhocTaskIds(): Flow<List<String>>
+
+    @Query("SELECT task_id FROM adhoc_timer_tasks")
+    suspend fun getAdhocTaskIds(): List<String>
+
+    @Query("DELETE FROM adhoc_timer_tasks WHERE task_id = :taskId")
+    suspend fun deleteByTaskId(taskId: String)
+}
+
+@Dao
+interface TimerTemplateLocalMetaDao {
+    @Query("SELECT * FROM timer_template_local_meta")
+    fun observeAll(): Flow<List<TimerTemplateLocalMetaEntity>>
+
+    @Query("SELECT * FROM timer_template_local_meta")
+    suspend fun getAll(): List<TimerTemplateLocalMetaEntity>
+
+    @Query("SELECT * FROM timer_template_local_meta WHERE task_id = :taskId LIMIT 1")
+    suspend fun getByTaskId(taskId: String): TimerTemplateLocalMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TimerTemplateLocalMetaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<TimerTemplateLocalMetaEntity>)
+
+    @Query("DELETE FROM timer_template_local_meta WHERE task_id = :taskId")
+    suspend fun deleteByTaskId(taskId: String)
 }

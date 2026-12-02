@@ -24,10 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,8 +63,10 @@ import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
+import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -241,7 +247,10 @@ object TodoFormatting {
         else -> code
     }
 
-    fun parseColorHex(hex: String, fallback: Color = Color(0xFF007AFF)): Color {
+    fun parseColorHex(
+        hex: String,
+        fallback: Color = com.todoassistant.ui.theme.LightTodoExtendedColors.accent,
+    ): Color {
         val clean = hex.trim().removePrefix("#")
         return runCatching {
             val value = clean.toLong(16)
@@ -307,43 +316,76 @@ fun TagPill(
     )
 }
 
+/**
+ * v1.1 ActiveTimerCard (`02 §7.1 / §7.2`, fixes P-04 & T-06):
+ * - Runs its own 1-second `produceState` clock internally so parent screens never recompose every second.
+ * - Derives total duration from `start_timer` action log timestamp (`startedAtMs`) so progress never jumps.
+ * - Provides `+10m`, `完成`, and `⋯` overflow menu (`+5m`, `取消计时`, `查看详情`).
+ */
 @Composable
 fun ActiveTimerCard(
     item: OccurrenceWithTask,
-    nowMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
     onDone: () -> Unit,
     onSnooze10m: () -> Unit,
     onCancel: (() -> Unit)? = null,
+    startedAtMs: Long? = null,
+    onExtend5m: (() -> Unit)? = null,
+    onOpenDetail: (() -> Unit)? = null,
+    highlighted: Boolean = false,
 ) {
     val colors = TodoTheme.colors
-    val targetMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs ?: nowMs
+    val haptics = rememberTodoHaptics()
+    val liveNowMs by produceState(initialValue = nowMs, key1 = item.occurrence.id) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val targetMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs ?: liveNowMs
     val baseTotalMs = ((item.task.timerMinutes ?: 1) * 60_000L).coerceAtLeast(1_000L)
-    val remainingMs = targetMs - nowMs
+    val remainingMs = targetMs - liveNowMs
     val isOverdue = remainingMs <= 0L
 
-    // Track extended total duration smoothly if user tapped +10分 beyond initial template duration.
-    var effectiveTotalMs by remember(item.occurrence.id, baseTotalMs) {
-        mutableLongStateOf(maxOf(baseTotalMs, remainingMs))
-    }
-    if (!isOverdue && remainingMs > effectiveTotalMs) {
-        effectiveTotalMs = remainingMs
+    // T-06: Use persisted start_timer timestamp when available so progress survives navigation.
+    val totalDurationMs = if (startedAtMs != null && targetMs > startedAtMs) {
+        (targetMs - startedAtMs).coerceAtLeast(baseTotalMs)
+    } else {
+        maxOf(baseTotalMs, remainingMs.coerceAtLeast(0L))
     }
 
     val progress = if (isOverdue) {
         1f
     } else {
-        (1f - remainingMs.toFloat() / effectiveTotalMs.coerceAtLeast(1_000L).toFloat()).coerceIn(0f, 1f)
+        (1f - remainingMs.toFloat() / totalDurationMs.coerceAtLeast(1_000L).toFloat()).coerceIn(0f, 1f)
     }
 
-    val cardBg = if (isOverdue) colors.dangerContainer else colors.groupedSurface
-    val cardBorder = if (isOverdue) colors.danger.copy(alpha = 0.28f) else colors.hairline
+    val cardBg = when {
+        isOverdue -> colors.dangerContainer
+        highlighted -> colors.accentContainer
+        else -> colors.groupedSurface
+    }
+    val cardBorder = when {
+        isOverdue -> colors.danger.copy(alpha = 0.35f)
+        highlighted -> colors.accent
+        else -> colors.hairline
+    }
     val accentTint = if (isOverdue) colors.danger else colors.warning
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onOpenDetail != null) {
+                    Modifier.clickable(onClick = onOpenDetail)
+                } else {
+                    Modifier
+                },
+            ),
         shape = RoundedCornerShape(18.dp),
         color = cardBg,
-        border = BorderStroke(0.5.dp, cardBorder),
+        border = BorderStroke(if (highlighted) 1.5.dp else 0.5.dp, cardBorder),
     ) {
         Column(
             modifier = Modifier
@@ -391,17 +433,51 @@ fun ActiveTimerCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (onCancel != null) {
-                            IconButton(
-                                onClick = onCancel,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "取消计时",
-                                    tint = colors.textTertiary,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                        if (onCancel != null || onExtend5m != null || onOpenDetail != null) {
+                            Box {
+                                IconButton(onClick = { menuExpanded = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreHoriz,
+                                        contentDescription = "更多操作",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                    containerColor = colors.elevatedSurface,
+                                ) {
+                                    if (onExtend5m != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("+5 分钟", color = colors.textPrimary) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                haptics.contextClick()
+                                                onExtend5m()
+                                            },
+                                        )
+                                    }
+                                    if (onOpenDetail != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("查看详情", color = colors.textPrimary) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onOpenDetail()
+                                            },
+                                        )
+                                    }
+                                    if (onCancel != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("取消计时", color = colors.danger) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                haptics.reject()
+                                                onCancel()
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -415,13 +491,14 @@ fun ActiveTimerCard(
                         style = MaterialTheme.typography.displaySmall.tnumTextStyle(),
                         color = if (isOverdue) colors.danger else colors.textPrimary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
 
                     Text(
                         text = if (isOverdue) {
                             "已到点 · ${item.task.ackMode.labelZh}"
                         } else {
-                            "预计 ${TodoFormatting.formatEpochTime(targetMs)} 结束 · ${item.task.ackMode.labelZh}"
+                            "至 ${TodoFormatting.formatEpochTime(targetMs)} · ${item.task.ackMode.labelZh}"
                         },
                         style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
                         color = if (isOverdue) colors.onDangerContainer else colors.textSecondary,
@@ -437,7 +514,10 @@ fun ActiveTimerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledTonalButton(
-                    onClick = onSnooze10m,
+                    onClick = {
+                        haptics.contextClick()
+                        onSnooze10m()
+                    },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = if (isOverdue) {
@@ -456,11 +536,14 @@ fun ActiveTimerCard(
                 }
 
                 Button(
-                    onClick = onDone,
+                    onClick = {
+                        haptics.confirm()
+                        onDone()
+                    },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isOverdue) colors.danger else colors.accent,
-                        contentColor = Color.White,
+                        contentColor = if (isOverdue) colors.onDanger else colors.onAccent,
                     ),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1.2f),
@@ -545,7 +628,11 @@ fun CreateTagDialog(
                         val swatchColor = TodoFormatting.parseColorHex(hex)
                         val selected = hex == selectedColor
                         val colorLabel = TodoFormatting.TAG_COLOR_LABELS.getOrElse(idx) { "颜色" }
-                        val checkTint = if (swatchColor.luminance() > 0.65f) Color(0xFF1C1C1E) else Color.White
+                        val checkTint = if (swatchColor.luminance() > 0.65f) {
+                            com.todoassistant.ui.theme.LightTodoExtendedColors.textPrimary
+                        } else {
+                            colors.onAccent
+                        }
 
                         Box(
                             modifier = Modifier

@@ -14,6 +14,19 @@ class DndSummaryVectorTest {
         val quietHoursCases: List<QuietHoursCase>,
         val suppressionCases: List<SuppressionCase>,
         val digestScheduleCases: List<DigestScheduleCase>,
+        val quietNagDeferralCases: List<QuietNagDeferralCase> = emptyList(),
+    )
+
+    @Serializable
+    private data class QuietNagDeferralCase(
+        val name: String,
+        val policy: QuietHoursPolicy,
+        val timezone: String,
+        val firedAtIso: String,
+        val normalNextFireIso: String,
+        val ackMode: String,
+        val isLeadReminder: Boolean,
+        val expectDeferredNextFireIso: String,
     )
 
     @Serializable
@@ -135,5 +148,39 @@ class DndSummaryVectorTest {
         val earlyMorningShanghai = isoToMs("2026-12-02T01:30:00+08:00")
         assertEquals("2026-12-02", QuietHoursEngine.formatLocalDateIso(earlyMorningShanghai, "Asia/Shanghai"))
         assertEquals("2026-12-01", QuietHoursEngine.formatLocalDateIso(earlyMorningShanghai, "UTC"))
+    }
+
+    @Test
+    fun quietNagDeferralGoldenVectors() {
+        val vectors = loadVectors()
+        assertEquals(4, vectors.quietNagDeferralCases.size)
+        for (case in vectors.quietNagDeferralCases) {
+            val actual = QuietHoursEngine.computeDeferredNextFireMs(
+                firedAtMs = isoToMs(case.firedAtIso),
+                normalNextFireMs = isoToMs(case.normalNextFireIso),
+                timezone = case.timezone,
+                ackMode = AckMode.fromWireName(case.ackMode),
+                isLeadReminder = case.isLeadReminder,
+                policy = case.policy,
+            )
+            assertEquals("quietNagDeferral=${case.name}", isoToMs(case.expectDeferredNextFireIso), actual)
+        }
+    }
+
+    @Test
+    fun multiWindowQuietHoursSupport() {
+        val policy = QuietHoursPolicy(
+            enabled = true,
+            startMinutes = 1380, // 23:00
+            endMinutes = 420, // 07:00
+            allowAlarmBypass = true,
+            extraWindows = listOf(QuietHoursWindow(startMinutes = 780, endMinutes = 840)), // 13:00-14:00
+        )
+        val napMs = isoToMs("2026-12-01T13:20:00+08:00")
+        assertEquals(true, QuietHoursEngine.isInQuietHours(napMs, "Asia/Shanghai", policy))
+        assertEquals(
+            isoToMs("2026-12-01T14:00:00+08:00"),
+            QuietHoursEngine.computeQuietHoursEndMs(napMs, "Asia/Shanghai", policy),
+        )
     }
 }

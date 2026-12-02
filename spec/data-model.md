@@ -148,6 +148,7 @@ missed   --(done)--> done
 missed   --(skip)--> skipped
 missed   --(snooze)--> snoozed
 done     --(reopen)--> pending
+*        --(undo/restore)--> 任意先前状态（整条 Occurrence LWW 覆盖，同时追加 `reopen` 动作日志，payload 为 `{"undo":true,"from":"<prev_state>"}`；同步合并逻辑不变）
 ```
 
 For `deadline` tasks with `leadReminders`: firing a lead reminder BEFORE `scheduledAtMs` posts a notification and adds that lead offset to `firedLeadIndicesJson`, while keeping `state = pending` and advancing `nextFireAtMs` to the next lead reminder (or `scheduledAtMs` once all lead reminders have fired).

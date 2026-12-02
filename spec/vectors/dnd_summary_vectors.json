@@ -150,5 +150,47 @@
       "expectDueNow": false,
       "expectNextFireIso": "2026-12-02T08:30:00+08:00"
     }
+  ],
+  "quietNagDeferralCases": [
+    {
+      "name": "confirm_nag_inside_quiet_hours_defers_to_quiet_end",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "firedAtIso": "2026-12-01T23:30:00+08:00",
+      "normalNextFireIso": "2026-12-01T23:40:00+08:00",
+      "ackMode": "confirm",
+      "isLeadReminder": false,
+      "expectDeferredNextFireIso": "2026-12-02T07:00:00+08:00"
+    },
+    {
+      "name": "confirm_nag_near_end_of_quiet_hours_keeps_later_normal_next_fire",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "firedAtIso": "2026-12-02T06:55:00+08:00",
+      "normalNextFireIso": "2026-12-02T07:05:00+08:00",
+      "ackMode": "confirm",
+      "isLeadReminder": false,
+      "expectDeferredNextFireIso": "2026-12-02T07:05:00+08:00"
+    },
+    {
+      "name": "alarm_with_bypass_not_deferred",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": true },
+      "timezone": "Asia/Shanghai",
+      "firedAtIso": "2026-12-01T23:30:00+08:00",
+      "normalNextFireIso": "2026-12-01T23:40:00+08:00",
+      "ackMode": "alarm",
+      "isLeadReminder": false,
+      "expectDeferredNextFireIso": "2026-12-01T23:40:00+08:00"
+    },
+    {
+      "name": "alarm_without_bypass_defers_to_quiet_end",
+      "policy": { "enabled": true, "startMinutes": 1380, "endMinutes": 420, "allowAlarmBypass": false },
+      "timezone": "Asia/Shanghai",
+      "firedAtIso": "2026-12-01T23:30:00+08:00",
+      "normalNextFireIso": "2026-12-01T23:40:00+08:00",
+      "ackMode": "alarm",
+      "isLeadReminder": false,
+      "expectDeferredNextFireIso": "2026-12-02T07:00:00+08:00"
+    }
   ]
 }

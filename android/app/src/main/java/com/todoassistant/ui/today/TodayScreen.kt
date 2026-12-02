@@ -1,15 +1,12 @@
 package com.todoassistant.ui.today
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,59 +22,49 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.SyncProblem
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,8 +73,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,31 +91,55 @@ import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.DayCategory
 import com.todoassistant.domain.OccurrenceState
 import com.todoassistant.domain.OccurrenceWithTask
+import com.todoassistant.domain.ReminderStateMachine
 import com.todoassistant.domain.SyncUiState
+import com.todoassistant.domain.Tag
 import com.todoassistant.domain.TriggerType
-import com.todoassistant.ui.components.AckModeBadge
+import com.todoassistant.domain.presentation.PresentationAccent
+import com.todoassistant.domain.presentation.PresentationKind
+import com.todoassistant.domain.presentation.ReminderPresentation
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.ActiveTimerCard
+import com.todoassistant.ui.components.GroupedPosition
 import com.todoassistant.ui.components.IosBadgePill
 import com.todoassistant.ui.components.IosCircularCheckbox
 import com.todoassistant.ui.components.IosEmptyState
-import com.todoassistant.ui.components.IosGroupedCard
-import com.todoassistant.ui.components.IosInsetDivider
 import com.todoassistant.ui.components.IosPageHeader
 import com.todoassistant.ui.components.IosSectionHeader
+import com.todoassistant.ui.components.IosSkeletonRow
+import com.todoassistant.ui.components.RescheduleDateSheet
 import com.todoassistant.ui.components.TagPill
 import com.todoassistant.ui.components.TodoFormatting
-import com.todoassistant.ui.components.TodoMotion
+import com.todoassistant.ui.components.groupedItemShape
+import com.todoassistant.ui.components.groupedPositionOf
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * T-D1 / `02-交互与易用性改造.md` §4:
+ * Redesigned Today screen with:
+ * - 7-day week strip with task dots and "回到今天"
+ * - Conditional holiday/weekend badge & circular progress ring
+ * - Unified Sync status dot ("在线 / 连接中 / 离线 / 未配对")
+ * - Conditional dismissible Reliability Banner
+ * - Virtualized per-row Lazy items with `key = occ.id`, `animateItem()`, 40% swipe threshold,
+ *   optimistic checkmark animation, smart left-swipe (due -> +10m; future/inbox -> RescheduleDateSheet),
+ *   merged recurring missed items, batch actions, Inbox & Tomorrow previews, and long-press FAB.
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TodayScreen(
     onCreateTask: () -> Unit,
     onEditTask: (String) -> Unit,
     onOpenPairing: () -> Unit,
+    onOpenReliability: () -> Unit = {},
+    onOpenPlan: (String?) -> Unit = {},
+    requestedDate: Pair<Long, LocalDate>? = null,
     scrollToTopTrigger: Int = 0,
     viewModel: TodayViewModel = hiltViewModel(),
 ) {
@@ -133,14 +148,21 @@ fun TodayScreen(
     val isPullRefreshing by viewModel.isPullRefreshing.collectAsStateWithLifecycle()
     val snapshot = uiState.snapshot
     val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
     val listState = rememberLazyListState()
-    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val zone = remember { ZoneId.systemDefault() }
 
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var showCompleted by rememberSaveable { mutableStateOf(false) }
-    var selectedOccurrenceId by remember { mutableStateOf<String?>(null) }
-    var showSyncErrorDialog by remember { mutableStateOf(false) }
+    var expandAllAttention by rememberSaveable { mutableStateOf(false) }
+    var showInboxSection by rememberSaveable { mutableStateOf(true) }
+    var showTomorrowSection by rememberSaveable { mutableStateOf(false) }
+    var showCompletedSection by rememberSaveable { mutableStateOf(false) }
+    var showSyncDialog by remember { mutableStateOf(false) }
+    var attentionBatchMenuExpanded by remember { mutableStateOf(false) }
+    var itemForReschedule by remember { mutableStateOf<OccurrenceWithTask?>(null) }
+
+    // U-13: Optimistic completion visual set (250ms fill + strikethrough -> 300ms delay -> commit)
+    var pendingCompleteIds by remember { mutableStateOf(emptySet<String>()) }
 
     val isScrolled by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
@@ -156,133 +178,120 @@ fun TodayScreen(
         }
     }
 
-    LaunchedEffect(snapshot.activeTimers.isNotEmpty()) {
-        if (snapshot.activeTimers.isNotEmpty()) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1_000L)
-            }
+    LaunchedEffect(requestedDate) {
+        requestedDate?.second?.let { targetDate ->
+            viewModel.selectDate(targetDate)
         }
     }
 
-    fun showUndoSnackbar(message: String, occurrenceId: String) {
+    fun triggerOptimisticDone(item: OccurrenceWithTask, extraIds: List<String> = emptyList()) {
+        if (item.occurrence.id in pendingCompleteIds) return
+        haptics.confirm()
+        pendingCompleteIds = pendingCompleteIds + item.occurrence.id
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result = snackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = "撤销",
-                withDismissAction = true,
-                duration = SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                viewModel.reopen(occurrenceId)
-            }
+            delay(320L)
+            viewModel.markDone(item, extraIds)
+            delay(250L)
+            pendingCompleteIds = pendingCompleteIds - item.occurrence.id
         }
     }
 
-    fun handleMarkDone(item: OccurrenceWithTask) {
-        viewModel.markDone(item.occurrence.id)
-        showUndoSnackbar("已完成「${item.task.title}」", item.occurrence.id)
+    val totalDayCount = snapshot.todayPending.size + snapshot.todayCompleted.size
+    val doneDayCount = snapshot.todayCompleted.size
+    val visibleAttention = if (expandAllAttention) {
+        uiState.attentionEntries
+    } else {
+        uiState.attentionEntries.take(3)
     }
-
-    fun handleMarkSkipped(item: OccurrenceWithTask) {
-        viewModel.markSkipped(item.occurrence.id)
-        showUndoSnackbar("已跳过「${item.task.title}」", item.occurrence.id)
-    }
-
-    fun handleSnoozeMinutes(item: OccurrenceWithTask, minutes: Int) {
-        viewModel.snoozeMinutes(item.occurrence.id, minutes)
-        val label = if (minutes >= 60) "${minutes / 60} 小时后" else "$minutes 分钟后"
-        showUndoSnackbar("已推迟「${item.task.title}」至 $label", item.occurrence.id)
-    }
-
-    fun handleSnoozeTonight(item: OccurrenceWithTask) {
-        viewModel.snoozeTonight(item.occurrence.id, item.task.timezone)
-        showUndoSnackbar("已将「${item.task.title}」推迟至今晚", item.occurrence.id)
-    }
-
-    val allVisible = remember(snapshot) {
-        snapshot.activeTimers + snapshot.overdueOrMissed + snapshot.todayPending + snapshot.todayCompleted
-    }
-    val selectedItem = selectedOccurrenceId?.let { id -> allVisible.firstOrNull { it.occurrence.id == id } }
-
-    val totalTodayCount = snapshot.todayPending.size + snapshot.todayCompleted.size
-    val completedTodayCount = snapshot.todayCompleted.size
+    val hiddenAttentionCount = (uiState.attentionEntries.size - visibleAttention.size).coerceAtLeast(0)
 
     Scaffold(
         containerColor = colors.canvas,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             IosPageHeader(
-                title = uiState.solarText,
+                title = if (uiState.isViewingToday) "今天" else uiState.solarText,
                 showBottomDivider = isScrolled,
                 subtitle = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    // X-07: FlowRow avoids truncation at 1.3x–1.5x font scale
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (uiState.lunarText.isNotBlank()) {
+                        val dateLine = buildString {
+                            if (uiState.isViewingToday) {
+                                append(uiState.solarText)
+                                if (uiState.lunarText.isNotBlank()) append(" · ")
+                            }
+                            append(uiState.lunarText)
+                        }
+                        if (dateLine.isNotBlank()) {
                             Text(
-                                text = uiState.lunarText,
+                                text = dateLine,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        DayCategoryBadge(uiState.dayCategory)
-                        if (totalTodayCount > 0) {
-                            IosBadgePill(
-                                text = "已完成 $completedTodayCount/$totalTodayCount",
-                                containerColor = if (completedTodayCount == totalTodayCount && snapshot.overdueOrMissed.isEmpty()) {
-                                    colors.successContainer
-                                } else {
-                                    colors.inputFill
-                                },
-                                contentColor = if (completedTodayCount == totalTodayCount && snapshot.overdueOrMissed.isEmpty()) {
-                                    colors.onSuccessContainer
-                                } else {
-                                    colors.textSecondary
-                                },
-                            )
+                        // 02 §4.1: Only show DayCategory badge on holidays, adjusted workdays, or weekends
+                        ConditionalDayCategoryBadge(uiState.dayCategory, uiState.selectedDate)
+                        if (totalDayCount > 0) {
+                            MiniProgressBadge(done = doneDayCount, total = totalDayCount)
                         }
                     }
                 },
                 actions = {
-                    SyncStatusCapsule(
+                    if (!uiState.isViewingToday) {
+                        Surface(
+                            onClick = {
+                                haptics.segmentTick()
+                                viewModel.jumpToToday()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.accentContainer,
+                        ) {
+                            Text(
+                                text = "回到今天",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onAccentContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    UnifiedSyncDotButton(
                         syncState = syncState,
-                        onSyncNow = {
-                            viewModel.syncNow()
-                            scope.launch {
-                                snackbarHostState.currentSnackbarData?.dismiss()
-                                snackbarHostState.showSnackbar("正在与电脑同步…", duration = SnackbarDuration.Short)
-                            }
-                        },
-                        onShowError = { showSyncErrorDialog = true },
-                        onOpenPairing = onOpenPairing,
+                        onClick = { showSyncDialog = true },
                     )
                 },
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = onCreateTask,
+            // 02 §4.5: Tap -> QuickAdd (with selected date); Long-press -> Full Editor
+            Surface(
                 shape = RoundedCornerShape(16.dp),
-                containerColor = colors.accent,
-                contentColor = Color.White,
-                elevation = FloatingActionButtonDefaults.elevation(
-                    defaultElevation = 3.dp,
-                    pressedElevation = 6.dp,
-                ),
+                color = colors.accent,
+                contentColor = colors.onAccent,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .combinedClickable(
+                        onClick = {
+                            haptics.contextClick()
+                            viewModel.openQuickAdd(uiState.selectedDate)
+                        },
+                        onLongClick = {
+                            haptics.longPress()
+                            onCreateTask()
+                        },
+                    ),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建待办")
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = "快速添加（长按打开完整编辑）")
+                }
             }
         },
     ) { innerPadding ->
-        val isEmptyToday = snapshot.activeTimers.isEmpty() &&
-            snapshot.overdueOrMissed.isEmpty() &&
-            snapshot.todayPending.isEmpty()
-
         PullToRefreshBox(
             isRefreshing = isPullRefreshing,
             onRefresh = viewModel::pullToRefresh,
@@ -293,197 +302,395 @@ fun TodayScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
             ) {
-                // 1. Active Timers Hero Section
-                if (snapshot.activeTimers.isNotEmpty()) {
-                    item(key = "section_timers") {
+                // 1. 7-day Week Strip
+                item(key = "week_strip") {
+                    WeekDateStrip(
+                        dates = uiState.weekDates,
+                        today = uiState.todayDate,
+                        selectedDate = uiState.selectedDate,
+                        dotCounts = uiState.dateDotCounts,
+                        onSelectDate = { d ->
+                            haptics.segmentTick()
+                            viewModel.selectDate(d)
+                        },
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                }
+
+                // 2. Conditional Reliability Banner
+                if (uiState.showReliabilityBanner) {
+                    item(key = "reliability_banner") {
+                        ReliabilityWarningBanner(
+                            missingCount = uiState.reliabilityMissingCount,
+                            onOpen = onOpenReliability,
+                            onDismiss = {
+                                haptics.segmentTick()
+                                viewModel.dismissReliabilityBanner()
+                            },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 12.dp),
+                        )
+                    }
+                }
+
+                // 3. Loading Skeleton (U-16: avoid empty-state flash on cold start)
+                if (!uiState.isLoaded) {
+                    items(3, key = { "skeleton_$it" }) { idx ->
+                        IosSkeletonRow(position = groupedPositionOf(idx, 3))
+                    }
+                    return@LazyColumn
+                }
+
+                // 4. "需要处理" Section (Red)
+                if (uiState.isViewingToday && uiState.attentionEntries.isNotEmpty()) {
+                    item(key = "hdr_attention") {
                         IosSectionHeader(
-                            title = "进行中的倒计时",
+                            title = "需要处理",
+                            count = uiState.attentionEntries.size,
+                            leadingIcon = Icons.Rounded.WarningAmber,
+                            accentColor = colors.danger,
+                            badgeContainerColor = colors.dangerContainer,
+                            badgeContentColor = colors.onDangerContainer,
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(top = 4.dp, bottom = 6.dp),
+                            trailing = {
+                                Box {
+                                    IconButton(
+                                        onClick = { attentionBatchMenuExpanded = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreHoriz,
+                                            contentDescription = "批量处理",
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = attentionBatchMenuExpanded,
+                                        onDismissRequest = { attentionBatchMenuExpanded = false },
+                                        containerColor = colors.elevatedSurface,
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("全部标记完成", color = colors.textPrimary) },
+                                            onClick = {
+                                                attentionBatchMenuExpanded = false
+                                                haptics.confirm()
+                                                viewModel.batchDoneAttention()
+                                            },
+                                        )
+                                        val tonightLbl = ReminderStateMachine.tonightSnoozeLabel(uiState.nowMs, zone.id)
+                                        DropdownMenuItem(
+                                            text = { Text("全部推迟至 $tonightLbl", color = colors.textPrimary) },
+                                            onClick = {
+                                                attentionBatchMenuExpanded = false
+                                                haptics.contextClick()
+                                                viewModel.batchSnoozeAttentionTonight()
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    itemsIndexed(
+                        items = visibleAttention,
+                        key = { _, entry -> "attn_${entry.primary.occurrence.id}" },
+                    ) { idx, entry ->
+                        val pos = groupedPositionOf(idx, visibleAttention.size + if (hiddenAttentionCount > 0) 1 else 0)
+                        TodaySwipeableTaskRow(
+                            item = entry.primary,
+                            tags = uiState.tagsByTaskId[entry.primary.task.id].orEmpty(),
+                            nowMs = uiState.nowMs,
+                            zone = zone,
+                            position = pos,
+                            showBottomDivider = idx < visibleAttention.lastIndex || hiddenAttentionCount > 0,
+                            missedMergeCount = entry.missedCount,
+                            isOptimisticDone = entry.primary.occurrence.id in pendingCompleteIds,
+                            onToggleDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
+                            onSwipeDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
+                            onSwipeLeft = { viewModel.snoozeMinutes(entry.primary, 10) },
+                            onOpenDetail = { viewModel.openDetail(entry.primary.occurrence.id) },
+                            onEdit = { onEditTask(entry.primary.task.id) },
+                            onSnooze10m = { viewModel.snoozeMinutes(entry.primary, 10) },
+                            onSnoozeTonight = { viewModel.snoozeTonight(entry.primary) },
+                            onReschedule = { itemForReschedule = entry.primary },
+                            onSkip = { viewModel.markSkipped(entry.primary) },
+                            onDelete = { viewModel.deleteTask(entry.primary) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                    if (hiddenAttentionCount > 0) {
+                        item(key = "attn_expand_more") {
+                            Surface(
+                                onClick = {
+                                    haptics.segmentTick()
+                                    expandAllAttention = true
+                                },
+                                shape = groupedItemShape(GroupedPosition.BOTTOM),
+                                color = colors.groupedSurface,
+                                border = BorderStroke(0.5.dp, colors.hairline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 11.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "还有 $hiddenAttentionCount 项待处理 ▾",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.danger,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sp_attention") { Spacer(modifier = Modifier.height(14.dp)) }
+                }
+
+                // 5. "计时中" Section
+                if (uiState.isViewingToday && snapshot.activeTimers.isNotEmpty()) {
+                    item(key = "hdr_timers") {
+                        IosSectionHeader(
+                            title = "计时中",
                             count = snapshot.activeTimers.size,
                             leadingIcon = Icons.Rounded.Timer,
                             accentColor = colors.warning,
                             badgeContainerColor = colors.warningContainer,
                             badgeContentColor = colors.onWarningContainer,
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = snapshot.activeTimers,
+                        key = { _, item -> "timer_${item.occurrence.id}" },
+                    ) { _, item ->
+                        Box(
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 10.dp),
+                        ) {
+                            ActiveTimerCard(
+                                item = item,
+                                startedAtMs = snapshot.timerStartedAtMap[item.occurrence.id],
+                                onDone = { viewModel.markDone(item) },
+                                onSnooze10m = { viewModel.extendTimerMinutes(item, 10) },
+                                onExtend5m = { viewModel.extendTimerMinutes(item, 5) },
+                                onCancel = { viewModel.cancelActiveTimer(item) },
+                                onOpenDetail = { viewModel.openDetail(item.occurrence.id) },
+                            )
+                        }
+                    }
+                    item(key = "sp_timers") { Spacer(modifier = Modifier.height(6.dp)) }
+                }
+
+                // 6. "今日待办" (or Selected Day) Section
+                if (snapshot.todayPending.isNotEmpty()) {
+                    item(key = "hdr_pending") {
+                        IosSectionHeader(
+                            title = if (uiState.isViewingToday) "今日待办" else "当日待办",
+                            count = snapshot.todayPending.size,
+                            leadingIcon = Icons.Rounded.Schedule,
+                            accentColor = colors.accent,
+                            badgeContainerColor = colors.accentContainer,
+                            badgeContentColor = colors.onAccentContainer,
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = snapshot.todayPending,
+                        key = { _, item -> "pend_${item.occurrence.id}" },
+                    ) { idx, item ->
+                        val effectiveMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs
+                        val isAlreadyDue = effectiveMs != null && effectiveMs <= uiState.nowMs
+                        TodaySwipeableTaskRow(
+                            item = item,
+                            tags = uiState.tagsByTaskId[item.task.id].orEmpty(),
+                            nowMs = uiState.nowMs,
+                            zone = zone,
+                            viewingDate = uiState.selectedDate,
+                            position = groupedPositionOf(idx, snapshot.todayPending.size),
+                            showBottomDivider = idx < snapshot.todayPending.lastIndex,
+                            isOptimisticDone = item.occurrence.id in pendingCompleteIds,
+                            onToggleDone = { triggerOptimisticDone(item) },
+                            onSwipeDone = { triggerOptimisticDone(item) },
+                            // U-03: Smart left swipe — past due => +10m; future => Reschedule sheet
+                            onSwipeLeft = {
+                                if (isAlreadyDue) {
+                                    viewModel.snoozeMinutes(item, 10)
+                                } else {
+                                    itemForReschedule = item
+                                }
+                            },
+                            leftSwipeLabel = if (isAlreadyDue) "10 分钟后" else "改时间…",
+                            onOpenDetail = { viewModel.openDetail(item.occurrence.id) },
+                            onEdit = { onEditTask(item.task.id) },
+                            onSnooze10m = { viewModel.snoozeMinutes(item, 10) },
+                            onSnoozeTonight = { viewModel.snoozeTonight(item) },
+                            onReschedule = { itemForReschedule = item },
+                            onSkip = { viewModel.markSkipped(item) },
+                            onDelete = { viewModel.deleteTask(item) },
                             modifier = Modifier.animateItem(),
                         )
                     }
-                    items(snapshot.activeTimers, key = { "timer_${it.occurrence.id}" }) { timerItem ->
-                        Box(modifier = Modifier.animateItem()) {
-                            ActiveTimerCard(
-                                item = timerItem,
-                                nowMs = nowMs,
-                                onDone = { handleMarkDone(timerItem) },
-                                onSnooze10m = {
-                                    viewModel.extendTimerMinutes(timerItem.occurrence.id, 10)
-                                    scope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar("已为「${timerItem.task.title}」延长 10 分钟")
-                                    }
-                                },
-                                onCancel = { handleMarkSkipped(timerItem) },
-                            )
-                        }
-                    }
-                }
-
-                // 2. Overdue / Missed Grouped Section
-                if (snapshot.overdueOrMissed.isNotEmpty()) {
-                    item(key = "section_overdue") {
-                        Column(
-                            modifier = Modifier.animateItem(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            IosSectionHeader(
-                                title = "逾期处理",
-                                count = snapshot.overdueOrMissed.size,
-                                leadingIcon = Icons.Rounded.WarningAmber,
-                                accentColor = colors.danger,
-                                badgeContainerColor = colors.dangerContainer,
-                                badgeContentColor = colors.onDangerContainer,
-                            )
-                            IosGroupedCard(
-                                borderColor = colors.danger.copy(alpha = 0.24f),
-                            ) {
-                                snapshot.overdueOrMissed.forEachIndexed { idx, item ->
-                                    if (idx > 0) {
-                                        IosInsetDivider(startIndent = 52.dp)
-                                    }
-                                    SwipeableTaskRow(
-                                        key = item.occurrence.id,
-                                        onSwipeComplete = { handleMarkDone(item) },
-                                        onSwipeSnooze10m = { handleSnoozeMinutes(item, 10) },
-                                    ) {
-                                        OverdueOccurrenceRow(
-                                            item = item,
-                                            onClick = { selectedOccurrenceId = item.occurrence.id },
-                                            onDone = { handleMarkDone(item) },
-                                            onSnooze10m = { handleSnoozeMinutes(item, 10) },
-                                            onSnoozeTonight = { handleSnoozeTonight(item) },
-                                            onSkip = { handleMarkSkipped(item) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Today Pending Grouped Section
-                if (snapshot.todayPending.isNotEmpty()) {
-                    item(key = "section_today") {
-                        Column(
-                            modifier = Modifier.animateItem(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            IosSectionHeader(
-                                title = "今日待办",
-                                count = snapshot.todayPending.size,
-                                accentColor = colors.textSecondary,
-                                badgeContainerColor = colors.accentContainer,
-                                badgeContentColor = colors.onAccentContainer,
-                            )
-                            IosGroupedCard {
-                                snapshot.todayPending.forEachIndexed { idx, item ->
-                                    if (idx > 0) {
-                                        IosInsetDivider(startIndent = 52.dp)
-                                    }
-                                    SwipeableTaskRow(
-                                        key = item.occurrence.id,
-                                        onSwipeComplete = { handleMarkDone(item) },
-                                        onSwipeSnooze10m = { handleSnoozeMinutes(item, 10) },
-                                    ) {
-                                        TodayOccurrenceRow(
-                                            item = item,
-                                            onClick = { selectedOccurrenceId = item.occurrence.id },
-                                            onDone = { handleMarkDone(item) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. Calm Empty State
-                if (isEmptyToday) {
+                    item(key = "sp_pending") { Spacer(modifier = Modifier.height(14.dp)) }
+                } else if (uiState.attentionEntries.isEmpty() && snapshot.activeTimers.isEmpty()) {
+                    // Empty day state
                     item(key = "empty_today") {
                         IosEmptyState(
-                            icon = if (completedTodayCount > 0) Icons.Rounded.CheckCircle else Icons.Rounded.WbSunny,
-                            title = if (completedTodayCount > 0) "今日安排已全部完成" else "今日暂无待办提醒",
-                            subtitle = if (completedTodayCount > 0) {
-                                "今天共完成 $completedTodayCount 项待办，好好休息一下吧。"
+                            icon = Icons.Rounded.CheckCircle,
+                            title = if (uiState.isViewingToday) "今天安排已清空" else "该日暂无待办",
+                            subtitle = if (snapshot.tomorrowPreview.isNotEmpty() && uiState.isViewingToday) {
+                                val next = snapshot.tomorrowPreview.first()
+                                val timeTxt = (next.occurrence.snoozeUntilMs ?: next.occurrence.scheduledAtMs)
+                                    ?.let { TodoFormatting.formatEpochTime(it, zone) }
+                                    .orEmpty()
+                                "明天第一项：$timeTxt ${next.task.title}"
                             } else {
-                                "轻点右下角「+」记录新待办，或前往「助手」一句话创建日程。"
+                                "点击右下角 + 快速记录新待办，长按进入完整编辑"
                             },
-                            iconTint = if (completedTodayCount > 0) colors.success else colors.accent,
-                            iconContainerColor = if (completedTodayCount > 0) colors.successContainer else colors.accentContainer,
-                            actionLabel = "新建待办",
-                            onAction = onCreateTask,
-                            modifier = Modifier.animateItem(),
+                            iconTint = colors.success,
+                            iconContainerColor = colors.successContainer,
+                            actionLabel = "记一笔",
+                            onAction = { viewModel.openQuickAdd(uiState.selectedDate) },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 14.dp),
                         )
                     }
                 }
 
-                // 5. Collapsible Completed Section
-                if (snapshot.todayCompleted.isNotEmpty()) {
-                    item(key = "section_completed") {
-                        val chevronRotation by animateFloatAsState(
-                            targetValue = if (showCompleted) 180f else 0f,
-                            animationSpec = TodoMotion.SnappySpring,
-                            label = "completed_chevron",
+                // 7. "收件箱" Preview Section (U-08, today view only)
+                if (uiState.isViewingToday && snapshot.inboxItems.isNotEmpty()) {
+                    val inboxPreview = snapshot.inboxItems.take(3)
+                    item(key = "hdr_inbox") {
+                        CollapsibleSectionHeader(
+                            title = "收件箱",
+                            count = snapshot.inboxItems.size,
+                            icon = Icons.Rounded.Inbox,
+                            expanded = showInboxSection,
+                            onToggle = {
+                                haptics.segmentTick()
+                                showInboxSection = !showInboxSection
+                            },
+                            trailingActionLabel = if (snapshot.inboxItems.size > 3) "查看全部 ›" else null,
+                            onTrailingAction = { onOpenPlan("inbox") },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 6.dp),
                         )
-                        IosGroupedCard(modifier = Modifier.animateItem()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showCompleted = !showCompleted }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "今日已完成",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textSecondary,
-                                    )
-                                    IosBadgePill(
-                                        text = snapshot.todayCompleted.size.toString(),
-                                        containerColor = colors.successContainer,
-                                        contentColor = colors.onSuccessContainer,
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.ExpandMore,
-                                    contentDescription = if (showCompleted) "收起已完成" else "展开已完成",
-                                    tint = colors.textTertiary,
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .rotate(chevronRotation),
-                                )
-                            }
+                    }
+                    if (showInboxSection) {
+                        itemsIndexed(
+                            items = inboxPreview,
+                            key = { _, item -> "inbox_${item.occurrence.id}" },
+                        ) { idx, item ->
+                            TodaySwipeableTaskRow(
+                                item = item,
+                                tags = uiState.tagsByTaskId[item.task.id].orEmpty(),
+                                nowMs = uiState.nowMs,
+                                zone = zone,
+                                position = groupedPositionOf(idx, inboxPreview.size),
+                                showBottomDivider = idx < inboxPreview.lastIndex,
+                                isOptimisticDone = item.occurrence.id in pendingCompleteIds,
+                                onToggleDone = { triggerOptimisticDone(item) },
+                                onSwipeDone = { triggerOptimisticDone(item) },
+                                onSwipeLeft = { itemForReschedule = item },
+                                leftSwipeLabel = "安排…",
+                                onOpenDetail = { viewModel.openDetail(item.occurrence.id) },
+                                onEdit = { onEditTask(item.task.id) },
+                                onSnooze10m = { viewModel.snoozeMinutes(item, 10) },
+                                onSnoozeTonight = { viewModel.snoozeTonight(item) },
+                                onReschedule = { itemForReschedule = item },
+                                onSkip = { viewModel.markSkipped(item) },
+                                onDelete = { viewModel.deleteTask(item) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                    item(key = "sp_inbox") { Spacer(modifier = Modifier.height(14.dp)) }
+                }
 
-                            AnimatedVisibility(
-                                visible = showCompleted,
-                                enter = expandVertically(TodoMotion.smoothTween(260)) + fadeIn(TodoMotion.smoothTween(200)),
-                                exit = shrinkVertically(TodoMotion.smoothTween(220)) + fadeOut(TodoMotion.smoothTween(160)),
-                            ) {
-                                Column {
-                                    snapshot.todayCompleted.forEach { item ->
-                                        IosInsetDivider(startIndent = 16.dp)
-                                        CompletedOccurrenceRow(
-                                            item = item,
-                                            onReopen = { viewModel.reopen(item.occurrence.id) },
-                                            onClick = { onEditTask(item.task.id) },
-                                        )
-                                    }
-                                }
-                            }
+                // 8. "明天" Collapsed Preview Section (02 §4.1, today view only)
+                if (uiState.isViewingToday && snapshot.tomorrowPreview.isNotEmpty()) {
+                    val previewList = snapshot.tomorrowPreview.take(3)
+                    item(key = "hdr_tomorrow") {
+                        CollapsibleSectionHeader(
+                            title = "明天",
+                            count = snapshot.tomorrowPreview.size,
+                            icon = Icons.Rounded.WbSunny,
+                            expanded = showTomorrowSection,
+                            onToggle = {
+                                haptics.segmentTick()
+                                showTomorrowSection = !showTomorrowSection
+                            },
+                            trailingActionLabel = "查看计划 ›",
+                            onTrailingAction = { onOpenPlan("upcoming") },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 6.dp),
+                        )
+                    }
+                    if (showTomorrowSection) {
+                        itemsIndexed(
+                            items = previewList,
+                            key = { _, item -> "tmrw_${item.occurrence.id}" },
+                        ) { idx, item ->
+                            CompactPreviewRow(
+                                item = item,
+                                zone = zone,
+                                position = groupedPositionOf(idx, previewList.size),
+                                showBottomDivider = idx < previewList.lastIndex,
+                                onClick = { viewModel.openDetail(item.occurrence.id) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                    item(key = "sp_tomorrow") { Spacer(modifier = Modifier.height(14.dp)) }
+                }
+
+                // 9. "已完成" Collapsed Section (U-20: tap opens DetailSheet, no duplicate row-end "撤销" button)
+                if (snapshot.todayCompleted.isNotEmpty()) {
+                    item(key = "hdr_done") {
+                        CollapsibleSectionHeader(
+                            title = "已完成",
+                            count = snapshot.todayCompleted.size,
+                            icon = Icons.Rounded.CheckCircle,
+                            expanded = showCompletedSection,
+                            onToggle = {
+                                haptics.segmentTick()
+                                showCompletedSection = !showCompletedSection
+                            },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 6.dp),
+                        )
+                    }
+                    if (showCompletedSection) {
+                        itemsIndexed(
+                            items = snapshot.todayCompleted,
+                            key = { _, item -> "done_${item.occurrence.id}" },
+                        ) { idx, item ->
+                            CompletedTaskRow(
+                                item = item,
+                                zone = zone,
+                                position = groupedPositionOf(idx, snapshot.todayCompleted.size),
+                                showBottomDivider = idx < snapshot.todayCompleted.lastIndex,
+                                onClick = { viewModel.openDetail(item.occurrence.id) },
+                                modifier = Modifier.animateItem(),
+                            )
                         }
                     }
                 }
@@ -491,769 +698,864 @@ fun TodayScreen(
         }
     }
 
-    if (selectedItem != null) {
-        OccurrenceDetailSheet(
-            item = selectedItem,
-            onDismiss = { selectedOccurrenceId = null },
-            onDone = {
-                handleMarkDone(selectedItem)
-                selectedOccurrenceId = null
+    // Reschedule / Schedule Sheet
+    val rescheduleTarget = itemForReschedule
+    if (rescheduleTarget != null) {
+        RescheduleDateSheet(
+            title = if (rescheduleTarget.task.triggerType == TriggerType.INBOX) {
+                "安排「${rescheduleTarget.task.title}」"
+            } else {
+                "修改「${rescheduleTarget.task.title}」时间"
             },
-            onSnooze10m = {
-                handleSnoozeMinutes(selectedItem, 10)
-                selectedOccurrenceId = null
+            initialDateTimeMs = rescheduleTarget.occurrence.snoozeUntilMs ?: rescheduleTarget.occurrence.scheduledAtMs,
+            onSelectEpochMs = { targetMs, label ->
+                itemForReschedule = null
+                viewModel.rescheduleItem(rescheduleTarget, targetMs, label)
             },
-            onSnooze1h = {
-                handleSnoozeMinutes(selectedItem, 60)
-                selectedOccurrenceId = null
-            },
-            onSnoozeTonight = {
-                handleSnoozeTonight(selectedItem)
-                selectedOccurrenceId = null
-            },
-            onSkip = {
-                handleMarkSkipped(selectedItem)
-                selectedOccurrenceId = null
-            },
-            onToggleSubtask = { subtaskId ->
-                viewModel.toggleSubtask(selectedItem.task.id, subtaskId)
-            },
-            onEditTask = {
-                val taskId = selectedItem.task.id
-                selectedOccurrenceId = null
-                onEditTask(taskId)
-            },
+            onDismiss = { itemForReschedule = null },
         )
     }
 
-    if (showSyncErrorDialog) {
-        AlertDialog(
-            onDismissRequest = { showSyncErrorDialog = false },
-            containerColor = colors.elevatedSurface,
-            title = { Text("局域网同步异常") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = syncState.lastError ?: "暂时无法连接到已配对电脑，请确认两台设备在同一局域网或 Tailscale 网络下。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                    )
-                    syncState.lastKnownEndpoint?.let { ep ->
-                        Text(
-                            text = "目标地址：$ep",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textTertiary,
-                        )
-                    }
-                }
+    // Unified Sync Status Detail Dialog (02 §4.1, §11)
+    if (showSyncDialog) {
+        SyncDetailDialog(
+            syncState = syncState,
+            onSyncNow = {
+                showSyncDialog = false
+                viewModel.syncNow()
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSyncErrorDialog = false
-                        viewModel.syncNow()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("重试同步")
-                }
+            onOpenPairing = {
+                showSyncDialog = false
+                onOpenPairing()
             },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showSyncErrorDialog = false
-                        onOpenPairing()
-                    },
-                ) {
-                    Text("重新配对")
-                }
-            },
+            onDismiss = { showSyncDialog = false },
         )
     }
 }
 
 @Composable
-private fun SyncStatusCapsule(
+private fun ConditionalDayCategoryBadge(dayCategory: DayCategory, date: LocalDate) {
+    val colors = TodoTheme.colors
+    // 02 §4.1: Only show badge on holidays, adjusted workdays, or weekends — omit on ordinary workdays.
+    val isWeekend = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+    val labelAndColors: Triple<String, Color, Color>? = when (dayCategory) {
+        DayCategory.STATUTORY_HOLIDAY -> Triple("法定节假日", colors.successContainer, colors.onSuccessContainer)
+        DayCategory.MAKEUP_WORKDAY -> Triple("调休补班", colors.warningContainer, colors.onWarningContainer)
+        DayCategory.WEEKEND -> Triple("周末", colors.accentContainer, colors.onAccentContainer)
+        DayCategory.WORKDAY -> if (isWeekend) Triple("补班", colors.warningContainer, colors.onWarningContainer) else null
+    }
+    if (labelAndColors != null) {
+        IosBadgePill(
+            text = labelAndColors.first,
+            containerColor = labelAndColors.second,
+            contentColor = labelAndColors.third,
+        )
+    }
+}
+
+@Composable
+private fun MiniProgressBadge(done: Int, total: Int) {
+    val colors = TodoTheme.colors
+    val progress = (done.toFloat() / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val allDone = done >= total && total > 0
+    val ringColor = if (allDone) colors.success else colors.accent
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Canvas(modifier = Modifier.size(16.dp)) {
+            val stroke = 2.5.dp.toPx()
+            drawArc(
+                color = colors.textDisabled,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            if (progress > 0f) {
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * progress,
+                    useCenter = false,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Text(
+            text = "$done/$total",
+            style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
+            color = if (allDone) colors.onSuccessContainer else colors.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun UnifiedSyncDotButton(
     syncState: SyncUiState,
-    onSyncNow: () -> Unit,
-    onShowError: () -> Unit,
-    onOpenPairing: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val colors = TodoTheme.colors
-    val hasError = syncState.isPaired && syncState.lastError != null && !syncState.wsConnected
-
-    val (bg, fg, label) = when {
-        syncState.isSyncing -> Triple(colors.accentContainer, colors.onAccentContainer, "同步中")
-        !syncState.isPaired -> Triple(colors.inputFill, colors.textSecondary, "配对")
-        hasError -> Triple(colors.dangerContainer, colors.onDangerContainer, "异常")
-        syncState.wsConnected -> Triple(colors.successContainer, colors.onSuccessContainer, "在线")
-        else -> Triple(colors.inputFill, colors.textSecondary, "同步")
+    // 02 §11: Unified sync status words across the whole app: 在线 / 连接中 / 离线 / 未配对
+    val (label, dotColor) = when {
+        !syncState.isPaired -> "未配对" to colors.textTertiary
+        syncState.isSyncing -> "连接中" to colors.accent
+        syncState.wsConnected -> "在线" to colors.success
+        else -> "离线" to if (syncState.lastError != null) colors.danger else colors.textTertiary
     }
-
     Surface(
-        onClick = when {
-            syncState.isSyncing -> ({})
-            !syncState.isPaired -> onOpenPairing
-            hasError -> onShowError
-            else -> onSyncNow
-        },
-        enabled = !syncState.isSyncing,
+        onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = bg,
-        contentColor = fg,
+        color = colors.groupedSurface,
         border = BorderStroke(0.5.dp, colors.hairline),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            when {
-                syncState.isSyncing -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp),
-                        strokeWidth = 1.8.dp,
-                        color = fg,
-                    )
-                }
-                !syncState.isPaired -> {
-                    Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                hasError -> {
-                    Icon(
-                        imageVector = Icons.Rounded.SyncProblem,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                syncState.wsConnected -> {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.success),
-                    )
-                }
-                else -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                color = colors.textSecondary,
             )
         }
     }
 }
 
 @Composable
-private fun DayCategoryBadge(category: DayCategory) {
-    val colors = TodoTheme.colors
-    val (container, content) = when (category) {
-        DayCategory.STATUTORY_HOLIDAY -> colors.successContainer to colors.onSuccessContainer
-        DayCategory.MAKEUP_WORKDAY -> colors.warningContainer to colors.onWarningContainer
-        DayCategory.WORKDAY -> colors.inputFill to colors.textSecondary
-        DayCategory.WEEKEND -> colors.accentContainer to colors.onAccentContainer
-    }
-    IosBadgePill(
-        text = category.labelZh,
-        containerColor = container,
-        contentColor = content,
-    )
-}
-
-@Composable
-private fun SwipeableTaskRow(
-    key: String,
-    onSwipeComplete: () -> Unit,
-    onSwipeSnooze10m: () -> Unit,
-    content: @Composable () -> Unit,
+private fun WeekDateStrip(
+    dates: List<LocalDate>,
+    today: LocalDate,
+    selectedDate: LocalDate,
+    dotCounts: Map<LocalDate, Int>,
+    onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = TodoTheme.colors
-    val scope = rememberCoroutineScope()
-    val dismissState = rememberSwipeToDismissBoxState()
-
-    SwipeToDismissBox(
-        state = dismissState,
-        onDismiss = { direction ->
-            when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onSwipeComplete()
-                    scope.launch { dismissState.reset() }
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    onSwipeSnooze10m()
-                    scope.launch { dismissState.reset() }
-                }
-                SwipeToDismissBoxValue.Settled -> Unit
-            }
-        },
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val bgColor by animateColorAsState(
-                targetValue = when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> colors.success
-                    SwipeToDismissBoxValue.EndToStart -> colors.warning
-                    SwipeToDismissBoxValue.Settled -> Color.Transparent
-                },
-                animationSpec = TodoMotion.smoothTween(160),
-                label = "swipe_bg_$key",
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = when (direction) {
-                    SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                    else -> Alignment.CenterStart
-                },
-            ) {
-                when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Text("完成", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    SwipeToDismissBoxValue.EndToStart -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("推迟 10 分钟", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                            Icon(Icons.Rounded.Snooze, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    SwipeToDismissBoxValue.Settled -> Unit
-                }
-            }
-        },
-        content = {
-            Surface(color = colors.groupedSurface) {
-                content()
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OverdueOccurrenceRow(
-    item: OccurrenceWithTask,
-    onClick: () -> Unit,
-    onDone: () -> Unit,
-    onSnooze10m: () -> Unit,
-    onSnoozeTonight: () -> Unit,
-    onSkip: () -> Unit,
-) {
-    val colors = TodoTheme.colors
-    val occ = item.occurrence
-    val task = item.task
-
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.Top,
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        IosCircularCheckbox(
-            checked = false,
-            onCheckedChange = onDone,
-            accentColor = colors.danger,
-            contentDescriptionText = "完成逾期任务 ${task.title}",
-        )
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(top = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        dates.forEach { date ->
+            val isSelected = date == selectedDate
+            val isToday = date == today
+            val dotCount = dotCounts[date] ?: 0
+            val weekdayLabel = when (date.dayOfWeek) {
+                DayOfWeek.MONDAY -> "一"
+                DayOfWeek.TUESDAY -> "二"
+                DayOfWeek.WEDNESDAY -> "三"
+                DayOfWeek.THURSDAY -> "四"
+                DayOfWeek.FRIDAY -> "五"
+                DayOfWeek.SATURDAY -> "六"
+                DayOfWeek.SUNDAY -> "日"
+            }
+            Surface(
+                onClick = { onSelectDate(date) },
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    isSelected -> colors.accent
+                    isToday -> colors.accentContainer
+                    else -> Color.Transparent
+                },
+                modifier = Modifier.weight(1f),
             ) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                if (occ.nagCount > 0) {
-                    val max = task.nagPolicy.safeMaxCount
-                    IosBadgePill(
-                        text = if (max > 0) "已催 ${occ.nagCount}/$max" else "已催 ${occ.nagCount} 次",
-                        containerColor = colors.dangerContainer,
-                        contentColor = colors.onDangerContainer,
+                Column(
+                    modifier = Modifier.padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = if (isToday) "今" else weekdayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            isSelected -> colors.onAccent.copy(alpha = 0.85f)
+                            isToday -> colors.onAccentContainer
+                            else -> colors.textTertiary
+                        },
+                    )
+                    Text(
+                        text = date.dayOfMonth.toString(),
+                        style = MaterialTheme.typography.titleSmall.tnumTextStyle(),
+                        fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            isSelected -> colors.onAccent
+                            isToday -> colors.onAccentContainer
+                            else -> colors.textPrimary
+                        },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    dotCount <= 0 -> Color.Transparent
+                                    isSelected -> colors.onAccent
+                                    else -> colors.accent
+                                },
+                            ),
                     )
                 }
             }
-
-            val timeText = occ.scheduledAtMs?.let { TodoFormatting.formatEpochDateTime(it) } ?: "已逾期"
-            Text(
-                text = if (occ.state == OccurrenceState.MISSED) "已错过 · 原定 $timeText" else "逾期 · 原定 $timeText",
-                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
-                color = colors.danger,
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                QuickTriagePill(text = "10分后", onClick = onSnooze10m)
-                QuickTriagePill(text = "今晚", onClick = onSnoozeTonight)
-                QuickTriagePill(text = "跳过", onClick = onSkip, subtle = true)
-            }
         }
     }
 }
 
 @Composable
-private fun QuickTriagePill(
-    text: String,
-    onClick: () -> Unit,
-    subtle: Boolean = false,
+private fun ReliabilityWarningBanner(
+    missingCount: Int,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = TodoTheme.colors
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = if (subtle) Color.Transparent else colors.inputFill,
-        contentColor = if (subtle) colors.textTertiary else colors.textPrimary,
-        border = if (subtle) BorderStroke(0.5.dp, colors.hairline) else null,
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.warningContainer,
+        border = BorderStroke(0.5.dp, colors.warning.copy(alpha = 0.35f)),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TodayOccurrenceRow(
-    item: OccurrenceWithTask,
-    onClick: () -> Unit,
-    onDone: () -> Unit,
-) {
-    val colors = TodoTheme.colors
-    val occ = item.occurrence
-    val task = item.task
-    val isFired = occ.state == OccurrenceState.FIRED
-    val ringColor = when {
-        task.ackMode == AckMode.ALARM -> colors.danger
-        isFired || task.ackMode == AckMode.CONFIRM -> colors.warning
-        else -> colors.accent
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        IosCircularCheckbox(
-            checked = false,
-            onCheckedChange = onDone,
-            accentColor = ringColor,
-            contentDescriptionText = "完成任务 ${task.title}",
-        )
-
-        Column(
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .padding(top = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = colors.onWarningContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "提醒可能不准时 · $missingCount 项必需权限待开启 ›",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onWarningContainer,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize(),
             ) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "24 小时内不再提示",
+                    tint = colors.onWarningContainer,
+                    modifier = Modifier.size(16.dp),
                 )
-                val displayMs = occ.snoozeUntilMs ?: occ.scheduledAtMs
-                if (displayMs != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = TodoFormatting.formatEpochTime(displayMs),
-                        style = MaterialTheme.typography.titleSmall.tnumTextStyle(),
-                        color = if (isFired) colors.warning else colors.textSecondary,
-                    )
-                }
-            }
-
-            if (task.notes.isNotBlank()) {
-                Text(
-                    text = task.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Information noise reduction: hide redundant "一次性" badge; only show meaningful pills.
-            val showRecurrencePill = task.triggerType != TriggerType.ONCE && task.triggerType != TriggerType.INBOX
-            val hasPills = showRecurrencePill ||
-                task.ackMode != AckMode.NOTIFY ||
-                (occ.state == OccurrenceState.SNOOZED && occ.snoozeUntilMs != null) ||
-                occ.nagCount > 0 ||
-                task.subtasks.isNotEmpty() ||
-                item.tags.isNotEmpty()
-
-            if (hasPills) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (showRecurrencePill) {
-                        IosBadgePill(
-                            text = task.triggerType.labelZh,
-                            leadingIcon = if (task.triggerType == TriggerType.RRULE ||
-                                task.triggerType == TriggerType.INTERVAL ||
-                                task.triggerType == TriggerType.LUNAR ||
-                                task.triggerType == TriggerType.WORKDAY
-                            ) {
-                                Icons.Rounded.Repeat
-                            } else {
-                                null
-                            },
-                            containerColor = colors.inputFill,
-                            contentColor = colors.textSecondary,
-                        )
-                    }
-
-                    AckModeBadge(task.ackMode)
-
-                    if (occ.state == OccurrenceState.SNOOZED && occ.snoozeUntilMs != null) {
-                        IosBadgePill(
-                            text = "推迟至 ${TodoFormatting.formatEpochTime(occ.snoozeUntilMs)}",
-                            containerColor = colors.warningContainer,
-                            contentColor = colors.onWarningContainer,
-                        )
-                    }
-
-                    if (occ.nagCount > 0) {
-                        val max = task.nagPolicy.safeMaxCount
-                        IosBadgePill(
-                            text = if (max > 0) "已催 ${occ.nagCount}/$max" else "已催 ${occ.nagCount} 次",
-                            containerColor = colors.dangerContainer,
-                            contentColor = colors.onDangerContainer,
-                        )
-                    }
-
-                    if (task.subtasks.isNotEmpty()) {
-                        val doneCount = task.subtasks.count { it.done }
-                        IosBadgePill(
-                            text = "子任务 $doneCount/${task.subtasks.size}",
-                            containerColor = colors.inputFill,
-                            contentColor = colors.textSecondary,
-                        )
-                    }
-
-                    item.tags.forEach { tag ->
-                        TagPill(tag = tag)
-                    }
-                }
             }
         }
     }
 }
 
 @Composable
-private fun CompletedOccurrenceRow(
-    item: OccurrenceWithTask,
-    onReopen: () -> Unit,
-    onClick: () -> Unit,
+private fun CollapsibleSectionHeader(
+    title: String,
+    count: Int,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
 ) {
     val colors = TodoTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        IosCircularCheckbox(
-            checked = true,
-            onCheckedChange = onReopen,
-            checkedColor = colors.success,
-            contentDescriptionText = "重新打开 ${item.task.title}",
-        )
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
             Text(
-                text = item.task.title,
-                style = MaterialTheme.typography.bodyLarge,
-                textDecoration = TextDecoration.LineThrough,
-                color = colors.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textSecondary,
             )
-            item.occurrence.completedAtMs?.let { doneAt ->
+            IosBadgePill(text = count.toString())
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = colors.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (trailingActionLabel != null && onTrailingAction != null) {
+            Text(
+                text = trailingActionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onTrailingAction)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TodaySwipeableTaskRow(
+    item: OccurrenceWithTask,
+    tags: List<Tag>,
+    nowMs: Long,
+    zone: ZoneId,
+    position: GroupedPosition,
+    showBottomDivider: Boolean,
+    isOptimisticDone: Boolean,
+    onToggleDone: () -> Unit,
+    onSwipeDone: () -> Unit,
+    onSwipeLeft: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onEdit: () -> Unit,
+    onSnooze10m: () -> Unit,
+    onSnoozeTonight: () -> Unit,
+    onReschedule: () -> Unit,
+    onSkip: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewingDate: LocalDate? = null,
+    missedMergeCount: Int = 1,
+    leftSwipeLabel: String = "10 分钟后",
+) {
+    val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
+    val shape = groupedItemShape(position)
+    var contextMenuExpanded by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+
+    val presentation = remember(item, nowMs) {
+        ReminderPresentation.of(item.occurrence, item.task, nowMs, zone)
+    }
+
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onSwipeDone()
+                    false
+                }
+
+                SwipeToDismissBoxValue.EndToStart -> {
+                    haptics.contextClick()
+                    onSwipeLeft()
+                    false
+                }
+
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        },
+        // U-10: 40% row-width swipe threshold prevents accidental triggers during vertical scroll
+        positionalThreshold = { totalDistance -> totalDistance * 0.40f },
+    )
+
+    // Haptic tick when crossing the 40% swipe threshold
+    val targetValue = dismissState.targetValue
+    LaunchedEffect(targetValue) {
+        if (targetValue != SwipeToDismissBoxValue.Settled && !crossedThreshold) {
+            crossedThreshold = true
+            haptics.gestureThreshold()
+        } else if (targetValue == SwipeToDismissBoxValue.Settled) {
+            crossedThreshold = false
+        }
+    }
+
+    val isUrgent = presentation.accent == PresentationAccent.DANGER
+    val checkColor = when {
+        isOptimisticDone -> colors.success
+        isUrgent || item.task.ackMode == AckMode.ALARM -> colors.danger
+        item.task.triggerType == TriggerType.TIMER -> colors.warning
+        item.task.ackMode == AckMode.CONFIRM -> colors.accent
+        else -> colors.textTertiary
+    }
+
+    val effectiveMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs
+    val isSameViewingDate = viewingDate != null && effectiveMs != null &&
+        java.time.Instant.ofEpochMilli(effectiveMs).atZone(zone).toLocalDate() == viewingDate
+    val rightTimeText = when {
+        item.task.triggerType == TriggerType.INBOX -> ""
+        presentation.kind == PresentationKind.PAST_DUE_TODAY -> presentation.subtitle
+        presentation.kind == PresentationKind.OVERDUE || presentation.kind == PresentationKind.MISSED ->
+            effectiveMs?.let { TodoFormatting.formatEpochDateTime(it, zone) } ?: presentation.subtitle
+        effectiveMs != null && isSameViewingDate -> TodoFormatting.formatEpochTime(effectiveMs, zone)
+        effectiveMs != null -> TodoFormatting.formatEpochDateTime(effectiveMs, zone)
+        else -> ""
+    }
+    val rightTimeColor = when {
+        isUrgent || presentation.kind == PresentationKind.PAST_DUE_TODAY -> colors.danger
+        presentation.kind == PresentationKind.SNOOZED -> colors.warning
+        else -> colors.textSecondary
+    }
+    val tonightLabel = remember(nowMs, item.task.timezone) {
+        ReminderStateMachine.tonightSnoozeLabel(nowMs, item.task.timezone)
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        SwipeToDismissBox(
+            state = dismissState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape),
+            backgroundContent = {
+                val bgColor by animateColorAsState(
+                    targetValue = when (dismissState.targetValue) {
+                        SwipeToDismissBoxValue.StartToEnd -> colors.swipeDone
+                        SwipeToDismissBoxValue.EndToStart -> colors.swipeSnooze
+                        SwipeToDismissBoxValue.Settled -> colors.inputFill
+                    },
+                    label = "swipe_bg",
+                )
+                val isDoneDir = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(bgColor)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = if (isDoneDir) Alignment.CenterStart else Alignment.CenterEnd,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isDoneDir) Icons.Rounded.Check else Icons.Rounded.Snooze,
+                            contentDescription = null,
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (isDoneDir) "完成" else leftSwipeLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onAccent,
+                        )
+                    }
+                }
+            },
+        ) {
+            Surface(
+                shape = shape,
+                color = colors.groupedSurface,
+                border = BorderStroke(0.5.dp, colors.hairline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("标记完成") {
+                                onToggleDone()
+                                true
+                            },
+                            CustomAccessibilityAction("推迟 10 分钟") {
+                                onSnooze10m()
+                                true
+                            },
+                            CustomAccessibilityAction("改时间") {
+                                onReschedule()
+                                true
+                            },
+                            CustomAccessibilityAction("编辑任务") {
+                                onEdit()
+                                true
+                            },
+                        )
+                    }
+                    .combinedClickable(
+                        onClick = onOpenDetail,
+                        onLongClick = {
+                            haptics.longPress()
+                            contextMenuExpanded = true
+                        },
+                    ),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosCircularCheckbox(
+                            checked = isOptimisticDone,
+                            accentColor = checkColor,
+                            onCheckedChange = onToggleDone,
+                            contentDescriptionText = "完成 ${item.task.title}",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = item.task.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isOptimisticDone) colors.textTertiary else colors.textPrimary,
+                                textDecoration = if (isOptimisticDone) TextDecoration.LineThrough else TextDecoration.None,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+
+                            // Low-noise metadata row (02 §4.2, P2-3)
+                            val metaPieces = buildList {
+                                if (missedMergeCount > 1) add("已错过 $missedMergeCount 次")
+                                if (item.task.ackMode != AckMode.NOTIFY) add(item.task.ackMode.labelZh)
+                                if (item.task.subtasks.isNotEmpty()) {
+                                    val subDone = item.task.subtasks.count { it.done }
+                                    add("子任务 $subDone/${item.task.subtasks.size}")
+                                }
+                                when (presentation.kind) {
+                                    PresentationKind.NAGGING,
+                                    PresentationKind.SNOOZED,
+                                    PresentationKind.ALARM_RINGING -> add(presentation.subtitle)
+                                    PresentationKind.DELIVERED -> add("已提醒")
+                                    else -> Unit
+                                }
+                            }
+                            if (metaPieces.isNotEmpty() || tags.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (metaPieces.isNotEmpty()) {
+                                        Text(
+                                            text = metaPieces.joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                                            color = when {
+                                                missedMergeCount > 1 || presentation.kind == PresentationKind.ALARM_RINGING -> colors.danger
+                                                presentation.kind == PresentationKind.DELIVERED -> colors.accent
+                                                else -> colors.textSecondary
+                                            },
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    tags.take(2).forEach { tag -> TagPill(tag) }
+                                }
+                            }
+                        }
+
+                        if (rightTimeText.isNotBlank()) {
+                            Text(
+                                text = rightTimeText,
+                                style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
+                                fontWeight = if (isUrgent) FontWeight.SemiBold else FontWeight.Medium,
+                                color = rightTimeColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (showBottomDivider) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 54.dp),
+                            thickness = 0.5.dp,
+                            color = colors.divider,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Long-press Context Menu (02 §4.3)
+        DropdownMenu(
+            expanded = contextMenuExpanded,
+            onDismissRequest = { contextMenuExpanded = false },
+            containerColor = colors.elevatedSurface,
+        ) {
+            DropdownMenuItem(
+                text = { Text("标记完成", color = colors.textPrimary) },
+                onClick = {
+                    contextMenuExpanded = false
+                    onToggleDone()
+                },
+            )
+            if (item.task.triggerType != TriggerType.INBOX) {
+                DropdownMenuItem(
+                    text = { Text("10 分钟后", color = colors.textPrimary) },
+                    onClick = {
+                        contextMenuExpanded = false
+                        haptics.contextClick()
+                        onSnooze10m()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(tonightLabel, color = colors.textPrimary) },
+                    onClick = {
+                        contextMenuExpanded = false
+                        haptics.contextClick()
+                        onSnoozeTonight()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("改时间…", color = colors.textPrimary) },
+                onClick = {
+                    contextMenuExpanded = false
+                    onReschedule()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("跳过本次", color = colors.textPrimary) },
+                onClick = {
+                    contextMenuExpanded = false
+                    haptics.contextClick()
+                    onSkip()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("编辑", color = colors.accent) },
+                onClick = {
+                    contextMenuExpanded = false
+                    onEdit()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("删除", color = colors.danger) },
+                onClick = {
+                    contextMenuExpanded = false
+                    haptics.reject()
+                    onDelete()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactPreviewRow(
+    item: OccurrenceWithTask,
+    zone: ZoneId,
+    position: GroupedPosition,
+    showBottomDivider: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TodoTheme.colors
+    val effectiveMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs
+    val timeText = effectiveMs?.let { TodoFormatting.formatEpochTime(it, zone) }.orEmpty()
+
+    Surface(
+        onClick = onClick,
+        shape = groupedItemShape(position),
+        color = colors.groupedSurface,
+        border = BorderStroke(0.5.dp, colors.hairline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp),
+                )
                 Text(
-                    text = "完成于 ${TodoFormatting.formatEpochTime(doneAt)}",
+                    text = item.task.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (timeText.isNotBlank()) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+            if (showBottomDivider) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 42.dp),
+                    thickness = 0.5.dp,
+                    color = colors.divider,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedTaskRow(
+    item: OccurrenceWithTask,
+    zone: ZoneId,
+    position: GroupedPosition,
+    showBottomDivider: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TodoTheme.colors
+    val isSkipped = item.occurrence.state == OccurrenceState.SKIPPED
+    val doneTime = item.occurrence.completedAtMs?.let { TodoFormatting.formatEpochTime(it, zone) }.orEmpty()
+
+    Surface(
+        onClick = onClick,
+        shape = groupedItemShape(position),
+        color = colors.groupedSurface,
+        border = BorderStroke(0.5.dp, colors.hairline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = if (isSkipped) colors.textTertiary else colors.success,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = item.task.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    textDecoration = TextDecoration.LineThrough,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (isSkipped) "已跳过" else doneTime,
                     style = MaterialTheme.typography.labelSmall.tnumTextStyle(),
                     color = colors.textTertiary,
                 )
             }
-        }
-        TextButton(onClick = onReopen) {
-            Text("撤销", style = MaterialTheme.typography.labelMedium)
+            if (showBottomDivider) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 44.dp),
+                    thickness = 0.5.dp,
+                    color = colors.divider,
+                )
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OccurrenceDetailSheet(
-    item: OccurrenceWithTask,
+private fun SyncDetailDialog(
+    syncState: SyncUiState,
+    onSyncNow: () -> Unit,
+    onOpenPairing: () -> Unit,
     onDismiss: () -> Unit,
-    onDone: () -> Unit,
-    onSnooze10m: () -> Unit,
-    onSnooze1h: () -> Unit,
-    onSnoozeTonight: () -> Unit,
-    onSkip: () -> Unit,
-    onToggleSubtask: (String) -> Unit,
-    onEditTask: () -> Unit,
 ) {
     val colors = TodoTheme.colors
-    val task = item.task
-    val occ = item.occurrence
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
+    val statusText = when {
+        !syncState.isPaired -> "未配对"
+        syncState.isSyncing -> "连接中"
+        syncState.wsConnected -> "在线"
+        else -> "离线"
+    }
+    AlertDialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = colors.elevatedSurface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onEditTask) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "编辑任务",
-                        tint = colors.accent,
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IosBadgePill(
-                    text = TodoFormatting.formatTaskScheduleSummary(task),
-                    containerColor = colors.accentContainer,
-                    contentColor = colors.onAccentContainer,
-                )
-                AckModeBadge(task.ackMode)
-                item.tags.forEach { TagPill(it) }
-            }
-
-            occ.scheduledAtMs?.let { scheduled ->
-                Text(
-                    text = "本次计划：${TodoFormatting.formatEpochDateTime(scheduled)}",
-                    style = MaterialTheme.typography.bodyMedium.tnumTextStyle(),
-                    color = colors.textSecondary,
-                )
-            }
-
-            if (task.notes.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.inputFill,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+        title = {
+            Text(
+                text = "电脑同步 · $statusText",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!syncState.isPaired) {
                     Text(
-                        text = task.notes,
+                        text = "尚未配对电脑端，扫码即可开启局域网实时双向同步。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-
-            if (task.subtasks.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "子任务 (${task.subtasks.count { it.done }}/${task.subtasks.size})",
-                        style = MaterialTheme.typography.labelLarge,
                         color = colors.textSecondary,
                     )
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.inputFill,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column {
-                            task.subtasks.sortedBy { it.sortOrder }.forEachIndexed { idx, sub ->
-                                if (idx > 0) {
-                                    IosInsetDivider(startIndent = 48.dp)
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onToggleSubtask(sub.id) }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IosCircularCheckbox(
-                                        checked = sub.done,
-                                        onCheckedChange = { onToggleSubtask(sub.id) },
-                                        accentColor = colors.accent,
-                                        checkedColor = colors.success,
-                                        contentDescriptionText = sub.title,
-                                    )
-                                    Text(
-                                        text = sub.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                                        color = if (sub.done) colors.textTertiary else colors.textPrimary,
-                                        modifier = Modifier.padding(end = 12.dp),
-                                    )
-                                }
-                            }
-                        }
+                } else {
+                    Text(
+                        text = "已配对设备：${syncState.serverDeviceName ?: "Windows 电脑"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                    )
+                    val ep = syncState.manualEndpoint?.takeIf { it.isNotBlank() } ?: syncState.lastKnownEndpoint
+                    if (!ep.isNullOrBlank()) {
+                        Text(
+                            text = "连接地址：$ep",
+                            style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                            color = colors.textSecondary,
+                        )
+                    }
+                    if (syncState.lastSyncAtMs != null && syncState.lastSyncAtMs > 0L) {
+                        Text(
+                            text = "上次同步：${TodoFormatting.formatEpochDateTime(syncState.lastSyncAtMs)}",
+                            style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
+                            color = colors.textSecondary,
+                        )
+                    }
+                    if (!syncState.lastError.isNullOrBlank()) {
+                        Text(
+                            text = "状态提示：请确认电脑端已启动且与手机在同一局域网",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                        )
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Button(
-                onClick = onDone,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = Color.White,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-            ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("标记完成", style = MaterialTheme.typography.titleMedium)
-            }
-
-            // Responsive 2x2 Snooze & Skip Grid
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+        },
+        confirmButton = {
+            if (syncState.isPaired) {
+                Button(
+                    onClick = onSyncNow,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent,
+                    ),
                 ) {
-                    FilledTonalButton(
-                        onClick = onSnooze10m,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.inputFill,
-                            contentColor = colors.textPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                    ) {
-                        Icon(Icons.Rounded.Snooze, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.warning)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("10 分钟后", style = MaterialTheme.typography.labelLarge)
-                    }
-                    FilledTonalButton(
-                        onClick = onSnooze1h,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.inputFill,
-                            contentColor = colors.textPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                    ) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.accent)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("1 小时后", style = MaterialTheme.typography.labelLarge)
-                    }
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("立即同步")
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            } else {
+                Button(
+                    onClick = onOpenPairing,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent,
+                    ),
                 ) {
-                    FilledTonalButton(
-                        onClick = onSnoozeTonight,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.inputFill,
-                            contentColor = colors.textPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                    ) {
-                        Icon(Icons.Rounded.NightsStay, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.aiAccent)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("推迟至今晚", style = MaterialTheme.typography.labelLarge)
-                    }
-                    OutlinedButton(
-                        onClick = onSkip,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.5.dp, colors.divider),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                    ) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textSecondary)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("跳过本次", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                    }
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("扫码配对")
                 }
             }
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = colors.textSecondary)
+            }
+        },
+    )
 }

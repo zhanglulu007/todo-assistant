@@ -10,7 +10,17 @@ public sealed class NagPolicyVectorTests
     private sealed record NagVectorsDoc(
         int Version,
         List<StateTransitionCase> StateTransitionCases,
-        List<SnoozeTonightCase> SnoozeTonightCases);
+        List<SnoozeTonightCase> SnoozeTonightCases,
+        List<DeadlineSnoozeCase>? DeadlinePreDueSnoozeCases = null,
+        List<StateTransitionCase>? TimerAutoDoneCases = null);
+
+    private sealed record DeadlineSnoozeCase(
+        string Name,
+        string AckMode,
+        NagPolicy NagPolicy,
+        string ScheduledAtIso,
+        List<int> LeadReminders,
+        List<TransitionStep> Steps);
 
     private sealed record StateTransitionCase(
         string Name,
@@ -132,5 +142,105 @@ public sealed class NagPolicyVectorTests
 
         long actualMs = ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, c.Timezone);
         Assert.Equal(expectedMs, actualMs);
+    }
+
+    [Fact]
+    public void DeadlinePreDueSnoozeVectors_MatchEveryStep()
+    {
+        List<DeadlineSnoozeCase>? cases = LoadDoc().DeadlinePreDueSnoozeCases;
+        Assert.NotNull(cases);
+        Assert.NotEmpty(cases!);
+        foreach (DeadlineSnoozeCase c in cases!)
+        {
+            long scheduledMs = TestVectorPaths.ParseIsoToUtcMs(c.ScheduledAtIso);
+            var task = new TaskItem
+            {
+                Id = "deadline-task",
+                Title = c.Name,
+                TriggerType = TriggerType.Deadline,
+                DueAtMs = scheduledMs,
+                AckMode = EnumWireExtensions.ParseAckMode(c.AckMode),
+                NagPolicyJson = c.NagPolicy.ToJson()
+            };
+            task.SetLeadReminders(c.LeadReminders);
+
+            long? initialNext = ReminderStateMachine.ComputeInitialNextFireAt(task, scheduledMs, scheduledMs - 10 * 86_400_000L);
+            var occ = new Occurrence
+            {
+                Id = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Deadline, scheduledMs),
+                TaskId = task.Id,
+                ScheduledAtMs = scheduledMs,
+                State = OccurrenceState.Pending,
+                NextFireAtMs = initialNext
+            };
+
+            foreach (TransitionStep step in c.Steps)
+            {
+                long atMs = TestVectorPaths.ParseIsoToUtcMs(step.AtIso);
+                bool actualNotify;
+                if (step.Op == "fire")
+                {
+                    FireTransitionResult res = ReminderStateMachine.OnFire(occ, task, atMs);
+                    occ = res.Updated;
+                    actualNotify = res.ShouldNotify;
+                }
+                else if (step.Op == "snooze")
+                {
+                    long untilMs = TestVectorPaths.ParseIsoToUtcMs(step.SnoozeUntilIso!);
+                    OccurrenceTransitionResult res = ReminderStateMachine.OnSnooze(occ, task, untilMs, atMs);
+                    occ = res.Updated;
+                    actualNotify = false;
+                }
+                else
+                {
+                    throw new InvalidOperationException($"Unknown op {step.Op}");
+                }
+
+                Assert.Equal(step.ExpectNotify, actualNotify);
+                Assert.Equal(EnumWireExtensions.ParseOccurrenceState(step.ExpectState), occ.State);
+                Assert.Equal(step.ExpectNagCount, occ.NagCount);
+                Assert.Equal(TestVectorPaths.ParseNullableIsoToUtcMs(step.ExpectNextFireIso), occ.NextFireAtMs);
+            }
+        }
+    }
+
+    [Fact]
+    public void TimerAutoDoneVectors_MatchEveryStep()
+    {
+        List<StateTransitionCase>? cases = LoadDoc().TimerAutoDoneCases;
+        Assert.NotNull(cases);
+        Assert.NotEmpty(cases!);
+        foreach (StateTransitionCase c in cases!)
+        {
+            long scheduledMs = TestVectorPaths.ParseIsoToUtcMs(c.ScheduledAtIso);
+            var task = new TaskItem
+            {
+                Id = "timer-task",
+                Title = c.Name,
+                TriggerType = TriggerType.Timer,
+                TimerMinutes = 25,
+                AckMode = EnumWireExtensions.ParseAckMode(c.AckMode),
+                NagPolicyJson = c.NagPolicy.ToJson()
+            };
+            var occ = new Occurrence
+            {
+                Id = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Timer, scheduledMs),
+                TaskId = task.Id,
+                ScheduledAtMs = scheduledMs,
+                State = OccurrenceState.Pending,
+                NextFireAtMs = scheduledMs
+            };
+
+            foreach (TransitionStep step in c.Steps)
+            {
+                long atMs = TestVectorPaths.ParseIsoToUtcMs(step.AtIso);
+                FireTransitionResult res = ReminderStateMachine.OnFire(occ, task, atMs);
+                occ = res.Updated;
+                Assert.Equal(step.ExpectNotify, res.ShouldNotify);
+                Assert.Equal(EnumWireExtensions.ParseOccurrenceState(step.ExpectState), occ.State);
+                Assert.Equal(step.ExpectNagCount, occ.NagCount);
+                Assert.Equal(TestVectorPaths.ParseNullableIsoToUtcMs(step.ExpectNextFireIso), occ.NextFireAtMs);
+            }
+        }
     }
 }

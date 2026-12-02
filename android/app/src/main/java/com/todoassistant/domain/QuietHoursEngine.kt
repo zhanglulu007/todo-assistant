@@ -8,12 +8,29 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 @Serializable
+data class QuietHoursWindow(
+    val startMinutes: Int,
+    val endMinutes: Int,
+) {
+    val isValid: Boolean
+        get() = startMinutes.coerceIn(0, 1439) != endMinutes.coerceIn(0, 1439)
+}
+
+@Serializable
 data class QuietHoursPolicy(
     val enabled: Boolean = false,
     val startMinutes: Int = DEFAULT_START_MINUTES,
     val endMinutes: Int = DEFAULT_END_MINUTES,
     val allowAlarmBypass: Boolean = true,
+    val extraWindows: List<QuietHoursWindow> = emptyList(),
 ) {
+    fun allWindows(): List<QuietHoursWindow> = buildList {
+        add(QuietHoursWindow(startMinutes.coerceIn(0, 1439), endMinutes.coerceIn(0, 1439)))
+        extraWindows.forEach { w ->
+            add(QuietHoursWindow(w.startMinutes.coerceIn(0, 1439), w.endMinutes.coerceIn(0, 1439)))
+        }
+    }
+
     companion object {
         const val DEFAULT_START_MINUTES = 1380 // 23:00
         const val DEFAULT_END_MINUTES = 420 // 07:00
@@ -34,9 +51,41 @@ data class MissedSummaryPolicy(
 
 /**
  * Pure Kotlin deterministic engine for Quiet Hours (免打扰时段) and Daily Missed Summary Digest
- * (每日错过汇总) matching `spec/recurrence.md` §5 and `spec/vectors/dnd_summary_vectors.json`.
+ * (每日待办汇总) matching `spec/recurrence.md` §5 and `spec/vectors/dnd_summary_vectors.json`.
  */
 object QuietHoursEngine {
+
+    private fun isMinuteInWindow(minuteOfDay: Int, window: QuietHoursWindow): Boolean {
+        val start = window.startMinutes.coerceIn(0, 1439)
+        val end = window.endMinutes.coerceIn(0, 1439)
+        if (start == end) return false
+        return if (start < end) {
+            minuteOfDay in start until end
+        } else {
+            minuteOfDay >= start || minuteOfDay < end
+        }
+    }
+
+    private fun computeWindowEndMs(
+        nowMs: Long,
+        zone: ZoneId,
+        window: QuietHoursWindow,
+    ): Long? {
+        val start = window.startMinutes.coerceIn(0, 1439)
+        val end = window.endMinutes.coerceIn(0, 1439)
+        if (start == end) return null
+        val zdt = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val minuteOfDay = zdt.hour * 60 + zdt.minute
+        if (!isMinuteInWindow(minuteOfDay, window)) return null
+
+        val localDate = zdt.toLocalDate()
+        val targetDate = when {
+            start < end -> localDate
+            minuteOfDay >= start -> localDate.plusDays(1)
+            else -> localDate
+        }
+        return combineLocalDateMinutes(targetDate, end, zone)
+    }
 
     fun isInQuietHours(
         nowMs: Long,
@@ -44,19 +93,10 @@ object QuietHoursEngine {
         policy: QuietHoursPolicy,
     ): Boolean {
         if (!policy.enabled) return false
-        val start = policy.startMinutes.coerceIn(0, 1439)
-        val end = policy.endMinutes.coerceIn(0, 1439)
-        if (start == end) return false
-
         val zone = RecurrenceEngine.safeZoneId(timezone)
         val zdt = Instant.ofEpochMilli(nowMs).atZone(zone)
         val minuteOfDay = zdt.hour * 60 + zdt.minute
-
-        return if (start < end) {
-            minuteOfDay in start until end
-        } else {
-            minuteOfDay >= start || minuteOfDay < end
-        }
+        return policy.allWindows().any { isMinuteInWindow(minuteOfDay, it) }
     }
 
     fun shouldSuppressNotification(
@@ -78,20 +118,38 @@ object QuietHoursEngine {
         timezone: String,
         policy: QuietHoursPolicy,
     ): Long {
-        if (!isInQuietHours(nowMs, timezone, policy)) return nowMs
-        val start = policy.startMinutes.coerceIn(0, 1439)
-        val end = policy.endMinutes.coerceIn(0, 1439)
+        if (!policy.enabled) return nowMs
         val zone = RecurrenceEngine.safeZoneId(timezone)
-        val zdt = Instant.ofEpochMilli(nowMs).atZone(zone)
-        val localDate = zdt.toLocalDate()
-        val minuteOfDay = zdt.hour * 60 + zdt.minute
-
-        val targetDate = when {
-            start < end -> localDate
-            minuteOfDay >= start -> localDate.plusDays(1)
-            else -> localDate
+        val windows = policy.allWindows()
+        var cursorMs = nowMs
+        // Follow overlapping/chained windows up to windows.size + 1 hops to guarantee termination.
+        repeat(windows.size + 1) {
+            val matchingEnds = windows.mapNotNull { computeWindowEndMs(cursorMs, zone, it) }
+            val maxEnd = matchingEnds.maxOrNull() ?: return cursorMs
+            if (maxEnd <= cursorMs) return cursorMs
+            cursorMs = maxEnd
         }
-        return combineLocalDateMinutes(targetDate, end, zone)
+        return cursorMs
+    }
+
+    /**
+     * Decision D5: When a CONFIRM/ALARM reminder fires while suppressed by Quiet Hours,
+     * defer its subsequent nag alarm until Quiet Hours ends instead of waking the device overnight.
+     */
+    fun computeDeferredNextFireMs(
+        firedAtMs: Long,
+        normalNextFireMs: Long?,
+        timezone: String,
+        ackMode: AckMode,
+        isLeadReminder: Boolean,
+        policy: QuietHoursPolicy,
+    ): Long? {
+        if (normalNextFireMs == null) return null
+        if (!shouldSuppressNotification(firedAtMs, timezone, ackMode, isLeadReminder, policy)) {
+            return normalNextFireMs
+        }
+        val quietEndMs = computeQuietHoursEndMs(firedAtMs, timezone, policy)
+        return maxOf(normalNextFireMs, quietEndMs)
     }
 
     fun formatLocalDateIso(

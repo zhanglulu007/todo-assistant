@@ -16,8 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TaskTagEntity::class,
         SyncPeerEntity::class,
         CalendarEventMappingEntity::class,
+        AdhocTimerTaskEntity::class,
+        TimerTemplateLocalMetaEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class TodoDatabase : RoomDatabase() {
@@ -29,6 +31,8 @@ abstract class TodoDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
     abstract fun syncPeerDao(): SyncPeerDao
     abstract fun calendarEventMappingDao(): CalendarEventMappingDao
+    abstract fun adhocTimerDao(): AdhocTimerDao
+    abstract fun timerTemplateLocalMetaDao(): TimerTemplateLocalMetaDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -202,6 +206,31 @@ abstract class TodoDatabase : RoomDatabase() {
                         `calendar_mode` TEXT NOT NULL,
                         `updated_at_ms` INTEGER NOT NULL,
                         PRIMARY KEY(`occurrence_id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `adhoc_timer_tasks` (
+                        `task_id` TEXT NOT NULL,
+                        `created_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`task_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `timer_template_local_meta` (
+                        `task_id` TEXT NOT NULL,
+                        `emoji` TEXT NOT NULL,
+                        `sort_order` INTEGER NOT NULL,
+                        `last_used_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`task_id`)
                     )
                     """.trimIndent(),
                 )

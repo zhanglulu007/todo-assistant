@@ -10,8 +10,9 @@ import com.todoassistant.data.FireProcessingResult
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.OccurrenceState
-import com.todoassistant.domain.QuietHoursEngine
+import com.todoassistant.domain.TriggerType
 import com.todoassistant.sync.SyncEngine
+import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -34,6 +35,15 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
     lateinit var preferencesRepository: DevicePreferencesRepository
 
     @Inject
+    lateinit var localFireAlertDispatcher: LocalFireAlertDispatcher
+
+    @Inject
+    lateinit var widgetUpdater: WidgetUpdater
+
+    @Inject
+    lateinit var dailyMaintenanceScheduler: DailyMaintenanceScheduler
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -52,7 +62,7 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
             "TodoAssistant:OccFire#$occurrenceId",
         ).apply {
             setReferenceCounted(false)
-            acquire(10_000L)
+            acquire(12_000L)
         }
 
         val pendingResult = goAsync()
@@ -75,10 +85,34 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
+                // P0-3: If a peer device (e.g. Windows PC with slight clock lead) already synced `FIRED`
+                // before our local alarm woke up, still alert locally once without mutating Room again.
+                if (occ.state == OccurrenceState.FIRED &&
+                    LocalFireAlertDispatcher.isRecentPeerFired(occ.lastFiredAtMs, nowMs) &&
+                    !localFireAlertDispatcher.hasLocallyAlerted(occ.id, occ.nagCount, occ.lastFiredAtMs, nowMs = nowMs)
+                ) {
+                    Log.i(
+                        AlarmConstants.PROD_LOG_TAG,
+                        "OCC_FIRE_PEER_CATCHUP_PRE occId=$occurrenceId nag=${occ.nagCount} backup=$isBackup",
+                    )
+                    localFireAlertDispatcher.deliverPeerFired(
+                        occurrence = occ,
+                        task = current.task,
+                        nowMs = nowMs,
+                        source = "alarm_pre_peer_catchup",
+                    )
+                    if (occ.nextFireAtMs != null) {
+                        alarmScheduler.scheduleOccurrenceAlarms(occ, current.task)
+                    } else {
+                        alarmScheduler.cancelAlarmsOnly(occurrenceId)
+                    }
+                    widgetUpdater.updateAllWidgets()
+                    dailyMaintenanceScheduler.scheduleNextWidgetBoundary(nowMs)
+                    return@launch
+                }
+
                 val nextFire = occ.nextFireAtMs
                 if (nextFire == null || nowMs < nextFire - EARLY_TOLERANCE_MS) {
-                    // Guard against redundant backup alarms (primary already fired and moved nextFire forward)
-                    // or stale primary alarms after snooze/edit.
                     Log.i(
                         AlarmConstants.PROD_LOG_TAG,
                         "OCC_FIRE_SKIP_STALE occId=$occurrenceId backup=$isBackup nowMs=$nowMs nextFire=$nextFire",
@@ -86,9 +120,7 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // M2 Pre-Fire Quick Check (spec/protocol.md §5.6): strict 1.5s total timeout.
-                // If PC already marked this occurrence done/skipped/snoozed/deleted, suppress notification!
-                // If PC is offline or unreachable, ignore and fire notification reliably.
+                // M2 Pre-Fire Quick Check (strict 1.5s timeout)
                 if (syncEngine.isPaired()) {
                     syncEngine.quickCheckBeforeFire(SyncEngine.PRE_FIRE_TIMEOUT_MS)
                     val refreshed = todoRepository.getOccurrenceWithTask(occurrenceId)
@@ -99,6 +131,9 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                         refreshed.occurrence.state.isTerminal -> "state_${refreshed.occurrence.state.wireName}"
                         refreshed.occurrence.state == OccurrenceState.SNOOZED &&
                             (refreshed.occurrence.nextFireAtMs == null || refreshed.occurrence.nextFireAtMs > checkNowMs + EARLY_TOLERANCE_MS) -> "snoozed"
+                        // Peer already fired (e.g. PC fired 1-2s early) -> do NOT suppress! Deliver locally below.
+                        refreshed.occurrence.state == OccurrenceState.FIRED &&
+                            LocalFireAlertDispatcher.isRecentPeerFired(refreshed.occurrence.lastFiredAtMs, checkNowMs) -> null
                         refreshed.occurrence.nextFireAtMs == null ||
                             checkNowMs < refreshed.occurrence.nextFireAtMs - EARLY_TOLERANCE_MS -> "rescheduled"
                         else -> null
@@ -123,12 +158,49 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                         } else {
                             alarmScheduler.cancelAlarmsForOccurrence(occurrenceId)
                         }
+                        widgetUpdater.updateAllWidgets()
+                        return@launch
+                    }
+
+                    // P0-3: Peer fired first and advanced state to FIRED; deliver local notification/alarm
+                    // without calling processFire() again (avoids double nagCount / HLC write conflict).
+                    if (refreshed != null &&
+                        refreshed.occurrence.state == OccurrenceState.FIRED &&
+                        LocalFireAlertDispatcher.isRecentPeerFired(refreshed.occurrence.lastFiredAtMs, checkNowMs)
+                    ) {
+                        Log.i(
+                            AlarmConstants.PROD_LOG_TAG,
+                            "OCC_FIRE_PEER_CATCHUP_POST occId=$occurrenceId nag=${refreshed.occurrence.nagCount} backup=$isBackup",
+                        )
+                        localFireAlertDispatcher.deliverPeerFired(
+                            occurrence = refreshed.occurrence,
+                            task = refreshed.task,
+                            nowMs = checkNowMs,
+                            source = "alarm_post_peer_catchup",
+                        )
+                        if (refreshed.occurrence.nextFireAtMs != null) {
+                            alarmScheduler.scheduleOccurrenceAlarms(refreshed.occurrence, refreshed.task)
+                        } else {
+                            alarmScheduler.cancelAlarmsOnly(occurrenceId)
+                        }
+                        widgetUpdater.updateAllWidgets()
+                        dailyMaintenanceScheduler.scheduleNextWidgetBoundary(checkNowMs)
                         return@launch
                     }
                 }
 
                 val fireNowMs = System.currentTimeMillis()
-                when (val result = todoRepository.processFire(occurrenceId, fireNowMs)) {
+                val quietPolicy = preferencesRepository.getQuietHoursPolicy()
+                val localTz = ZoneId.systemDefault().id
+
+                when (
+                    val result = todoRepository.processFire(
+                        occurrenceId = occurrenceId,
+                        firedAtMs = fireNowMs,
+                        quietHoursPolicy = quietPolicy,
+                        localTimezone = localTz,
+                    )
+                ) {
                     FireProcessingResult.NoOp -> {
                         Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_FIRE_NOOP occId=$occurrenceId backup=$isBackup")
                         alarmScheduler.cancelAlarmsOnly(occurrenceId)
@@ -138,40 +210,22 @@ class OccurrenceAlarmReceiver : BroadcastReceiver() {
                         Log.i(
                             AlarmConstants.PROD_LOG_TAG,
                             "OCC_FIRED occId=$occurrenceId backup=$isBackup notify=${result.shouldNotify} " +
-                                "state=${result.occurrence.state.wireName} nag=${result.occurrence.nagCount} " +
-                                "nextFire=${result.occurrence.nextFireAtMs}",
+                                "quiet=${result.suppressedByQuietHours} autoDone=${result.autoCompleted} " +
+                                "missed=${result.transitionedToMissed} state=${result.occurrence.state.wireName} " +
+                                "nag=${result.occurrence.nagCount} nextFire=${result.occurrence.nextFireAtMs}",
                         )
-                        if (result.shouldNotify) {
-                            val quietPolicy = preferencesRepository.getQuietHoursPolicy()
-                            val suppressedByQuietHours = QuietHoursEngine.shouldSuppressNotification(
-                                nowMs = fireNowMs,
-                                timezone = ZoneId.systemDefault().id,
-                                ackMode = result.task.ackMode,
-                                isLeadReminder = result.isLeadReminder,
-                                policy = quietPolicy,
-                            )
-                            if (suppressedByQuietHours) {
-                                Log.i(
-                                    AlarmConstants.PROD_LOG_TAG,
-                                    "OCC_FIRE_SUPPRESSED_QUIET_HOURS occId=$occurrenceId mode=${result.task.ackMode.wireName} lead=${result.isLeadReminder}",
-                                )
-                            } else {
-                                ReminderNotificationHelper.showOccurrenceNotification(
-                                    context = context.applicationContext,
-                                    occurrence = result.occurrence,
-                                    task = result.task,
-                                    firedAtMs = fireNowMs,
-                                    isLeadReminder = result.isLeadReminder,
-                                    firedLeadMinutes = result.firedLeadMinutes,
-                                )
-                            }
-                        }
+
+                        localFireAlertDispatcher.deliverLocalFireResult(result, fireNowMs)
 
                         if (result.occurrence.nextFireAtMs != null) {
                             alarmScheduler.scheduleOccurrenceAlarms(result.occurrence, result.task)
                         } else {
                             alarmScheduler.cancelAlarmsOnly(occurrenceId)
                         }
+
+                        // W-01 Root Cause C: Direct widget update & next boundary before receiver finishes!
+                        widgetUpdater.updateAllWidgets()
+                        dailyMaintenanceScheduler.scheduleNextWidgetBoundary(fireNowMs)
                     }
                 }
             } catch (t: Throwable) {

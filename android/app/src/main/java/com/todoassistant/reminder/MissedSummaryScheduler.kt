@@ -8,8 +8,11 @@ import android.util.Log
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.QuietHoursEngine
+import com.todoassistant.reminder.notify.DigestNotifier
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import javax.inject.Inject
@@ -20,18 +23,26 @@ data class MissedSummaryTriggerResult(
     val itemCount: Int,
     val reason: String,
     val digestDateIso: String? = null,
+    val missingNotificationPermission: Boolean = false,
 )
 
 /**
- * Schedules and executes the daily Missed Summary Digest per `spec/recurrence.md` §5.2.
+ * T-B1 / R-08 / S-03 / S-04: Schedules and executes the Daily Missed Summary Digest (N7).
+ * - Guarded by [Mutex] to prevent duplicate boot-time posts (R-08).
+ * - Defers summary schedule past Quiet Hours if summary time falls inside Quiet Hours (01 §3.7).
+ * - Always re-arms the next alarm on every exit path (R-08).
+ * - Test mode (`force = true`) checks notification permission (S-04) and NEVER mutates `lastDigestDateIso` (S-03).
+ * - Auto-cancels the daily digest notification once all summarized items are resolved.
  */
 @Singleton
 class MissedSummaryScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val todoRepository: TodoRepository,
     private val preferencesRepository: DevicePreferencesRepository,
+    private val digestNotifier: DigestNotifier,
 ) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
+    private val digestMutex = Mutex()
 
     suspend fun scheduleNextDigest(nowMs: Long = System.currentTimeMillis()): Long? =
         withContext(Dispatchers.IO) {
@@ -44,12 +55,17 @@ class MissedSummaryScheduler @Inject constructor(
 
             val zoneId = ZoneId.systemDefault().id
             val lastDigestIso = preferencesRepository.getLastDigestDateIso()
-            val nextFireMs = QuietHoursEngine.computeNextDigestFireMs(
+            val quietPolicy = preferencesRepository.getQuietHoursPolicy()
+            var nextFireMs = QuietHoursEngine.computeNextDigestFireMs(
                 nowMs = nowMs,
                 timezone = zoneId,
                 summaryTimeMinutes = policy.summaryTimeMinutes,
                 lastDigestDateIso = lastDigestIso,
             )
+            // 01 §3.7 / R-08: Defer past Quiet Hours if summary time overlaps Quiet Hours.
+            if (QuietHoursEngine.isInQuietHours(nextFireMs, zoneId, quietPolicy)) {
+                nextFireMs = QuietHoursEngine.computeQuietHoursEndMs(nextFireMs, zoneId, quietPolicy)
+            }
 
             val pendingIntent = buildAlarmPendingIntent(
                 flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -58,17 +74,9 @@ class MissedSummaryScheduler @Inject constructor(
             val canExact = alarmManager.canScheduleExactAlarms()
             runCatching {
                 if (canExact) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        nextFireMs,
-                        pendingIntent,
-                    )
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextFireMs, pendingIntent)
                 } else {
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        nextFireMs,
-                        pendingIntent,
-                    )
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextFireMs, pendingIntent)
                 }
                 Log.i(
                     AlarmConstants.SUMMARY_LOG_TAG,
@@ -94,65 +102,101 @@ class MissedSummaryScheduler @Inject constructor(
         force: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ): MissedSummaryTriggerResult = withContext(Dispatchers.IO) {
-        val policy = preferencesRepository.getMissedSummaryPolicy()
-        val zone = ZoneId.systemDefault()
-        val todayIso = QuietHoursEngine.formatLocalDateIso(nowMs, zone.id)
-        val lastDigestIso = preferencesRepository.getLastDigestDateIso()
+        digestMutex.withLock {
+            val policy = preferencesRepository.getMissedSummaryPolicy()
+            val zone = ZoneId.systemDefault()
+            val todayIso = QuietHoursEngine.formatLocalDateIso(nowMs, zone.id)
+            val lastDigestIso = preferencesRepository.getLastDigestDateIso()
 
-        if (!force) {
-            if (!policy.enabled) {
-                return@withContext MissedSummaryTriggerResult(
+            // S-04: Always check notification permission before claiming success.
+            if (!digestNotifier.areNotificationsEnabled()) {
+                if (!force) scheduleNextDigest(nowMs)
+                return@withLock MissedSummaryTriggerResult(
                     posted = false,
                     itemCount = 0,
-                    reason = "disabled",
+                    reason = "missing_notification_permission",
+                    missingNotificationPermission = true,
                 )
             }
-            if (!QuietHoursEngine.isDigestDueNow(
-                    nowMs = nowMs,
-                    timezone = zone.id,
-                    summaryTimeMinutes = policy.summaryTimeMinutes,
-                    lastDigestDateIso = lastDigestIso,
-                )
-            ) {
-                return@withContext MissedSummaryTriggerResult(
+
+            if (!force) {
+                if (!policy.enabled) {
+                    cancelDigestAlarm()
+                    return@withLock MissedSummaryTriggerResult(
+                        posted = false,
+                        itemCount = 0,
+                        reason = "disabled",
+                    )
+                }
+                val quietPolicy = preferencesRepository.getQuietHoursPolicy()
+                if (QuietHoursEngine.isInQuietHours(nowMs, zone.id, quietPolicy)) {
+                    // Defer to end of quiet hours instead of posting now.
+                    val deferredAt = QuietHoursEngine.computeQuietHoursEndMs(nowMs, zone.id, quietPolicy)
+                    armSingleDeferredDigest(deferredAt)
+                    return@withLock MissedSummaryTriggerResult(
+                        posted = false,
+                        itemCount = 0,
+                        reason = "deferred_quiet_hours",
+                    )
+                }
+                if (!QuietHoursEngine.isDigestDueNow(
+                        nowMs = nowMs,
+                        timezone = zone.id,
+                        summaryTimeMinutes = policy.summaryTimeMinutes,
+                        lastDigestDateIso = lastDigestIso,
+                    )
+                ) {
+                    scheduleNextDigest(nowMs)
+                    return@withLock MissedSummaryTriggerResult(
+                        posted = false,
+                        itemCount = 0,
+                        reason = "not_due_or_already_sent",
+                    )
+                }
+            }
+
+            val items = todoRepository.getMissedSummaryItems(nowMs = nowMs, zoneId = zone)
+            if (items.isEmpty()) {
+                Log.i(AlarmConstants.SUMMARY_LOG_TAG, "MISSED_SUMMARY_SKIPPED force=$force reason=no_items")
+                digestNotifier.cancelDailyDigest()
+                if (!force) scheduleNextDigest(nowMs)
+                return@withLock MissedSummaryTriggerResult(
                     posted = false,
                     itemCount = 0,
-                    reason = "not_due_or_already_sent",
+                    reason = "no_items",
                 )
             }
-        }
 
-        val items = todoRepository.getMissedSummaryItems(nowMs = nowMs, zoneId = zone)
-        if (items.isEmpty()) {
-            Log.i(AlarmConstants.SUMMARY_LOG_TAG, "MISSED_SUMMARY_SKIPPED force=$force reason=no_items")
-            scheduleNextDigest(nowMs)
-            return@withContext MissedSummaryTriggerResult(
-                posted = false,
-                itemCount = 0,
-                reason = "no_items",
+            val posted = digestNotifier.showDailyDigest(items = items, firedAtMs = nowMs)
+            // S-03: Test mode (force=true) MUST NOT overwrite lastDigestDateIso so today's real digest is preserved!
+            if (posted && !force) {
+                preferencesRepository.setLastDigestDateIso(todayIso)
+            }
+            if (!force) {
+                scheduleNextDigest(nowMs)
+            }
+
+            MissedSummaryTriggerResult(
+                posted = posted,
+                itemCount = items.size,
+                reason = if (force) "forced_test" else "scheduled",
+                digestDateIso = if (!force && posted) todayIso else null,
             )
         }
-
-        ReminderNotificationHelper.showMissedSummaryNotification(
-            context = context.applicationContext,
-            items = items,
-            firedAtMs = nowMs,
-        )
-        preferencesRepository.setLastDigestDateIso(todayIso)
-        scheduleNextDigest(nowMs)
-
-        MissedSummaryTriggerResult(
-            posted = true,
-            itemCount = items.size,
-            reason = if (force) "forced" else "scheduled",
-            digestDateIso = todayIso,
-        )
     }
 
     /**
-     * Called on startup/boot: if today's digest window has already passed without sending, catch up,
-     * and always ensure the next daily alarm is armed.
+     * 01 §3.7: Automatically dismiss the daily digest notification once all summarized items are resolved.
      */
+    suspend fun autoCancelDigestIfAllResolved(nowMs: Long = System.currentTimeMillis()) {
+        runCatching {
+            val remaining = todoRepository.getMissedSummaryItems(nowMs = nowMs, zoneId = ZoneId.systemDefault())
+            if (remaining.isEmpty()) {
+                digestNotifier.cancelDailyDigest()
+            }
+        }
+    }
+
     suspend fun checkAndScheduleOnStartup(nowMs: Long = System.currentTimeMillis()) {
         val policy = preferencesRepository.getMissedSummaryPolicy()
         if (!policy.enabled) {
@@ -165,6 +209,18 @@ class MissedSummaryScheduler @Inject constructor(
             triggerDigestNow(force = false, nowMs = nowMs)
         } else {
             scheduleNextDigest(nowMs)
+        }
+    }
+
+    private fun armSingleDeferredDigest(triggerAtMs: Long) {
+        val pi = buildAlarmPendingIntent(PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) ?: return
+        runCatching {
+            if (alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+            Log.i(AlarmConstants.SUMMARY_LOG_TAG, "MISSED_SUMMARY_DEFERRED_QUIET until=$triggerAtMs")
         }
     }
 

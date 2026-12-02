@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.ui.navigation.LaunchRequest
 import com.todoassistant.ui.navigation.TodoAssistantRoot
 import com.todoassistant.ui.theme.TodoAssistantTheme
 import com.todoassistant.ui.theme.resolveDarkTheme
@@ -22,20 +23,31 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var preferencesRepository: DevicePreferencesRepository
 
-    private var requestedTab by mutableStateOf<String?>(null)
+    private var pendingLaunchRequest by mutableStateOf<LaunchRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
+        // U-14: Only parse initial Intent on fresh launch (savedInstanceState == null);
+        // LaunchRequest.parseAndConsume clears intent.data & extras so recreate never replays.
+        if (savedInstanceState == null) {
+            pendingLaunchRequest = LaunchRequest.parseAndConsume(intent)
+        }
         enableEdgeToEdge()
         setContent {
+            // X-06: Use synchronous SharedPreferences cachedThemeMode as initialValue to avoid dark/light flicker.
             val themeMode by preferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
-                initialValue = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+                initialValue = preferencesRepository.cachedThemeMode,
             )
-            TodoAssistantTheme(darkTheme = resolveDarkTheme(themeMode)) {
+            val hapticsEnabled by preferencesRepository.hapticsEnabledFlow.collectAsStateWithLifecycle(
+                initialValue = true,
+            )
+            TodoAssistantTheme(
+                darkTheme = resolveDarkTheme(themeMode),
+                hapticsEnabled = hapticsEnabled,
+            ) {
                 TodoAssistantRoot(
-                    requestedTab = requestedTab,
-                    onConsumeRequestedTab = { requestedTab = null },
+                    launchRequest = pendingLaunchRequest,
+                    onConsumeLaunchRequest = { pendingLaunchRequest = null },
                 )
             }
         }
@@ -44,14 +56,15 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN_TAB)?.let { tab ->
-            requestedTab = tab
+        LaunchRequest.parseAndConsume(intent)?.let { req ->
+            pendingLaunchRequest = req
         }
     }
 
     companion object {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_TODAY = "today"
+        const val TAB_PLAN = "plan"
         const val TAB_ALL = "all"
         const val TAB_TIMER = "timer"
         const val TAB_AI = "ai"

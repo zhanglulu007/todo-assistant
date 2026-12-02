@@ -71,6 +71,10 @@ class AsrClient @Inject constructor(
         llmApiKey: String?,
         asrApiKey: String?,
     ): AsrResult {
+        // A-02: Hard privacy guard — never send network ASR requests while offline-only mode is enabled.
+        if (config.preferOfflineParser) {
+            throw IllegalStateException("当前处于离线模式，已禁止云端语音上传，请改用系统语音或切换在线模式")
+        }
         if (wavBytes.isEmpty()) {
             throw IOException("音频数据为空")
         }

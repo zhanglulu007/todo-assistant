@@ -12,18 +12,21 @@ import com.todoassistant.platform.NetworkMonitorState
 import com.todoassistant.platform.PermissionCheckItem
 import com.todoassistant.platform.PermissionStatusChecker
 import com.todoassistant.platform.ProcessStartTracker
+import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.reminder.SpikeAlarmScheduler
 import com.todoassistant.sync.LanDiscoveryManager
 import com.todoassistant.sync.LanDiscoveryState
 import com.todoassistant.sync.PingClient
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -42,6 +45,7 @@ class DiagnosticsViewModel @Inject constructor(
     private val permissionStatusChecker: PermissionStatusChecker,
     private val lanDiscoveryManager: LanDiscoveryManager,
     private val pingClient: PingClient,
+    private val missedSummaryScheduler: MissedSummaryScheduler,
     networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
@@ -88,8 +92,13 @@ class DiagnosticsViewModel @Inject constructor(
     private val _pingState = MutableStateFlow<PingUiState>(PingUiState.Idle)
     val pingState: StateFlow<PingUiState> = _pingState.asStateFlow()
 
-    private val _feedbackMessage = MutableStateFlow<String?>(null)
-    val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
+    // S-13: Channel-based one-shot feedback events so consecutive identical messages are never dropped
+    private val _feedbackChannel = Channel<String>(Channel.BUFFERED)
+    val feedbackEvents: Flow<String> = _feedbackChannel.receiveAsFlow()
+
+    private fun emitFeedback(message: String) {
+        _feedbackChannel.trySend(message)
+    }
 
     init {
         refreshPermissions()
@@ -128,10 +137,6 @@ class DiagnosticsViewModel @Inject constructor(
         _manualEndpointInput.value = value
     }
 
-    fun consumeFeedbackMessage() {
-        _feedbackMessage.value = null
-    }
-
     fun scheduleQuickMinutes(minutes: Int, forceStrong: Boolean? = null) {
         val strong = forceStrong ?: _strongModeEnabled.value
         val label = if (strong) "强提醒 (+${minutes}分钟)" else "测试闹钟 (+${minutes}分钟)"
@@ -141,7 +146,7 @@ class DiagnosticsViewModel @Inject constructor(
     fun scheduleCustomMinutes() {
         val minutes = _customMinutesInput.value.toIntOrNull()
         if (minutes == null || minutes <= 0) {
-            _feedbackMessage.value = "请输入大于 0 的分钟数"
+            emitFeedback("请输入大于 0 的分钟数")
             return
         }
         val strong = _strongModeEnabled.value
@@ -158,10 +163,10 @@ class DiagnosticsViewModel @Inject constructor(
                     strongReminder = strong,
                 )
             }.onSuccess { saved ->
-                _feedbackMessage.value = "已预约 #${saved.id}：$label"
+                emitFeedback("已预约 #${saved.id}：$label")
                 refreshPermissions()
             }.onFailure { err ->
-                _feedbackMessage.value = "预约失败：${err.message ?: err.javaClass.simpleName}"
+                emitFeedback("预约失败：${err.message ?: err.javaClass.simpleName}")
             }
         }
     }
@@ -169,21 +174,40 @@ class DiagnosticsViewModel @Inject constructor(
     fun markAlarmDone(alarmId: Long) {
         viewModelScope.launch {
             alarmScheduler.markDone(alarmId)
-            _feedbackMessage.value = "已将 #$alarmId 标记完成"
+            emitFeedback("已将 #$alarmId 标记完成")
         }
     }
 
     fun snoozeAlarm(alarmId: Long) {
         viewModelScope.launch {
             val next = alarmScheduler.snooze(alarmId)
-            _feedbackMessage.value = "已推迟 #$alarmId，新闹钟 #${next.id} (+10分钟)"
+            emitFeedback("已推迟 #$alarmId，新闹钟 #${next.id} (+10分钟)")
         }
     }
 
     fun clearAlarmLogs() {
         viewModelScope.launch {
             alarmScheduler.clearAllLogs()
-            _feedbackMessage.value = "已清空闹钟日志并取消未触发的测试闹钟"
+            emitFeedback("已清空闹钟日志并取消未触发的测试闹钟")
+        }
+    }
+
+    fun triggerTestDigest() {
+        viewModelScope.launch {
+            val result = missedSummaryScheduler.triggerDigestNow(force = true)
+            emitFeedback(
+                if (result.posted) {
+                    "已发送测试汇总通知（共 ${result.itemCount} 项）"
+                } else {
+                    "当前暂无未确认、已错过或昨日逾期的待办"
+                },
+            )
+        }
+    }
+
+    fun stopLanDiscovery() {
+        if (lanDiscoveryManager.state.value.isDiscovering) {
+            lanDiscoveryManager.stopDiscovery()
         }
     }
 

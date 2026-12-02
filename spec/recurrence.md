@@ -123,7 +123,8 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
    - `newNagCount = occurrence.nagCount + 1`
    - `lastFiredAtMs = firedAtMs`
    - If `task.ackMode == notify`:
-     - `state = fired`, `nagCount = newNagCount`, `nextFireAtMs = null` (single notification, no repeat).
+     - If `task.triggerType == timer`: auto-complete on due (`state = done`, `completedAtMs = firedAtMs`, `nagCount = newNagCount`, `snoozeUntilMs = null`, `nextFireAtMs = null`, `shouldNotify = true`, log `done` with payload `{"auto":true}`). (v1.1 Decision D3)
+     - Otherwise: `state = fired`, `nagCount = newNagCount`, `nextFireAtMs = null` (single notification, no repeat).
    - Else (`ackMode` is `confirm` or `alarm`):
      - Check if limit reached:
        - If `nagPolicy.maxCount > 0 && newNagCount >= nagPolicy.maxCount`:
@@ -134,11 +135,18 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
            - If `nagPolicy.maxCount == 0`: if `nagPolicy.graceMinutes > 0 && firedAtMs >= scheduledAtMs + nagPolicy.graceMinutes * 60_000L`, transition to `missed`, `nextFireAtMs = null`; else post reminder, `state = fired`, `nagCount = newNagCount`, `nextFireAtMs = firedAtMs + nagPolicy.intervalMinutes * 60_000L`.
            - Otherwise (`newNagCount < nagPolicy.maxCount`): post reminder, `state = fired`, `nagCount = newNagCount`, `nextFireAtMs = firedAtMs + nagPolicy.intervalMinutes * 60_000L`.
 
-### On Snooze (`onSnooze(occurrence, snoozeUntilMs)`)
-- `state = snoozed`
-- `snoozeUntilMs = snoozeUntilMs`
-- `nextFireAtMs = snoozeUntilMs`
-- `nagCount = 0` (fresh nag cycle after the snooze expires, so user gets full confirmation support after postponing).
+### On Snooze (`onSnooze(occurrence, task, snoozeUntilMs, atMs)`)
+- **Terminal Guard (v1.1 R-02)**: If `occurrence.state` is `done` or `skipped`, no-op (repository returns `null` without mutating HLC/logs).
+- **Deadline Pre-Due Snooze (v1.1 R-01)**: If `task.triggerType == deadline`, `occurrence.scheduledAtMs != null`, `snoozeUntilMs < occurrence.scheduledAtMs`, and `occurrence.state == pending`:
+  - Keep `state = pending` (do NOT enter `snoozed`, so remaining lead reminders and the main deadline fire are preserved).
+  - Set `snoozeUntilMs = snoozeUntilMs`.
+  - Set `nextFireAtMs = min(snoozeUntilMs, nextUnfiredLeadFireTime, occurrence.scheduledAtMs)`.
+  - When `onFire` runs at `snoozeUntilMs` (`firedAtMs < scheduledAtMs`) and no new lead offset is due, clear `snoozeUntilMs`, keep `state = pending`, advance `nextFireAtMs` to the next unfired lead time or `scheduledAtMs`, and emit a lead reminder notification (`isLeadReminder = true`).
+- **Standard Snooze**:
+  - `state = snoozed`
+  - `snoozeUntilMs = snoozeUntilMs`
+  - `nextFireAtMs = snoozeUntilMs`
+  - `nagCount = 0` (fresh nag cycle after the snooze expires, so user gets full confirmation support after postponing).
 
 **Preset Snooze Targets** (computed in local timezone):
 - `10分钟后`: `nowMs + 10 * 60_000L`
@@ -196,7 +204,11 @@ Both Android and Windows MUST implement identical Quiet Hours and Daily Missed S
    - If `!isInQuietHours(nowMs, timezone, policy)`: return `false`.
    - If `ackMode == "alarm" && !isLeadReminder && policy.allowAlarmBypass`: return `false`.
    - Otherwise: return `true`.
-   - **Behavior when suppressed**: Still execute `ReminderStateMachine.onFire(...)` and persist the updated occurrence + `ActionLog`, and keep normal scheduling; do NOT display an audible/visible notification. Suppressed unconfirmed items are surfaced in the Daily Missed Summary Digest.
+   - **Behavior when suppressed (v1.1 D5)**:
+     - Still execute `ReminderStateMachine.onFire(...)` and persist the updated occurrence + `ActionLog`.
+     - Deliver a silent, non-heads-up, non-ongoing notification (Android channel `quiet_v2`) so the user sees it on wake.
+     - If the occurrence has a subsequent nag `nextFireAtMs != null` (i.e. `confirm` or non-bypassed `alarm`), defer `nextFireAtMs` to `max(nextFireAtMs, computeQuietHoursEndMs(firedAtMs, timezone, policy))` so the device is not woken repeatedly during Quiet Hours; nagging resumes cleanly at the end of Quiet Hours.
+     - Suppressed unconfirmed items are also surfaced in the Daily Missed Summary Digest (whose own schedule is deferred to `computeQuietHoursEndMs` if its fire time falls inside Quiet Hours).
 3. `computeQuietHoursEndMs(nowMs, timezone, policy)`:
    - If `!isInQuietHours(nowMs, timezone, policy)`: return `nowMs`.
    - Let `(localDate, minuteOfDay)` be the local date & minute at `nowMs` in `timezone`.

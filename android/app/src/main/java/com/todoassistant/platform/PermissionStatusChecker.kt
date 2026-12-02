@@ -13,7 +13,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import com.todoassistant.reminder.AlarmConstants
+import com.todoassistant.reminder.notify.NotificationChannelRegistry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -64,7 +64,7 @@ class PermissionStatusChecker @Inject constructor(
         val ignoringBatteryOk = powerManager.isIgnoringBatteryOptimizations(context.packageName)
         val fullScreenOk = notificationManager.canUseFullScreenIntent()
 
-        val channel = notificationManager.getNotificationChannel(AlarmConstants.CHANNEL_REMINDER)
+        val channel = notificationManager.getNotificationChannel(NotificationChannelRegistry.CHANNEL_REMINDER_V2)
         val channelImportance = channel?.importance ?: NotificationManager.IMPORTANCE_NONE
         val channelOk = notificationsOk && channel != null && channelImportance >= NotificationManager.IMPORTANCE_HIGH
         val channelDetail = when {
@@ -164,7 +164,7 @@ class PermissionStatusChecker @Inject constructor(
 
             PermissionCheckId.NOTIFICATION_CHANNEL -> Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                putExtra(Settings.EXTRA_CHANNEL_ID, AlarmConstants.CHANNEL_REMINDER)
+                putExtra(Settings.EXTRA_CHANNEL_ID, NotificationChannelRegistry.CHANNEL_REMINDER_V2)
             }
         }
 

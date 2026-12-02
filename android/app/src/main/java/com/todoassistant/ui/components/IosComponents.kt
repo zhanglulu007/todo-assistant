@@ -35,12 +35,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Remove
@@ -51,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +68,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -70,6 +76,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
 
@@ -291,18 +301,19 @@ fun IosCircularCheckbox(
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .semantics { contentDescription = contentDescriptionText }
-            .clickable(
+            .toggleable(
+                value = checked,
                 role = Role.Checkbox,
-                onClick = onCheckedChange,
+                onValueChange = { onCheckedChange() },
             ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(24.dp)
                 .scale(scale)
                 .clip(CircleShape)
                 .background(fillColor)
@@ -313,9 +324,9 @@ fun IosCircularCheckbox(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = TodoTheme.colors.onSuccess,
                     modifier = Modifier
-                        .size(14.dp)
+                        .size(15.dp)
                         .scale(checkScale),
                 )
             }
@@ -334,12 +345,19 @@ fun <T> IosSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val colors = TodoTheme.colors
+    val fontScale = LocalDensity.current.fontScale
     val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
+    val barHeight = if (fontScale >= 1.3f) 46.dp else 40.dp
+    val segmentStyle = if (options.size >= 4 && fontScale >= 1.25f) {
+        MaterialTheme.typography.labelMedium
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(barHeight)
             .clip(RoundedCornerShape(11.dp))
             .background(colors.inputFill)
             .padding(3.dp),
@@ -351,13 +369,14 @@ fun <T> IosSegmentedControl(
             label = "segment_thumb_offset",
         )
 
+        val haptics = rememberTodoHaptics()
         Surface(
             modifier = Modifier
                 .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .width(segmentWidth)
                 .fillMaxHeight(),
             shape = RoundedCornerShape(8.5.dp),
-            color = if (colors.isDark) Color(0xFF3A3A3C) else Color(0xFFFFFFFF),
+            color = colors.segmentThumb,
             border = BorderStroke(0.5.dp, colors.hairline),
             shadowElevation = if (colors.isDark) 0.dp else 1.dp,
         ) {}
@@ -365,7 +384,8 @@ fun <T> IosSegmentedControl(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .selectableGroup(),
         ) {
             options.forEach { option ->
                 val selected = option == selectedOption
@@ -383,22 +403,30 @@ fun <T> IosSegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(8.5.dp))
-                        .clickable(
+                        .selectable(
+                            selected = selected,
                             enabled = enabled,
+                            role = Role.Tab,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { onSelect(option) },
+                            onClick = {
+                                if (!selected) {
+                                    haptics.segmentTick()
+                                    onSelect(option)
+                                }
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = labelProvider(option),
-                        style = MaterialTheme.typography.labelLarge.copy(
+                        style = segmentStyle.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                         color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     )
                 }
             }
@@ -505,7 +533,7 @@ fun IosEmptyState(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accent,
-                        contentColor = Color.White,
+                        contentColor = colors.onAccent,
                     ),
                 ) {
                     Text(actionLabel)
@@ -536,6 +564,7 @@ fun IosPageHeader(
                 .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val fontScale = LocalDensity.current.fontScale
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -543,9 +572,13 @@ fun IosPageHeader(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = if (fontScale >= 1.3f) {
+                        MaterialTheme.typography.headlineMedium
+                    } else {
+                        MaterialTheme.typography.headlineLarge
+                    },
                     color = colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
@@ -658,6 +691,9 @@ fun IosNumericStepper(
     onDone: () -> Unit = {},
 ) {
     val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -668,10 +704,15 @@ fun IosNumericStepper(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Surface(
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(36.dp),
             shape = RoundedCornerShape(9.dp),
             color = if (decrementEnabled) colors.groupedSurface else Color.Transparent,
-            onClick = onDecrement,
+            onClick = {
+                haptics.segmentTick()
+                onDecrement()
+            },
             enabled = decrementEnabled,
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -707,7 +748,14 @@ fun IosNumericStepper(
                     keyboardType = KeyboardType.Number,
                     imeAction = ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(onDone = { onDone() }),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        // E-11: Dismiss keyboard and clear focus on Done
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        onDone()
+                    },
+                ),
                 modifier = Modifier.weight(1f),
             )
             if (unitLabel != null) {
@@ -720,10 +768,15 @@ fun IosNumericStepper(
         }
 
         Surface(
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(36.dp),
             shape = RoundedCornerShape(9.dp),
             color = if (incrementEnabled) colors.groupedSurface else Color.Transparent,
-            onClick = onIncrement,
+            onClick = {
+                haptics.segmentTick()
+                onIncrement()
+            },
             enabled = incrementEnabled,
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -734,6 +787,172 @@ fun IosNumericStepper(
                     modifier = Modifier.size(18.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Uniform iOS-style top navigation bar for all secondary pages (`02-交互与易用性改造.md` §2.5).
+ * Left: "‹ ParentLabel" button; Center: compact title; Right: optional action(s).
+ */
+@Composable
+fun IosSubPageTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    parentLabel: String = "返回",
+    showBottomDivider: Boolean = false,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val colors = TodoTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.canvas)
+            .statusBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBackIos,
+                    contentDescription = parentLabel,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = parentLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.accent,
+                    maxLines = 1,
+                )
+            }
+
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 92.dp),
+            )
+
+            if (actions != null) {
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    content = actions,
+                )
+            }
+        }
+        if (showBottomDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
+    }
+}
+
+enum class GroupedPosition {
+    SINGLE,
+    TOP,
+    MIDDLE,
+    BOTTOM,
+}
+
+fun groupedPositionOf(index: Int, count: Int): GroupedPosition = when {
+    count <= 1 -> GroupedPosition.SINGLE
+    index == 0 -> GroupedPosition.TOP
+    index >= count - 1 -> GroupedPosition.BOTTOM
+    else -> GroupedPosition.MIDDLE
+}
+
+fun groupedItemShape(position: GroupedPosition, radius: Dp = 16.dp): Shape = when (position) {
+    GroupedPosition.SINGLE -> RoundedCornerShape(radius)
+    GroupedPosition.TOP -> RoundedCornerShape(topStart = radius, topEnd = radius)
+    GroupedPosition.MIDDLE -> RoundedCornerShape(0.dp)
+    GroupedPosition.BOTTOM -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
+}
+
+/**
+ * Placeholder shimmer skeleton row shown while `isLoaded == false` (U-16).
+ */
+@Composable
+fun IosSkeletonRow(
+    position: GroupedPosition = GroupedPosition.SINGLE,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TodoTheme.colors
+    val infiniteTransition = rememberInfiniteTransition(label = "skeleton_pulse")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = TodoMotion.EaseOutQuart),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton_alpha",
+    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = groupedItemShape(position),
+        color = colors.groupedSurface,
+        border = BorderStroke(0.5.dp, colors.hairline),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.inputFill.copy(alpha = alpha)),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.68f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.inputFill.copy(alpha = alpha)),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.38f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(colors.inputFill.copy(alpha = alpha * 0.8f)),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.inputFill.copy(alpha = alpha)),
+            )
         }
     }
 }

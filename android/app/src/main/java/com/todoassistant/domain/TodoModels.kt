@@ -190,6 +190,7 @@ data class TaskWithDetails(
     val tags: List<Tag> = emptyList(),
     val nextOccurrence: Occurrence? = null,
     val activeOccurrenceCount: Int = 0,
+    val overdueCount: Int = 0,
 )
 
 data class DefaultReminderSettings(

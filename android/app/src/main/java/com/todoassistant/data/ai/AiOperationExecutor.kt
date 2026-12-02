@@ -5,6 +5,7 @@ import com.todoassistant.data.HolidayCalendarProvider
 import com.todoassistant.data.TaskDraft
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.data.undo.UndoToken
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.OccurrenceWithTask
@@ -218,10 +219,18 @@ class AiOperationExecutor @Inject constructor(
             }
         }
 
+        val undoTokens = results.mapNotNull { it.undoToken }
+        val batchUndo = when {
+            undoTokens.isEmpty() -> null
+            undoTokens.size == 1 -> undoTokens.first()
+            else -> UndoToken.BatchUndo(undoTokens)
+        }
+
         return AiExecutionSummary(
             results = results,
             syncedToPeer = syncedToPeer,
             syncStatusMessage = syncStatusMessage,
+            batchUndoToken = batchUndo,
         )
     }
 
@@ -326,6 +335,7 @@ class AiOperationExecutor @Inject constructor(
             message = "已创建「${created.title}」",
             createdTaskId = created.id,
             affectedTaskId = created.id,
+            undoToken = UndoToken.TaskCreateUndo(taskId = created.id),
         )
     }
 
@@ -403,9 +413,9 @@ class AiOperationExecutor @Inject constructor(
 
         val isSkip = op.action.equals("skip", ignoreCase = true)
         val updated = if (isSkip) {
-            todoRepository.markSkipped(target.occurrence.id, nowMs)
+            todoRepository.markSkippedWithUndo(target.occurrence.id, nowMs)
         } else {
-            todoRepository.markDone(target.occurrence.id, nowMs)
+            todoRepository.markDoneWithUndo(target.occurrence.id, nowMs)
         }
 
         return if (updated != null) {
@@ -416,7 +426,8 @@ class AiOperationExecutor @Inject constructor(
                 success = true,
                 message = if (isSkip) "已跳过「${target.task.title}」" else "已完成「${target.task.title}」",
                 affectedTaskId = target.task.id,
-                affectedOccurrenceId = updated.id,
+                affectedOccurrenceId = updated.first.id,
+                undoToken = updated.second,
             )
         } else {
             AiExecutionItemResult(
@@ -436,31 +447,31 @@ class AiOperationExecutor @Inject constructor(
         val zoneId = RecurrenceEngine.safeZoneId(target.task.timezone)
         val explicitIsoMs = op.snoozeUntilIso?.let { parseIsoToEpochMs(it, zoneId) }
 
-        val updated = when {
-            explicitIsoMs != null -> todoRepository.snooze(target.occurrence.id, explicitIsoMs, nowMs)
+        val updatedPair = when {
+            explicitIsoMs != null -> todoRepository.snoozeWithUndo(target.occurrence.id, explicitIsoMs, nowMs)
             op.snoozeMinutes != null && op.snoozeMinutes >= 1 -> {
-                todoRepository.extendMinutes(target.occurrence.id, op.snoozeMinutes, nowMs)
+                todoRepository.snoozeMinutesWithUndo(target.occurrence.id, op.snoozeMinutes, nowMs)
             }
             op.preset.equals("10m", ignoreCase = true) -> {
-                todoRepository.extendMinutes(target.occurrence.id, 10, nowMs)
+                todoRepository.snoozeMinutesWithUndo(target.occurrence.id, 10, nowMs)
             }
             op.preset.equals("1h", ignoreCase = true) -> {
-                todoRepository.extendMinutes(target.occurrence.id, 60, nowMs)
+                todoRepository.snoozeMinutesWithUndo(target.occurrence.id, 60, nowMs)
             }
             op.preset.equals("tonight", ignoreCase = true) -> {
-                todoRepository.snoozeTonight(target.occurrence.id, nowMs, zoneId.id)
+                todoRepository.snoozeTonightWithUndo(target.occurrence.id, nowMs, zoneId.id)
             }
             op.preset.equals("tomorrow_morning", ignoreCase = true) -> {
                 val tomorrowDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().plusDays(1)
                 val tomorrow9Ms = ZonedDateTime.of(tomorrowDate, LocalTime.of(9, 0), zoneId)
                     .toInstant().toEpochMilli()
-                todoRepository.snooze(target.occurrence.id, tomorrow9Ms, nowMs)
+                todoRepository.snoozeWithUndo(target.occurrence.id, tomorrow9Ms, nowMs)
             }
-            else -> todoRepository.extendMinutes(target.occurrence.id, 10, nowMs)
+            else -> todoRepository.snoozeMinutesWithUndo(target.occurrence.id, 10, nowMs)
         }
 
-        return if (updated != null) {
-            val targetStr = updated.snoozeUntilMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) }.orEmpty()
+        return if (updatedPair != null) {
+            val targetStr = updatedPair.first.snoozeUntilMs?.let { TodoFormatting.formatEpochDateTime(it, zoneId) }.orEmpty()
             AiExecutionItemResult(
                 operationId = op.id,
                 kind = op.kind,
@@ -468,7 +479,8 @@ class AiOperationExecutor @Inject constructor(
                 success = true,
                 message = "已将「${target.task.title}」推迟至 $targetStr",
                 affectedTaskId = target.task.id,
-                affectedOccurrenceId = updated.id,
+                affectedOccurrenceId = updatedPair.first.id,
+                undoToken = updatedPair.second,
             )
         } else {
             AiExecutionItemResult(
@@ -543,7 +555,7 @@ class AiOperationExecutor @Inject constructor(
         val target = resolveActiveTask(op.taskId, op.taskTitleHint)
             ?: return unresolvedResult(op, op.taskTitleHint ?: op.taskId)
 
-        todoRepository.softDeleteTask(target.id, nowMs)
+        val token = todoRepository.softDeleteTaskWithUndo(target.id, nowMs)
         return AiExecutionItemResult(
             operationId = op.id,
             kind = op.kind,
@@ -551,6 +563,7 @@ class AiOperationExecutor @Inject constructor(
             success = true,
             message = "已删除「${target.title}」",
             affectedTaskId = target.id,
+            undoToken = token,
         )
     }
 

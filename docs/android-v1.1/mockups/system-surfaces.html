@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>TodoAssistant Android v1.1 · 系统集成界面设计稿</title>
+<style>
+  /* 设计稿使用 docs/ui-design-system.md 的 iOS 语义色，手机内部 UI 采用固定色值以准确表达最终效果 */
+  :root{
+    --c-accent:#007AFF; --c-accent-soft:#E8F2FF; --c-danger:#FF3B30; --c-danger-soft:#FFECEB;
+    --c-warn:#FF9500; --c-warn-soft:#FFF3E0; --c-ok:#34C759; --c-ok-soft:#EAF8EE; --c-ai:#5856D6;
+    --t1:#1C1C1E; --t2:#636366; --t3:#8E8E93; --card:#FFFFFF; --fill:#EFEFF4; --hair:rgba(60,60,67,.12);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font-sans, -apple-system, "PingFang SC","Microsoft YaHei",sans-serif);}
+  h2{font-size:17px;margin:28px 0 6px}
+  h3{font-size:13px;margin:16px 0 8px;opacity:.75;font-weight:600}
+  p.note{font-size:12px;opacity:.7;margin:4px 0 10px;line-height:1.55}
+  .row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+  .cap{font-size:11px;opacity:.7;margin-top:6px;text-align:center}
+  .wall{border-radius:var(--radius,14px);padding:16px;background:linear-gradient(135deg,#3b2a6b 0%,#8a3a6a 45%,#2a3c7a 100%)}
+  .tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+
+  /* ---------- Widgets ---------- */
+  .w{background:rgba(255,255,255,.96);border-radius:22px;padding:12px 14px;color:var(--t1);box-shadow:0 2px 10px rgba(0,0,0,.18)}
+  .w.dark{background:rgba(28,28,30,.96);color:#F5F5F7}
+  .w.dark .sub,.w.dark .meta{color:#98989F}
+  .w-4x2{width:330px;height:158px}.w-4x3{width:330px;height:272px}.w-2x2{width:158px;height:158px}
+  .w-2x1{width:158px;height:72px}.w-1x1{width:72px;height:72px}.w-4x1{width:330px;height:72px}
+  .wh{display:flex;align-items:center;gap:8px}
+  .wh .t{font-weight:700;font-size:15px;line-height:20px}
+  .sub{font-size:11px;color:var(--t2);line-height:15px}
+  .grow{flex:1;min-width:0}
+  .btn-ic{width:30px;height:30px;border-radius:15px;background:var(--c-accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:600;flex:none}
+  .btn-ic.ghost{background:var(--fill);color:var(--c-accent);font-size:14px}
+  .wl{margin-top:8px}
+  .wr{display:flex;align-items:center;gap:9px;padding:5px 0;border-top:.5px solid var(--hair)}
+  .wr:first-child{border-top:none}
+  .ck{width:20px;height:20px;border-radius:10px;border:2px solid var(--c-accent);flex:none}
+  .ck.red{border-color:var(--c-danger)}.ck.orange{border-color:var(--c-warn)}
+  .ck.done{background:var(--c-ok);border-color:var(--c-ok);position:relative}
+  .ck.done:after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+  .ttl{font-size:13px;font-weight:500;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ttl.strike{text-decoration:line-through;color:var(--t3)}
+  .meta{font-size:11px;color:var(--t2);line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta.red{color:var(--c-danger)}.meta.orange{color:#B85C00}
+  .time{font-size:12px;color:var(--t2);flex:none}
+  .time.red{color:var(--c-danger);font-weight:600}
+  .chip{display:inline-block;font-size:10px;padding:1px 6px;border-radius:8px;background:var(--c-danger-soft);color:#C81E1E;margin-left:4px;vertical-align:1px}
+  .chip.o{background:var(--c-warn-soft);color:#B85C00}.chip.b{background:var(--c-accent-soft);color:#005FCC}
+  .more{font-size:11px;color:var(--c-accent);margin-top:2px}
+  .ring{width:46px;height:46px;border-radius:50%;background:conic-gradient(var(--c-warn) 0 72%, #F2E3CC 72% 100%);display:flex;align-items:center;justify-content:center;flex:none}
+  .ring>div{width:36px;height:36px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-size:15px}
+  .ring.red{background:conic-gradient(var(--c-danger) 0 100%,#fff 0)}
+  .big{font-size:26px;font-weight:600;line-height:30px}
+  .big.red{color:var(--c-danger)}
+  .pbtn{flex:1;text-align:center;font-size:12px;font-weight:600;border-radius:12px;padding:7px 0;background:var(--fill);color:var(--c-accent)}
+  .pbtn.p{background:var(--c-accent);color:#fff}.pbtn.r{background:var(--c-danger);color:#fff}
+  .tpl{flex:1;background:var(--fill);border-radius:14px;padding:7px 9px;min-width:0}
+  .tpl .n{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tpl .m{font-size:11px;color:var(--t2)}
+  .bar{height:5px;border-radius:3px;background:#F2E3CC;overflow:hidden;margin-top:6px}.bar>i{display:block;height:100%;width:72%;background:var(--c-warn)}
+
+  /* ---------- Notifications ---------- */
+  .shade{background:#1d1f24;border-radius:var(--radius,14px);padding:14px;display:flex;flex-direction:column;gap:10px}
+  .shade.light{background:#E9E9EE}
+  .n{background:#fff;border-radius:20px;padding:12px 14px;color:var(--t1);width:100%}
+  .nh{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--t2)}
+  .ico{width:18px;height:18px;border-radius:9px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;flex:none;background:var(--c-accent)}
+  .ico.r{background:var(--c-danger)}.ico.o{background:var(--c-warn)}.ico.g{background:#8E8E93}
+  .nt{font-size:14px;font-weight:600;margin-top:5px}
+  .nx{font-size:13px;color:var(--t2);margin-top:2px;line-height:18px}
+  .na{display:flex;gap:8px;margin-top:10px}
+  .na span{flex:1;text-align:center;background:var(--fill);border-radius:14px;font-size:12px;font-weight:600;padding:7px 0;color:var(--t1)}
+  .na span.p{background:var(--c-accent);color:#fff}
+  .na span.r{background:var(--c-danger);color:#fff}
+  .pg{display:flex;align-items:center;gap:8px;margin-top:9px}
+  .pg .track{flex:1;height:6px;border-radius:3px;background:#F2E3CC;position:relative}
+  .pg .track i{position:absolute;left:0;top:0;bottom:0;width:72%;border-radius:3px;background:var(--c-warn)}
+  .tag{font-size:10px;padding:1px 6px;border-radius:6px;background:var(--c-warn-soft);color:#B85C00;font-weight:600}
+  .tag.r{background:var(--c-danger-soft);color:#C81E1E}.tag.b{background:var(--c-accent-soft);color:#005FCC}
+
+  /* ---------- Status bar & island ---------- */
+  .phone-top{background:#111;border-radius:var(--radius,14px);padding:10px 14px 14px;color:#fff;width:340px}
+  .sb{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;height:28px;position:relative}
+  .sb .l{display:flex;gap:6px;align-items:center}
+  .sbchip{display:flex;align-items:center;gap:4px;background:var(--c-warn);color:#fff;border-radius:11px;padding:2px 8px;font-size:12px}
+  .sbchip.r{background:var(--c-danger)}
+  .stat{width:14px;height:14px;border-radius:3px;border:1.6px solid #fff;display:inline-block;opacity:.9}
+  .island{position:absolute;left:50%;transform:translateX(-50%);top:0;height:28px;background:#000;border-radius:14px;display:flex;align-items:center;gap:8px;padding:0 10px;min-width:110px;justify-content:space-between;box-shadow:0 0 0 1px #222}
+  .island .dot{width:16px;height:16px;border-radius:8px;background:var(--c-warn);display:flex;align-items:center;justify-content:center;font-size:10px}
+  .island .dot.r{background:var(--c-danger)}
+  .island .v{font-size:13px;color:var(--c-warn)}.island .v.r{color:#FF6961}
+  .bigisland{margin:10px auto 0;background:#000;border-radius:28px;padding:14px 16px;width:312px}
+  .bigisland .row1{display:flex;align-items:center;gap:10px}
+  .bigisland .ring>div{background:#000;color:#fff}
+  .bigisland .ring{background:conic-gradient(var(--c-warn) 0 72%, #3a2d18 72% 100%)}
+  .bigisland .ring.red{background:conic-gradient(var(--c-danger) 0 100%,#000 0)}
+  .bigisland .bt{display:flex;gap:8px;margin-top:12px}
+  .bigisland .bt span{flex:1;text-align:center;border-radius:16px;padding:8px 0;font-size:13px;font-weight:600;background:#2C2C2E;color:#fff}
+  .bigisland .bt span.p{background:var(--c-warn);color:#fff}.bigisland .bt span.ok{background:var(--c-ok)}
+
+  /* ---------- Lock screen ---------- */
+  .lock{width:220px;height:440px;border-radius:30px;background:linear-gradient(160deg,#20304f,#5a2f5f 60%,#1b2238);color:#fff;padding:14px 10px;position:relative;overflow:hidden}
+  .lock .clock{text-align:center;font-size:52px;font-weight:300;letter-spacing:1px;margin-top:22px;line-height:56px}
+  .lock .date{text-align:center;font-size:12px;opacity:.85}
+  .lock .ln{background:rgba(255,255,255,.18);backdrop-filter:blur(8px);border-radius:16px;padding:8px 10px;margin-top:8px;font-size:11px}
+  .lock .ln b{display:block;font-size:12px;margin:2px 0}
+  .lock .ln .na span{background:rgba(255,255,255,.22);color:#fff;font-size:11px;padding:5px 0}
+  .lock .live{background:rgba(255,255,255,.92);color:var(--t1)}
+  .fsa{width:220px;height:440px;border-radius:30px;background:#000;color:#fff;padding:20px 16px;display:flex;flex-direction:column;align-items:center}
+  .fsa .now{font-size:13px;opacity:.7}
+  .fsa .pulse{width:88px;height:88px;border-radius:44px;background:radial-gradient(circle,#FF453A 0 52%,rgba(255,69,58,.25) 53% 100%);margin:26px 0 16px;display:flex;align-items:center;justify-content:center;font-size:34px}
+  .fsa .tt{font-size:22px;font-weight:700;text-align:center}
+  .fsa .st{font-size:12px;opacity:.7;margin-top:6px;text-align:center}
+  .fsa .nt2{font-size:12px;opacity:.85;margin-top:10px;background:#1C1C1E;border-radius:12px;padding:8px 10px;width:100%}
+  .fsa .slide{margin-top:auto;width:100%;background:#1C1C1E;border-radius:26px;height:52px;display:flex;align-items:center;padding:4px}
+  .fsa .knob{width:44px;height:44px;border-radius:22px;background:var(--c-ok);display:flex;align-items:center;justify-content:center;font-size:20px}
+  .fsa .slide span{flex:1;text-align:center;font-size:13px;opacity:.7}
+  .fsa .sec{display:flex;gap:6px;margin-top:10px;width:100%}
+  .fsa .sec span{flex:1;text-align:center;background:#2C2C2E;border-radius:14px;padding:8px 0;font-size:12px}
+  .legend{font-size:11.5px;line-height:1.6;opacity:.8;margin:6px 0 0;padding-left:18px}
+</style>
+</head>
+<body>
+
+<h2>① 桌面小部件（Glance · 跟随应用 iOS 语义色，浅/深色自适应）</h2>
+<p class="note">统一规则：所有行支持「点标题 → 打开该任务详情」「点圆圈 → 立即勾选（乐观更新，1.2 秒后移出）」；计时读数使用系统 Chronometer 自走秒，不依赖刷新；右上角只保留一个「+」，去掉文字「刷新」按钮。</p>
+<div class="wall">
+  <div class="row">
+    <div>
+      <div class="w w-4x2">
+        <div class="wh">
+          <div class="grow"><div class="t">今天 · 12月1日 周二</div><div class="sub">十月廿三 · <span style="color:#FF3B30">1 逾期</span> · 3 待办</div></div>
+          <div class="btn-ic">+</div>
+        </div>
+        <div class="wl">
+          <div class="wr"><div class="ck red"></div><div class="grow"><div class="ttl">交周报<span class="chip">已催 2/6</span></div></div><div class="time red">昨天 18:00</div></div>
+          <div class="wr"><div class="ck orange"></div><div class="grow"><div class="ttl">洗衣服</div></div><div class="time tnum" style="color:#B85C00">剩 12:34</div></div>
+          <div class="wr"><div class="ck"></div><div class="grow"><div class="ttl">入学答辩排班</div></div><div class="time">15:00</div></div>
+        </div>
+      </div>
+      <div class="cap" style="color:#fff">今日待办 · 4×2（中）</div>
+    </div>
+    <div>
+      <div class="w w-2x2">
+        <div class="wh"><div class="grow"><div class="t" style="font-size:13px">12月1日 周二</div><div class="sub">3 项待办</div></div><div class="btn-ic" style="width:26px;height:26px;font-size:16px">+</div></div>
+        <div style="margin-top:10px;font-size:11px;color:#8E8E93">下一项 · 15:00</div>
+        <div style="font-size:15px;font-weight:600;line-height:19px;margin-top:2px">入学答辩排班</div>
+        <div class="meta" style="margin-top:3px">还有 2 小时 18 分</div>
+        <div style="display:flex;gap:4px;margin-top:9px"><span class="chip" style="margin:0">1 逾期</span><span class="chip o" style="margin:0">1 计时</span></div>
+      </div>
+      <div class="cap" style="color:#fff">今日待办 · 2×2（小）</div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <div>
+      <div class="w w-4x3 dark">
+        <div class="wh">
+          <div class="grow"><div class="t">今天 · 12月1日 周二</div><div class="sub">十月廿三 · 4 待办 · 已完成 2</div></div>
+          <div class="btn-ic">+</div>
+        </div>
+        <div class="wl">
+          <div style="font-size:10px;color:#FF6961;font-weight:600;margin:2px 0 1px">需要处理</div>
+          <div class="wr" style="border:none"><div class="ck red"></div><div class="grow"><div class="ttl">交周报</div><div class="meta red">逾期 · 原定昨天 18:00</div></div></div>
+          <div style="font-size:10px;color:#98989F;font-weight:600;margin:4px 0 1px">今日</div>
+          <div class="wr" style="border:none"><div class="ck"></div><div class="grow"><div class="ttl">入学答辩排班</div><div class="meta">15:00 · 需确认 · 子任务 0/5</div></div></div>
+          <div class="wr" style="border-top:.5px solid rgba(84,84,88,.6)"><div class="ck"></div><div class="grow"><div class="ttl">取快递</div><div class="meta">18:30</div></div></div>
+          <div class="wr" style="border-top:.5px solid rgba(84,84,88,.6)"><div class="ck done"></div><div class="grow"><div class="ttl strike">浇花</div></div><div class="time" style="color:#30D158;font-size:11px">已完成</div></div>
+          <div class="more">还有 2 项 ›</div>
+        </div>
+      </div>
+      <div class="cap" style="color:#fff">今日待办 · 4×3（大，深色）· 勾选后的乐观态</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div>
+        <div class="w w-2x2">
+          <div style="display:flex;align-items:center;gap:8px"><div class="ring"><div>🧺</div></div><div class="grow"><div class="ttl">洗衣服</div><div class="meta">至 19:22 结束</div></div></div>
+          <div class="big tnum" style="margin-top:8px;color:#B85C00">12:34</div>
+          <div style="display:flex;gap:6px;margin-top:8px"><div class="pbtn">+10分</div><div class="pbtn p">完成</div></div>
+        </div>
+        <div class="cap" style="color:#fff">计时 · 2×2（进行中）</div>
+      </div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <div>
+      <div class="w w-4x1" style="display:flex;align-items:center;gap:10px;padding:10px 12px">
+        <div class="ring red" style="width:40px;height:40px"><div style="width:32px;height:32px">⏰</div></div>
+        <div class="grow"><div class="ttl">洗衣服 · 已到点</div><div class="big red tnum" style="font-size:18px;line-height:22px">超时 03:12</div></div>
+        <div class="pbtn r" style="flex:none;padding:7px 14px">完成</div>
+      </div>
+      <div class="cap" style="color:#fff">计时 · 4×1（超时态：红色 + 正向计时）</div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <div>
+      <div class="w w-4x2">
+        <div class="wh"><div class="grow"><div class="t">一键计时</div><div class="sub">点按即开始 · 长按可编辑</div></div><div class="btn-ic ghost">⋯</div></div>
+        <div style="display:flex;gap:6px;margin-top:9px"><div class="tpl"><div class="n">🧺 洗衣服</div><div class="m">45 分钟</div></div><div class="tpl"><div class="n">🍚 煮饭</div><div class="m">30 分钟</div></div></div>
+        <div style="display:flex;gap:6px;margin-top:6px"><div class="tpl"><div class="n">🍅 番茄钟</div><div class="m">25 分钟</div></div><div class="tpl" style="background:var(--c-accent-soft)"><div class="n" style="color:#005FCC">＋ 自定义</div><div class="m" style="color:#005FCC">临时倒计时</div></div></div>
+      </div>
+      <div class="cap" style="color:#fff">计时 · 4×2（空闲：模板宫格）</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;gap:14px;align-items:flex-end">
+        <div><div class="w w-1x1" style="display:flex;align-items:center;justify-content:center;padding:0"><div class="btn-ic" style="width:44px;height:44px;border-radius:22px;font-size:26px">+</div></div><div class="cap" style="color:#fff">快速添加 1×1</div></div>
+      </div>
+      <div><div class="w w-2x1" style="display:flex;align-items:center;gap:8px;padding:10px 12px"><div class="grow" style="background:var(--fill);border-radius:16px;padding:8px 10px;font-size:12px;color:#8E8E93">记一笔…</div><div class="btn-ic" style="background:#5856D6;font-size:14px">🎤</div></div><div class="cap" style="color:#fff">快速添加 2×1（文字 / 语音）</div></div>
+    </div>
+  </div>
+</div>
+
+<h2>② 通知栏通知（按提醒类型区分图标、按钮与常驻行为）</h2>
+<p class="note">每种类型使用独立的单色状态栏小图标与渠道；同时存在 ≥2 条提醒时归入「待办提醒」分组；计时 Live Update 不进分组、始终置顶。</p>
+<div class="shade light">
+  <div class="n">
+    <div class="nh"><div class="ico o">⏱</div>待办助手 · 计时 · <span class="tnum">至 19:22</span><span style="margin-left:auto" class="tag">实时</span></div>
+    <div class="nt">洗衣服</div>
+    <div class="nx tnum">剩余 12:34 · 45 分钟倒计时</div>
+    <div class="pg"><div class="track"><i></i></div><span class="tnum" style="font-size:11px;color:#636366">72%</span></div>
+    <div class="na"><span>+10 分钟</span><span class="p">完成</span></div>
+  </div>
+  <div class="n">
+    <div class="nh"><div class="ico r">⏰</div>待办助手 · 强提醒 · 现在<span style="margin-left:auto" class="tag r">第 1/6 次</span></div>
+    <div class="nt">开会：入学答辩排班</div>
+    <div class="nx">计划 15:00 · 会议室 302 · 子任务 0/5</div>
+    <div class="na"><span class="r">完成</span><span>10 分钟后</span><span>今晚 20:00</span></div>
+  </div>
+  <div class="n">
+    <div class="nh"><div class="ico">✓</div>待办助手 · 需确认 · 10 分钟前<span style="margin-left:auto" class="tag b">第 2/6 次</span></div>
+    <div class="nt">交周报</div>
+    <div class="nx">原定 18:00 · 下次催办 18:20</div>
+    <div class="na"><span class="p">完成</span><span>10 分钟后</span><span>明早 9:00</span></div>
+  </div>
+  <div class="n">
+    <div class="nh"><div class="ico" style="background:#5856D6">!</div>待办助手 · 截止预警 · 09:00</div>
+    <div class="nt">提交学位论文</div>
+    <div class="nx">还有 1 天截止 · 12月2日 18:00</div>
+    <div class="na"><span>知道了</span><span class="p">已完成</span><span>打开</span></div>
+  </div>
+  <div class="n">
+    <div class="nh"><div class="ico g">≡</div>待办助手 · 每日汇总 · 08:30</div>
+    <div class="nt">昨天有 3 项未处理</div>
+    <div class="nx">• 交周报（昨天 18:00）<br>• 取快递（昨天 19:00）<br>• 浇花（昨天 21:00）</div>
+    <div class="na"><span class="p">去处理</span><span>全部推到今晚</span></div>
+  </div>
+</div>
+
+<h2>③ 状态栏 · Live Updates 胶囊 · HyperOS 超级岛</h2>
+<p class="note">双轨实现：标准 Android 16 Live Updates（状态栏胶囊 + 锁屏置顶）为必选；HyperOS 超级岛（焦点通知 param_v2）在检测到协议 ≥3 且获授权时附加，否则自动降级。真机已验证：该机 <code>notification_focus_protocol=3</code>，但本应用的晋升通知在 appops 中有拒绝记录。</p>
+<div class="row">
+  <div>
+    <div class="phone-top">
+      <div class="sb"><div class="l">19:10 <span class="sbchip tnum">⏱ 12:34</span></div><div>5G ▮▮▮ 100</div></div>
+      <div style="font-size:11px;opacity:.6;margin-top:6px">标准 Live Update：状态栏胶囊显示倒计时（自走秒），点按展开到通知卡片</div>
+    </div>
+    <div class="cap">A. 状态栏胶囊（Android 16+）</div>
+  </div>
+  <div>
+    <div class="phone-top">
+      <div class="sb"><div class="l">19:10</div>
+        <div class="island"><div class="dot">⏱</div><div class="v tnum">12:34</div></div>
+        <div>5G 100</div></div>
+      <div class="bigisland">
+        <div class="row1"><div class="ring"><div>🧺</div></div><div class="grow"><div style="font-size:12px;opacity:.6">计时进行中 · 至 19:22</div><div style="font-size:16px;font-weight:600">洗衣服</div></div><div class="tnum" style="font-size:28px;font-weight:600;color:var(--c-warn)">12:34</div></div>
+        <div class="bt"><span>+10 分钟</span><span class="p">完成</span></div>
+      </div>
+    </div>
+    <div class="cap">B. 超级岛：小岛（常驻）+ 大岛（点按展开）</div>
+  </div>
+</div>
+<div class="row" style="margin-top:12px">
+  <div>
+    <div class="phone-top">
+      <div class="sb"><div class="l">19:25</div><div class="island"><div class="dot r">⏰</div><div class="v r tnum">+03:12</div></div><div>100</div></div>
+      <div class="bigisland">
+        <div class="row1"><div class="ring red"><div>🧺</div></div><div class="grow"><div style="font-size:12px;color:#FF6961">已到点 · 超时</div><div style="font-size:16px;font-weight:600">洗衣服</div></div><div class="tnum" style="font-size:26px;font-weight:600;color:#FF6961">+03:12</div></div>
+        <div class="bt"><span>+5 分钟</span><span class="ok">完成</span></div>
+      </div>
+    </div>
+    <div class="cap">C. 计时超时：红色 + 正向计时</div>
+  </div>
+  <div>
+    <div class="phone-top">
+      <div class="sb"><div class="l">15:00</div><div class="island" style="min-width:150px"><div class="dot r">⏰</div><div class="v r" style="font-size:12px;max-width:96px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">入学答辩排班</div></div><div>100</div></div>
+      <div class="bigisland">
+        <div class="row1"><div class="ring red"><div>⏰</div></div><div class="grow"><div style="font-size:12px;color:#FF6961">强提醒 · 第 1/6 次</div><div style="font-size:16px;font-weight:600">入学答辩排班</div></div></div>
+        <div class="bt"><span>10 分钟后</span><span class="ok">完成</span></div>
+      </div>
+    </div>
+    <div class="cap">D. 强提醒响铃中（解锁态，替代横幅）</div>
+  </div>
+</div>
+
+<h2>④ 锁屏</h2>
+<div class="row">
+  <div>
+    <div class="lock">
+      <div style="font-size:11px;display:flex;justify-content:space-between;opacity:.9"><span>中国移动</span><span class="sbchip tnum" style="font-size:10px;padding:1px 6px">⏱ 12:34</span></div>
+      <div class="clock tnum">19:10</div>
+      <div class="date">12月1日 周二 · 十月廿三</div>
+      <div class="ln live"><div class="nh" style="font-size:10px"><div class="ico o" style="width:14px;height:14px;font-size:8px">⏱</div>计时 · 至 19:22</div><b style="color:#1C1C1E">洗衣服 <span class="tnum" style="float:right;color:#B85C00">12:34</span></b><div class="pg" style="margin-top:4px"><div class="track"><i></i></div></div></div>
+      <div class="ln"><div style="opacity:.75;font-size:10px">待办助手 · 需确认</div><b>交周报</b>第 2/6 次 · 原定 18:00<div class="na" style="margin-top:6px"><span>完成</span><span>10分钟后</span></div></div>
+    </div>
+    <div class="cap">A. 锁屏：Live Update 置顶 + 可操作提醒</div>
+  </div>
+  <div>
+    <div class="lock">
+      <div style="font-size:11px;opacity:.9">中国移动</div>
+      <div class="clock tnum">19:10</div>
+      <div class="date">12月1日 周二</div>
+      <div class="ln"><div style="opacity:.75;font-size:10px">待办助手</div><b>2 条待办提醒</b>解锁后查看详情</div>
+      <div class="ln live"><b style="color:#1C1C1E">计时进行中 <span class="tnum" style="float:right;color:#B85C00">12:34</span></b></div>
+    </div>
+    <div class="cap">B. 隐私模式（publicVersion）</div>
+  </div>
+  <div>
+    <div class="fsa">
+      <div class="now tnum">15:00 · 12月1日 周二</div>
+      <div class="pulse">⏰</div>
+      <div class="tt">入学答辩排班</div>
+      <div class="st">计划 15:00 · 强提醒 · 第 1/6 次</div>
+      <div class="nt2">会议室 302，带上排班表。子任务 0/5</div>
+      <div class="slide"><div class="knob">✓</div><span>右滑完成 ›››</span></div>
+      <div class="sec"><span>10 分钟</span><span>1 小时</span><span>今晚</span></div>
+    </div>
+    <div class="cap">C. 全屏强提醒（锁屏）· 60 秒无操作自动稍后</div>
+  </div>
+</div>
+<ul class="legend">
+  <li>颜色语义：蓝 = 普通/需确认；橙 = 计时进行中/稍后；红 = 逾期/强提醒/超时；绿 = 完成；靛 = 智能/截止预警。</li>
+  <li>所有倒计时数字使用等宽数字（tnum），系统侧由 Chronometer / timerInfo 自行走秒，应用不做秒级刷新。</li>
+</ul>
+</body>
+</html>

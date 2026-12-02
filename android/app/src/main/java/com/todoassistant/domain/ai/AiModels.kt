@@ -1,5 +1,6 @@
 package com.todoassistant.domain.ai
 
+import com.todoassistant.data.undo.UndoToken
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.HolidayCalendar
@@ -140,6 +141,7 @@ data class AiExecutionItemResult(
     val affectedTaskId: String? = null,
     val affectedOccurrenceId: String? = null,
     val queryMatches: List<AiQueryMatch> = emptyList(),
+    val undoToken: UndoToken? = null,
 )
 
 data class AiExecutionSummary(
@@ -149,6 +151,7 @@ data class AiExecutionSummary(
     val writeCount: Int = results.count { it.success && it.kind != AiOperationKind.QUERY_TASKS },
     val syncedToPeer: Boolean = false,
     val syncStatusMessage: String? = null,
+    val batchUndoToken: UndoToken? = null,
 )
 
 data class AiConfig(

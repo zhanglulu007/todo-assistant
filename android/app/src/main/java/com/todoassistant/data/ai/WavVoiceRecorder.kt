@@ -96,6 +96,7 @@ class WavVoiceRecorder @Inject constructor(
     private var recordingJob: Job? = null
     private var currentFile: File? = null
     private var totalPcmBytesWritten: Int = 0
+    private var lastStartedAtMs: Long = 0L
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -164,8 +165,11 @@ class WavVoiceRecorder @Inject constructor(
         }
 
         val startMs = System.currentTimeMillis()
+        lastStartedAtMs = startMs
         recordingJob = scope.launch(Dispatchers.IO) {
             var hitAutoLimit = false
+            var heardSpeech = false
+            var silenceStartMs = 0L
             try {
                 BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
                     bos.write(WavHeaderWriter.buildHeader(0))
@@ -194,8 +198,24 @@ class WavVoiceRecorder @Inject constructor(
                             val normalized = ((rms / 12_000.0).toFloat()).coerceIn(0f, 1f)
                             _amplitude.value = normalized
 
-                            val elapsedSec = ((System.currentTimeMillis() - startMs) / 1_000L).toInt()
+                            val nowMs = System.currentTimeMillis()
+                            val elapsedMs = nowMs - startMs
+                            val elapsedSec = (elapsedMs / 1_000L).toInt()
                             _elapsedSeconds.value = elapsedSec.coerceAtMost(MAX_DURATION_SECONDS)
+
+                            // 02 §10: VAD silence auto-stop after 1.5s continuous silence following speech
+                            if (normalized >= VAD_SPEECH_THRESHOLD) {
+                                heardSpeech = true
+                                silenceStartMs = 0L
+                            } else if (heardSpeech && normalized < VAD_SILENCE_THRESHOLD) {
+                                if (silenceStartMs == 0L) {
+                                    silenceStartMs = nowMs
+                                } else if (elapsedMs >= MIN_DURATION_MS && (nowMs - silenceStartMs) >= VAD_SILENCE_STOP_MS) {
+                                    hitAutoLimit = true
+                                    activeFlag.set(false)
+                                    break
+                                }
+                            }
 
                             if (elapsedSec >= MAX_DURATION_SECONDS || totalPcmBytesWritten >= MAX_PCM_BYTES) {
                                 hitAutoLimit = true
@@ -247,6 +267,11 @@ class WavVoiceRecorder @Inject constructor(
         currentFile = null
         _isRecording.value = false
         _amplitude.value = 0f
+        val durationMs = System.currentTimeMillis() - lastStartedAtMs
+        if (durationMs < MIN_DURATION_MS) {
+            runCatching { file?.delete() }
+            return null
+        }
         return file?.takeIf { it.isFile && it.length() > WavHeaderWriter.HEADER_SIZE_BYTES }
     }
 
@@ -283,6 +308,10 @@ class WavVoiceRecorder @Inject constructor(
 
     companion object {
         const val MAX_DURATION_SECONDS = 120
+        const val MIN_DURATION_MS = 600L
+        const val VAD_SILENCE_STOP_MS = 1_500L
+        const val VAD_SPEECH_THRESHOLD = 0.045f
+        const val VAD_SILENCE_THRESHOLD = 0.025f
         // 120s * 16,000 Hz * 2 bytes/sample = 3,840,000 bytes (< 8 MiB limit)
         const val MAX_PCM_BYTES = MAX_DURATION_SECONDS * WavHeaderWriter.BYTE_RATE
     }

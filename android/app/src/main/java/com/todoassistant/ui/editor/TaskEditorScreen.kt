@@ -1,14 +1,12 @@
 package com.todoassistant.ui.editor
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,77 +20,91 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Label
-import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimeInput
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
-import com.todoassistant.domain.RecurrenceEngine
+import com.todoassistant.domain.Tag
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.CreateTagDialog
 import com.todoassistant.ui.components.IosCircularCheckbox
 import com.todoassistant.ui.components.IosGroupedCard
@@ -100,16 +112,43 @@ import com.todoassistant.ui.components.IosInsetDivider
 import com.todoassistant.ui.components.IosNumericStepper
 import com.todoassistant.ui.components.IosSectionHeader
 import com.todoassistant.ui.components.IosSegmentedControl
+import com.todoassistant.ui.components.IosSubPageTopBar
+import com.todoassistant.ui.components.TagPill
 import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.components.TodoMotion
+import com.todoassistant.ui.components.WheelTimePickerSheet
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.ZonedDateTime
+import java.time.temporal.TemporalAdjusters
 
+private val LEAD_PRESET_OPTIONS = listOf(
+    15 to "15 分钟前",
+    60 to "1 小时前",
+    120 to "2 小时前",
+    1440 to "1 天前",
+    4320 to "3 天前",
+)
+
+private val NAG_INTERVAL_PRESETS = listOf(5, 10, 15, 30)
+private val NAG_COUNT_PRESETS = listOf(3, 6, 10)
+
+/**
+ * T-E3 / `02-交互与易用性改造.md` §6.2:
+ * Layered iOS Reminders-style Task Editor:
+ * - Basic: auto-focused Title (inline error only, E-09) + Notes.
+ * - Time: Date switch + quick chips, Time row -> WheelTimePicker, Repeat row -> Repeat Sub-Sheet (E-04),
+ *   Deadline switch -> Lead reminder chips + custom lead dialog (E-06), Past-time inline warning (E-05).
+ * - Alert: Summary row -> Alert Sub-Sheet with inline Full-Screen Intent check for ALARM.
+ * - Organize: Subtasks (inline edit + reorder) & Selected Tags + Tag Picker Sheet.
+ * - Advanced (collapsible): Calendar sync & Timezone (shown only when differing from system).
+ * - Danger (edit mode): Archive (checks unsaved edits, E-08) & Delete (Undo).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskEditorScreen(
@@ -119,15 +158,58 @@ fun TaskEditorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tags by viewModel.availableTags.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val titleFocusRequester = remember { FocusRequester() }
 
     var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var showTimeWheel by remember { mutableStateOf(false) }
+    var showRepeatSheet by remember { mutableStateOf(false) }
+    var showAlertSheet by remember { mutableStateOf(false) }
+    var showTagPickerSheet by remember { mutableStateOf(false) }
     var showCreateTagDialog by remember { mutableStateOf(false) }
+    var showCustomLeadDialog by remember { mutableStateOf(false) }
+    var showAdvancedSection by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var showUnsavedArchiveDialog by remember { mutableStateOf(false) }
     var newSubtaskText by remember { mutableStateOf("") }
+
+    // E-10: Navigate back cleanly if edited task no longer exists
+    LaunchedEffect(state.taskNotFound) {
+        if (state.taskNotFound) onBack()
+    }
+
+    // Auto-focus title on new task creation
+    LaunchedEffect(state.isLoading, state.isEditing) {
+        if (!state.isLoading && !state.isEditing) {
+            runCatching { titleFocusRequester.requestFocus() }
+        }
+    }
+
+    // E-09: Scroll to top & focus title on validation error (no Snackbar!)
+    LaunchedEffect(state.titleErrorEventId) {
+        if (state.titleErrorEventId > 0) {
+            haptics.reject()
+            listState.animateScrollToItem(0)
+            runCatching { titleFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(state.saveErrorEventId) {
+        val msg = state.saveError
+        if (state.saveErrorEventId > 0 && !msg.isNullOrBlank()) {
+            haptics.reject()
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshFullScreenPermission()
+    }
 
     fun handleBackRequest() {
         if (state.hasUnsavedChanges && !state.isSaving) {
@@ -141,47 +223,32 @@ fun TaskEditorScreen(
         showDiscardConfirm = true
     }
 
-    LaunchedEffect(state.errorEventId) {
-        val msg = state.errorMessage
-        if (state.errorEventId > 0 && !msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-        }
+    val today = remember { LocalDate.now() }
+    val selectedTags = remember(tags, state.selectedTagIds) {
+        tags.filter { it.id in state.selectedTagIds }
     }
-
-    val showCalendarSection = state.triggerType != TriggerType.INBOX && state.triggerType != TriggerType.TIMER
+    val systemZoneId = remember { ZoneId.systemDefault().id }
+    val isPastWarning = state.isScheduledInPast()
 
     Scaffold(
         containerColor = colors.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.canvas,
-                    titleContentColor = colors.textPrimary,
-                ),
-                title = {
-                    Text(
-                        text = if (state.isEditing) "编辑待办" else "新建待办",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = ::handleBackRequest) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            IosSubPageTopBar(
+                title = if (state.isEditing) "编辑待办" else "新建待办",
+                parentLabel = "取消",
+                onBack = ::handleBackRequest,
                 actions = {
                     Button(
                         onClick = { viewModel.save(onSuccess = onBack) },
                         enabled = !state.isSaving && !state.isLoading,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accent,
-                            contentColor = Color.White,
+                            contentColor = colors.onAccent,
                         ),
-                        modifier = Modifier.padding(end = 12.dp),
+                        modifier = Modifier.padding(end = 6.dp),
                     ) {
                         Text(if (state.isSaving) "保存中…" else "保存")
                     }
@@ -202,6 +269,7 @@ fun TaskEditorScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -209,17 +277,17 @@ fun TaskEditorScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Basic Info Grouped Card
-            item(key = "basic_info") {
+            // 1. Basic Info Card
+            item(key = "basic") {
                 IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = state.title,
                             onValueChange = viewModel::updateTitle,
-                            label = { Text("待办标题 *") },
-                            placeholder = { Text("例如：周五交周报 / 换床单 / 妈妈农历生日") },
-                            isError = state.errorMessage != null,
-                            supportingText = state.errorMessage?.let { msg -> { Text(msg) } },
+                            label = { Text("标题") },
+                            placeholder = { Text("例如：交周报 / 换床单 / 妈妈生日") },
+                            isError = state.titleError != null,
+                            supportingText = state.titleError?.let { msg -> { Text(msg) } },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -229,10 +297,10 @@ fun TaskEditorScreen(
                                 focusedBorderColor = colors.accent,
                             ),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(titleFocusRequester),
                         )
                         OutlinedTextField(
                             value = state.notes,
@@ -253,225 +321,322 @@ fun TaskEditorScreen(
                 }
             }
 
-            // 2. Trigger Type Selector
-            item(key = "trigger_type") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "提醒类型")
+            // 2. Time & Schedule Card (Layered iOS Reminders switches)
+            if (state.isTimerTask) {
+                item(key = "timer_duration") {
                     IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            TriggerType.entries.forEach { type ->
-                                EditorSelectPill(
-                                    label = type.labelZh,
-                                    selected = state.triggerType == type,
-                                    onClick = { viewModel.selectTriggerType(type) },
-                                )
-                            }
+                            Text("倒计时时长", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            IosNumericStepper(
+                                textValue = state.timerMinutesText,
+                                onTextChange = { raw ->
+                                    raw.toIntOrNull()?.let { viewModel.updateTimerMinutes(it) }
+                                },
+                                onDecrement = { viewModel.updateTimerMinutes(state.timerMinutes - 5) },
+                                onIncrement = { viewModel.updateTimerMinutes(state.timerMinutes + 5) },
+                                unitLabel = "分钟",
+                            )
                         }
                     }
                 }
-            }
-
-            // 3. Schedule Details Card (animated smoothly on trigger type switch)
-            item(key = "schedule_config") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "时间与周期")
-                    IosGroupedCard(
-                        modifier = Modifier.animateContentSize(TodoMotion.smoothTween(260)),
-                        contentPadding = PaddingValues(16.dp),
-                    ) {
-                        AnimatedContent(
-                            targetState = state.triggerType,
-                            transitionSpec = {
-                                fadeIn(TodoMotion.smoothTween(200)) togetherWith fadeOut(TodoMotion.smoothTween(140))
-                            },
-                            label = "schedule_section",
-                        ) { triggerType ->
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                when (triggerType) {
-                                    TriggerType.ONCE -> OnceScheduleSection(
-                                        state = state,
-                                        onPickDate = { showDatePicker = true },
-                                        onPickTime = { showTimePicker = true },
-                                        onQuickPreset = viewModel::applyQuickPreset,
-                                    )
-
-                                    TriggerType.RRULE -> RruleScheduleSection(
-                                        state = state,
-                                        onPickDate = { showDatePicker = true },
-                                        onPickTime = { showTimePicker = true },
-                                        onSelectFreq = viewModel::updateRruleFrequency,
-                                        onUpdateIntervalText = viewModel::updateRruleIntervalText,
-                                        onUpdateInterval = viewModel::updateRruleInterval,
-                                        onToggleWeekday = viewModel::toggleRruleWeekday,
-                                        onUpdateMonthDayText = viewModel::updateRruleMonthDayText,
-                                        onUpdateMonthDay = viewModel::updateRruleMonthDay,
-                                        onUpdateCountText = viewModel::updateRruleCountText,
-                                    )
-
-                                    TriggerType.INTERVAL -> IntervalScheduleSection(
-                                        state = state,
-                                        onPickDate = { showDatePicker = true },
-                                        onPickTime = { showTimePicker = true },
-                                        onUpdateIntervalDaysText = viewModel::updateIntervalDaysText,
-                                        onUpdateIntervalDays = viewModel::updateIntervalDays,
-                                    )
-
-                                    TriggerType.TIMER -> TimerScheduleSection(
-                                        state = state,
-                                        onUpdateTimerMinutesText = viewModel::updateTimerMinutesText,
-                                        onUpdateTimerMinutes = viewModel::updateTimerMinutes,
-                                    )
-
-                                    TriggerType.DEADLINE -> DeadlineScheduleSection(
-                                        state = state,
-                                        onPickDate = { showDatePicker = true },
-                                        onPickTime = { showTimePicker = true },
-                                        onToggleLead = viewModel::toggleLeadReminder,
-                                    )
-
-                                    TriggerType.LUNAR -> LunarScheduleSection(
-                                        state = state,
-                                        onSelectMonth = viewModel::updateLunarMonth,
-                                        onSelectDay = viewModel::updateLunarDay,
-                                        onToggleLeap = viewModel::updateLunarIsLeap,
-                                        onPickTime = { showTimePicker = true },
-                                    )
-
-                                    TriggerType.WORKDAY -> WorkdayScheduleSection(
-                                        state = state,
-                                        onPickTime = { showTimePicker = true },
-                                    )
-
-                                    TriggerType.INBOX -> {
+            } else {
+                item(key = "time_schedule") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosSectionHeader(title = "时间与重复")
+                        IosGroupedCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                            // Date Toggle Row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text("日期与时间", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
                                         Text(
-                                            text = "收件箱待办不设定提醒时间，不会触发闹钟，可随时在「全部」中筛选整理。",
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            text = if (state.dateEnabled) {
+                                                if (state.repeatPreset == RepeatPresetKind.INTERVAL) {
+                                                    "下次提醒：${TodoFormatting.formatSolarHeader(state.date)}"
+                                                } else {
+                                                    TodoFormatting.formatSolarHeader(state.date)
+                                                }
+                                            } else {
+                                                "关闭即放入收件箱，暂不提醒"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary,
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Reminder Policy & Calendar Sync
-            if (state.triggerType != TriggerType.INBOX) {
-                item(key = "ack_and_calendar") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IosSectionHeader(title = "提醒强度与集成")
-                        IosGroupedCard(
-                            modifier = Modifier.animateContentSize(TodoMotion.smoothTween(240)),
-                            contentPadding = PaddingValues(16.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(
-                                    text = "提醒确认方式",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.textPrimary,
-                                )
-                                IosSegmentedControl(
-                                    options = AckMode.entries,
-                                    selectedOption = state.ackMode,
-                                    onSelect = viewModel::selectAckMode,
-                                    labelProvider = { it.labelZh },
-                                )
-                                Text(
-                                    text = when (state.ackMode) {
-                                        AckMode.NOTIFY -> "到点发送一次提醒通知，不重复追提醒。"
-                                        AckMode.CONFIRM -> "未点「完成」或「稍后」时按间隔持续追提醒，确保不漏。"
-                                        AckMode.ALARM -> "到点弹出全屏强提醒并响铃震动，未确认将按间隔重复提醒。"
+                                Switch(
+                                    checked = state.dateEnabled,
+                                    onCheckedChange = {
+                                        haptics.segmentTick()
+                                        viewModel.setDateEnabled(it)
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
                                 )
+                            }
 
-                                AnimatedVisibility(visible = state.ackMode != AckMode.NOTIFY) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = colors.inputFill,
-                                        modifier = Modifier.fillMaxWidth(),
+                            AnimatedVisibility(
+                                visible = state.dateEnabled,
+                                enter = expandVertically(TodoMotion.smoothTween(200)) + fadeIn(),
+                                exit = shrinkVertically(TodoMotion.smoothTween(160)) + fadeOut(),
+                            ) {
+                                Column {
+                                    // Quick Date Chips
+                                    FlowRow(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        val nextWeekend = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY))
+                                        val nextMonday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+                                        EditorDateChip("今天", state.date == today) {
+                                            haptics.segmentTick()
+                                            viewModel.updateDate(today)
+                                        }
+                                        EditorDateChip("明天", state.date == today.plusDays(1)) {
+                                            haptics.segmentTick()
+                                            viewModel.updateDate(today.plusDays(1))
+                                        }
+                                        EditorDateChip("周末", state.date == nextWeekend) {
+                                            haptics.segmentTick()
+                                            viewModel.updateDate(nextWeekend)
+                                        }
+                                        EditorDateChip("下周一", state.date == nextMonday) {
+                                            haptics.segmentTick()
+                                            viewModel.updateDate(nextMonday)
+                                        }
+                                        EditorDateChip("选日期…", false) {
+                                            showDatePicker = true
+                                        }
+                                    }
+
+                                    IosInsetDivider(startIndent = 42.dp)
+
+                                    // Time Row -> WheelTimePickerSheet
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showTimeWheel = true }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
+                                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                            Text("提醒时刻", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                text = "追提醒间隔",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.textSecondary,
+                                                text = String.format(java.util.Locale.US, "%02d:%02d", state.time.hour, state.time.minute),
+                                                style = MaterialTheme.typography.titleMedium.tnumTextStyle(),
+                                                color = colors.accent,
+                                                fontWeight = FontWeight.SemiBold,
                                             )
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                listOf(5, 10, 15, 30).forEach { min ->
-                                                    EditorSelectPill(
-                                                        label = "${min} 分钟",
-                                                        selected = state.nagIntervalMinutes == min,
-                                                        onClick = { viewModel.updateNagInterval(min) },
-                                                    )
-                                                }
-                                            }
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textTertiary)
+                                        }
+                                    }
 
-                                            Text(
-                                                text = "最多提醒次数（含首次）",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.textSecondary,
-                                            )
-                                            FlowRow(
+                                    // E-05: Inline past-time warning + 1-tap fix
+                                    AnimatedVisibility(visible = isPastWarning) {
+                                        Surface(
+                                            color = colors.warningContainer,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                listOf(3 to "3 次", 6 to "6 次", 10 to "10 次", 0 to "不限").forEach { (count, label) ->
-                                                    EditorSelectPill(
-                                                        label = label,
-                                                        selected = state.nagMaxCount == count,
-                                                        onClick = { viewModel.updateNagMaxCount(count) },
-                                                    )
-                                                }
-                                            }
-
-                                            if (state.nagMaxCount == 0) {
+                                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onWarningContainer, modifier = Modifier.size(16.dp))
                                                 Text(
-                                                    text = "自动标记「已错过」宽限时长",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = colors.textSecondary,
+                                                    text = "该时间已过去，保存后将立即提醒",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onWarningContainer,
+                                                    modifier = Modifier.weight(1f),
                                                 )
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                TextButton(
+                                                    onClick = {
+                                                        haptics.contextClick()
+                                                        viewModel.moveToTomorrowSameTime()
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                                 ) {
-                                                    listOf(60 to "60 分钟", 120 to "120 分钟", 0 to "永不自动错过").forEach { (grace, label) ->
-                                                        EditorSelectPill(
-                                                            label = label,
-                                                            selected = state.nagGraceMinutes == grace,
-                                                            onClick = { viewModel.updateNagGrace(grace) },
-                                                        )
+                                                    Text("改到明天", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    IosInsetDivider(startIndent = 42.dp)
+
+                                    // Repeat Row -> Sub-sheet
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showRepeatSheet = true }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Repeat, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                            Text("重复", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = formatRepeatSummary(state),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textTertiary)
+                                        }
+                                    }
+
+                                    IosInsetDivider(startIndent = 42.dp)
+
+                                    // Deadline Switch + Lead Reminder Chips (E-06)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("设为截止日期（提前预警）", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                            Text("到截止前按设定提前量依次提醒", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                        }
+                                        Switch(
+                                            checked = state.deadlineEnabled,
+                                            onCheckedChange = {
+                                                haptics.segmentTick()
+                                                viewModel.setDeadlineEnabled(it)
+                                            },
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = state.deadlineEnabled) {
+                                        Column(
+                                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text("提前提醒点", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                            val allLeadMinutes = (LEAD_PRESET_OPTIONS.map { it.first } + state.leadReminders).distinct().sorted()
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                allLeadMinutes.forEach { mins ->
+                                                    val label = LEAD_PRESET_OPTIONS.firstOrNull { it.first == mins }?.second
+                                                        ?: formatCustomLeadMinutes(mins)
+                                                    val selected = mins in state.leadReminders
+                                                    EditorDateChip(label = label, selected = selected) {
+                                                        haptics.segmentTick()
+                                                        viewModel.toggleLeadReminder(mins)
                                                     }
+                                                }
+                                                EditorDateChip(label = "+ 自定义", selected = false) {
+                                                    showCustomLeadDialog = true
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
 
-                                if (showCalendarSection) {
-                                    IosInsetDivider(startIndent = 0.dp)
-                                    Text(
-                                        text = "系统日历同步",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.textPrimary,
-                                    )
-                                    IosSegmentedControl(
-                                        options = CalendarMode.entries,
-                                        selectedOption = state.calendarMode,
-                                        onSelect = viewModel::selectCalendarMode,
-                                        labelProvider = { it.labelZh },
-                                    )
+            // 3. Alert Row -> Alert Sub-Sheet
+            if (state.derivedTriggerType != TriggerType.INBOX) {
+                item(key = "alert_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosSectionHeader(title = "提醒方式")
+                        IosGroupedCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAlertSheet = true }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    Text("提醒强度", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val alertText = when (state.ackMode) {
+                                        AckMode.NOTIFY -> "仅通知"
+                                        AckMode.CONFIRM -> "需确认 · 每 ${state.nagIntervalMinutes} 分 · ${state.nagMaxCount} 次"
+                                        AckMode.ALARM -> "强提醒 · 每 ${state.nagIntervalMinutes} 分"
+                                    }
+                                    Text(text = alertText, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textTertiary)
+                                }
+                            }
+
+                            // Inline Full-Screen Intent permission warning when ALARM is selected (02 §3.2)
+                            AnimatedVisibility(visible = state.ackMode == AckMode.ALARM && !state.canUseFullScreenIntent) {
+                                Surface(
+                                    color = colors.dangerContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onDangerContainer, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "未开启全屏通知权限，锁屏时将退化为普通通知",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onDangerContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                runCatching { context.startActivity(viewModel.createFullScreenIntentSettingsIntent()) }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("去开启", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -479,91 +644,123 @@ fun TaskEditorScreen(
                 }
             }
 
-            // 5. Subtasks Grouped Card
-            item(key = "subtasks") {
+            // 4. Organize: Subtasks (inline edit + reorder) & Compact Tags
+            item(key = "organize_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "子任务", count = state.subtasks.size)
-                    IosGroupedCard {
-                        state.subtasks.forEachIndexed { idx, item ->
-                            if (idx > 0) {
-                                IosInsetDivider(startIndent = 50.dp)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                IosCircularCheckbox(
-                                    checked = item.done,
-                                    onCheckedChange = { viewModel.toggleSubtaskDraft(item.id) },
-                                    contentDescriptionText = item.title,
-                                )
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (item.done) colors.textTertiary else colors.textPrimary,
-                                    textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = { viewModel.removeSubtaskDraft(item.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "删除子任务",
-                                        tint = colors.textTertiary,
-                                        modifier = Modifier.size(18.dp),
+                    IosSectionHeader(title = "整理")
+                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Subtasks
+                            Text("子任务", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                            state.subtasks.forEachIndexed { idx, sub ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IosCircularCheckbox(
+                                        checked = sub.done,
+                                        onCheckedChange = { viewModel.toggleSubtaskDraft(sub.id) },
                                     )
+                                    BasicTextField(
+                                        value = sub.title,
+                                        onValueChange = { viewModel.updateSubtaskTitle(sub.id, it) },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = if (sub.done) colors.textTertiary else colors.textPrimary,
+                                            textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
+                                        ),
+                                        cursorBrush = SolidColor(colors.accent),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (state.subtasks.size > 1) {
+                                        IconButton(
+                                            onClick = { viewModel.moveSubtask(sub.id, -1) },
+                                            enabled = idx > 0,
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "上移", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.moveSubtask(sub.id, 1) },
+                                            enabled = idx < state.subtasks.lastIndex,
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.removeSubtaskDraft(sub.id) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "移除子任务", tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
-                        }
-                        if (state.subtasks.isNotEmpty()) {
-                            IosInsetDivider(startIndent = 16.dp)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = newSubtaskText,
-                                onValueChange = { newSubtaskText = it },
-                                placeholder = { Text("添加子任务…") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    unfocusedContainerColor = colors.inputFill,
-                                    focusedContainerColor = colors.inputFill,
-                                    unfocusedBorderColor = Color.Transparent,
-                                    focusedBorderColor = colors.accent,
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = newSubtaskText,
+                                    onValueChange = { newSubtaskText = it },
+                                    placeholder = { Text("添加子任务…", color = colors.textTertiary) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        unfocusedContainerColor = colors.inputFill,
+                                        focusedContainerColor = colors.inputFill,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        focusedBorderColor = colors.accent,
+                                    ),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (newSubtaskText.isNotBlank()) {
+                                                viewModel.addSubtask(newSubtaskText)
+                                                newSubtaskText = ""
+                                            }
+                                        },
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilledTonalButton(
+                                    onClick = {
                                         if (newSubtaskText.isNotBlank()) {
+                                            haptics.contextClick()
                                             viewModel.addSubtask(newSubtaskText)
                                             newSubtaskText = ""
                                         }
                                     },
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Surface(
-                                onClick = {
-                                    if (newSubtaskText.isNotBlank()) {
-                                        viewModel.addSubtask(newSubtaskText)
-                                        newSubtaskText = ""
-                                    }
-                                },
-                                enabled = newSubtaskText.isNotBlank(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (newSubtaskText.isNotBlank()) colors.accent else colors.inputFill,
-                                contentColor = if (newSubtaskText.isNotBlank()) Color.White else colors.textDisabled,
-                                modifier = Modifier.size(48.dp),
+                                    enabled = newSubtaskText.isNotBlank(),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "添加子任务", modifier = Modifier.size(18.dp))
+                                }
+                            }
+
+                            IosInsetDivider(startIndent = 0.dp)
+
+                            // Compact Tags (only shows selected tags + "添加标签" picker button!)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "添加子任务")
+                                Text("标签", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                                TextButton(
+                                    onClick = { showTagPickerSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(if (selectedTags.isEmpty()) "+ 添加标签" else "管理标签", color = colors.accent)
+                                }
+                            }
+                            if (selectedTags.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    selectedTags.forEach { tag -> TagPill(tag) }
                                 }
                             }
                         }
@@ -571,178 +768,249 @@ fun TaskEditorScreen(
                 }
             }
 
-            // 6. Tags Grouped Card
-            item(key = "tags") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "标签")
-                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            tags.forEach { tag ->
-                                val raw = TodoFormatting.parseColorHex(tag.colorHex, colors.accent)
-                                val adapted = TodoFormatting.adaptTagColorForTheme(raw, colors.isDark)
-                                val selected = tag.id in state.selectedTagIds
-                                Surface(
-                                    onClick = { viewModel.toggleTag(tag.id) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (selected) adapted.copy(alpha = if (colors.isDark) 0.28f else 0.16f) else colors.inputFill,
-                                    border = BorderStroke(
-                                        width = if (selected) 1.dp else 0.5.dp,
-                                        color = if (selected) adapted else colors.hairline,
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(adapted),
-                                        )
-                                        Text(
-                                            text = tag.name,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (selected && !colors.isDark) adapted else colors.textPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                            Surface(
-                                onClick = { showCreateTagDialog = true },
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
-                                border = BorderStroke(0.5.dp, colors.divider),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Label,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = "新建标签",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.accent,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7. Edit-mode Danger Zone Grouped Card
-            if (state.isEditing) {
-                item(key = "danger_zone") {
-                    IosGroupedCard {
+            // 5. Collapsible Advanced Section (Calendar & Timezone)
+            if (state.derivedTriggerType != TriggerType.INBOX && state.derivedTriggerType != TriggerType.TIMER) {
+                item(key = "advanced_section") {
+                    IosGroupedCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { viewModel.toggleArchive(onDone = onBack) }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .clickable { showAdvancedSection = !showAdvancedSection }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("高级选项（系统日历）", style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary)
+                            Icon(
+                                imageVector = if (showAdvancedSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textTertiary,
+                            )
+                        }
+                        AnimatedVisibility(visible = showAdvancedSection) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("系统日历同步方式", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                IosSegmentedControl(
+                                    options = CalendarMode.entries,
+                                    selectedOption = state.calendarMode,
+                                    onSelect = viewModel::selectCalendarMode,
+                                    labelProvider = { it.labelZh },
+                                )
+                                if (state.timezone != systemZoneId) {
+                                    Text(
+                                        text = "任务时区：${state.timezone}（当前设备：$systemZoneId）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Danger Zone (Edit mode only — E-08 checks unsaved edits before archiving!)
+            if (state.isEditing) {
+                item(key = "danger_zone") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (state.hasUnsavedChanges) {
+                                    showUnsavedArchiveDialog = true
+                                } else {
+                                    haptics.contextClick()
+                                    viewModel.archiveTask(saveChangesFirst = false, onDone = onBack)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, colors.hairline),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = if (state.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
                                 contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(20.dp),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(17.dp),
                             )
-                            Text(
-                                text = if (state.archived) "取消归档" else "归档此待办",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.textPrimary,
-                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (state.archived) "取消归档" else "归档", color = colors.textSecondary)
                         }
-                        IosInsetDivider(startIndent = 16.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showDeleteConfirm = true }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        OutlinedButton(
+                            onClick = { showDeleteConfirm = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, colors.danger.copy(alpha = 0.35f)),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = colors.danger,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "删除待办",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.danger,
-                            )
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("删除", color = colors.danger)
                         }
                     }
                 }
             }
-
-            item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
 
+    // DatePicker Dialog (blocks past dates on new creation per 02 §6.2)
     if (showDatePicker) {
-        val initialMillis = state.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        val todayUtcStart = remember(today) { today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = state.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    state.isEditing || utcTimeMillis >= todayUtcStart
+            },
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pickerState.selectedDateMillis?.let { millis ->
-                            val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
-                            viewModel.updateDate(picked)
+                        pickerState.selectedDateMillis?.let { ms ->
+                            viewModel.updateDate(Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate())
                         }
                         showDatePicker = false
                     },
                 ) {
-                    Text("确定")
+                    Text("确定", color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) {
-                    Text("取消")
+                    Text("取消", color = colors.textSecondary)
                 }
             },
+            colors = DatePickerDefaults.colors(containerColor = colors.elevatedSurface),
         ) {
-            DatePicker(state = pickerState)
+            DatePicker(
+                state = pickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = colors.elevatedSurface,
+                    selectedDayContainerColor = colors.accent,
+                    selectedDayContentColor = colors.onAccent,
+                    todayDateBorderColor = colors.accent,
+                    todayContentColor = colors.accent,
+                ),
+            )
         }
     }
 
-    if (showTimePicker) {
-        ResponsiveTimePickerDialog(
+    if (showTimeWheel) {
+        WheelTimePickerSheet(
             title = "选择提醒时间",
-            initialHour = state.time.hour,
-            initialMinute = state.time.minute,
-            onDismiss = { showTimePicker = false },
-            onConfirm = { h, m ->
-                viewModel.updateTime(h, m)
-                showTimePicker = false
+            initialTime = state.time,
+            onConfirm = { picked ->
+                showTimeWheel = false
+                viewModel.updateTime(picked)
             },
+            onDismiss = { showTimeWheel = false },
+        )
+    }
+
+    if (showRepeatSheet) {
+        RepeatConfigSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showRepeatSheet = false },
+        )
+    }
+
+    if (showAlertSheet) {
+        AlertConfigSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showAlertSheet = false },
+        )
+    }
+
+    if (showTagPickerSheet) {
+        TagPickerSheet(
+            tags = tags,
+            selectedIds = state.selectedTagIds,
+            onToggleTag = viewModel::toggleTag,
+            onOpenCreateTag = {
+                showTagPickerSheet = false
+                showCreateTagDialog = true
+            },
+            onDismiss = { showTagPickerSheet = false },
         )
     }
 
     if (showCreateTagDialog) {
         CreateTagDialog(
             onDismiss = { showCreateTagDialog = false },
-            onConfirm = { name, hex ->
-                viewModel.createAndSelectTag(name, hex)
+            onConfirm = { name, colorHex ->
                 showCreateTagDialog = false
+                viewModel.createAndSelectTag(name, colorHex)
+            },
+        )
+    }
+
+    if (showCustomLeadDialog) {
+        CustomLeadReminderDialog(
+            onConfirm = { mins ->
+                showCustomLeadDialog = false
+                viewModel.addCustomLeadReminder(mins)
+            },
+            onDismiss = { showCustomLeadDialog = false },
+        )
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            containerColor = colors.elevatedSurface,
+            title = { Text("放弃未保存的改动？", color = colors.textPrimary) },
+            text = { Text("当前编辑内容尚未保存。", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onBack()
+                    },
+                ) {
+                    Text("放弃", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text("继续编辑", color = colors.accent)
+                }
+            },
+        )
+    }
+
+    if (showUnsavedArchiveDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedArchiveDialog = false },
+            containerColor = colors.elevatedSurface,
+            title = { Text("有未保存的改动", color = colors.textPrimary) },
+            text = { Text("要在归档前先保存刚才的修改吗？", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedArchiveDialog = false
+                        viewModel.archiveTask(saveChangesFirst = true, onDone = onBack)
+                    },
+                ) {
+                    Text("保存并归档", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedArchiveDialog = false
+                        viewModel.archiveTask(saveChangesFirst = false, onDone = onBack)
+                    },
+                ) {
+                    Text("仅归档", color = colors.textSecondary)
+                }
             },
         )
     }
@@ -751,128 +1019,526 @@ fun TaskEditorScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = colors.elevatedSurface,
-            title = { Text("删除待办？") },
-            text = { Text("将同时取消该待办尚未触发的所有闹钟提醒。", color = colors.textSecondary) },
+            title = { Text("删除此待办？", color = colors.textPrimary) },
+            text = { Text("删除后可在底部提示中 5 秒内撤销。", color = colors.textSecondary) },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         showDeleteConfirm = false
+                        haptics.reject()
                         viewModel.deleteTask(onDone = onBack)
                     },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.danger,
-                        contentColor = Color.White,
-                    ),
                 ) {
-                    Text("确认删除")
+                    Text("删除", color = colors.danger, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("取消")
-                }
-            },
-        )
-    }
-
-    if (showDiscardConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDiscardConfirm = false },
-            containerColor = colors.elevatedSurface,
-            title = { Text("放弃未保存的改动？") },
-            text = { Text("当前编辑内容尚未保存，返回将会丢失修改。", color = colors.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDiscardConfirm = false
-                        onBack()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.danger,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text("放弃改动")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardConfirm = false }) {
-                    Text("继续编辑")
+                    Text("取消", color = colors.textSecondary)
                 }
             },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ResponsiveTimePickerDialog(
-    title: String,
-    initialHour: Int,
-    initialMinute: Int,
+private fun RepeatConfigSheet(
+    state: TaskEditorUiState,
+    viewModel: TaskEditorViewModel,
     onDismiss: () -> Unit,
-    onConfirm: (hour: Int, minute: Int) -> Unit,
 ) {
     val colors = TodoTheme.colors
-    val timeState = rememberTimePickerState(
-        initialHour = initialHour,
-        initialMinute = initialMinute,
-        is24Hour = true,
-    )
-    var useKeyboardInput by remember { mutableStateOf(false) }
+    val haptics = rememberTodoHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val availablePresets = remember(state.originalUnsupportedRrule) {
+        RepeatPresetKind.entries.filter {
+            it != RepeatPresetKind.CUSTOM_RAW || !state.originalUnsupportedRrule.isNullOrBlank()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.elevatedSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("重复规则", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                TextButton(onClick = onDismiss) {
+                    Text("完成", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (!state.originalUnsupportedRrule.isNullOrBlank() && !state.rruleEditedByUser) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.accentContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "当前保留自定义规则：${TodoFormatting.formatRruleSummary(state.originalUnsupportedRrule)}（${state.originalUnsupportedRrule}）。未改动时将原样保存。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onAccentContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            IosGroupedCard(
+                containerColor = colors.groupedSurface,
+                contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+                availablePresets.forEachIndexed { idx, preset ->
+                    if (idx > 0) IosInsetDivider(startIndent = 48.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.segmentTick()
+                                viewModel.selectRepeatPreset(preset)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = state.repeatPreset == preset,
+                            onClick = {
+                                haptics.segmentTick()
+                                viewModel.selectRepeatPreset(preset)
+                            },
+                        )
+                        Text(text = preset.labelZh, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    }
+                }
+            }
+
+            // Contextual repeat details
+            when (state.repeatPreset) {
+                RepeatPresetKind.DAILY, RepeatPresetKind.WEEKLY, RepeatPresetKind.MONTHLY, RepeatPresetKind.YEARLY -> {
+                    IosGroupedCard(containerColor = colors.groupedSurface, contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("每隔", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                IosNumericStepper(
+                                    textValue = state.rruleIntervalText,
+                                    onTextChange = viewModel::updateRruleIntervalText,
+                                    onDecrement = { viewModel.updateRruleInterval(state.rruleInterval - 1) },
+                                    onIncrement = { viewModel.updateRruleInterval(state.rruleInterval + 1) },
+                                    unitLabel = state.rruleFrequency.unitZh,
+                                )
+                            }
+                            if (state.repeatPreset == RepeatPresetKind.WEEKLY) {
+                                Text("重复星期", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    RruleWeekday.entries.forEach { day ->
+                                        EditorDateChip("周${day.labelZh}", day in state.rruleWeekdays) {
+                                            haptics.segmentTick()
+                                            viewModel.toggleRruleWeekday(day)
+                                        }
+                                    }
+                                }
+                            }
+                            if (state.repeatPreset == RepeatPresetKind.MONTHLY) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    EditorDateChip("每月最后一天", state.rruleMonthDay == -1) {
+                                        haptics.segmentTick()
+                                        viewModel.updateRruleMonthDay(if (state.rruleMonthDay == -1) state.date.dayOfMonth else -1)
+                                    }
+                                    if (state.rruleMonthDay != -1) {
+                                        IosNumericStepper(
+                                            textValue = state.rruleMonthDayText,
+                                            onTextChange = viewModel::updateRruleMonthDayText,
+                                            onDecrement = { viewModel.updateRruleMonthDay(state.rruleMonthDay - 1) },
+                                            onIncrement = { viewModel.updateRruleMonthDay(state.rruleMonthDay + 1) },
+                                            unitLabel = "号",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RepeatPresetKind.INTERVAL -> {
+                    IosGroupedCard(containerColor = colors.groupedSurface, contentPadding = PaddingValues(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("完成后间隔", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("每次完成勾选后，按天数推算下一次", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            }
+                            IosNumericStepper(
+                                textValue = state.intervalDaysText,
+                                onTextChange = viewModel::updateIntervalDaysText,
+                                onDecrement = { viewModel.updateIntervalDays(state.intervalDays - 1) },
+                                onIncrement = { viewModel.updateIntervalDays(state.intervalDays + 1) },
+                                unitLabel = "天",
+                            )
+                        }
+                    }
+                }
+
+                RepeatPresetKind.LUNAR -> {
+                    IosGroupedCard(containerColor = colors.groupedSurface, contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("农历月份", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                IosNumericStepper(
+                                    textValue = state.lunarMonth.toString(),
+                                    onTextChange = { it.toIntOrNull()?.let(viewModel::updateLunarMonth) },
+                                    onDecrement = { viewModel.updateLunarMonth(state.lunarMonth - 1) },
+                                    onIncrement = { viewModel.updateLunarMonth(state.lunarMonth + 1) },
+                                    unitLabel = "月",
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("农历日期", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                IosNumericStepper(
+                                    textValue = state.lunarDay.toString(),
+                                    onTextChange = { it.toIntOrNull()?.let(viewModel::updateLunarDay) },
+                                    onDecrement = { viewModel.updateLunarDay(state.lunarDay - 1) },
+                                    onIncrement = { viewModel.updateLunarDay(state.lunarDay + 1) },
+                                    unitLabel = "日",
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("闰月", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Switch(checked = state.lunarIsLeap, onCheckedChange = viewModel::updateLunarIsLeap)
+                            }
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AlertConfigSheet(
+    state: TaskEditorUiState,
+    viewModel: TaskEditorViewModel,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.elevatedSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("提醒方式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                TextButton(onClick = onDismiss) {
+                    Text("完成", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            IosSegmentedControl(
+                options = AckMode.entries,
+                selectedOption = state.ackMode,
+                onSelect = viewModel::selectAckMode,
+                labelProvider = { it.labelZh },
+            )
+
+            Text(
+                text = when (state.ackMode) {
+                    AckMode.NOTIFY -> "到点发送一次普通通知，不反复催办。"
+                    AckMode.CONFIRM -> "到点提醒后若未标记完成，将按间隔持续催办。"
+                    AckMode.ALARM -> "到点播放闹钟铃声并在锁屏全屏弹出，直到确认或稍后。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+
+            if (state.ackMode != AckMode.NOTIFY) {
+                var showCustomNagCountDialog by remember { mutableStateOf(false) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("催办间隔", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NAG_INTERVAL_PRESETS.forEach { mins ->
+                            EditorDateChip("每 $mins 分钟", state.nagIntervalMinutes == mins) {
+                                haptics.segmentTick()
+                                viewModel.updateNagInterval(mins)
+                            }
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("最多催办次数", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NAG_COUNT_PRESETS.forEach { count ->
+                            EditorDateChip("$count 次", state.nagMaxCount == count) {
+                                haptics.segmentTick()
+                                viewModel.updateNagMaxCount(count)
+                            }
+                        }
+                        EditorDateChip("不限次数", state.nagMaxCount == 0) {
+                            haptics.segmentTick()
+                            viewModel.updateNagMaxCount(0)
+                        }
+                        val isCustomCount = state.nagMaxCount > 0 && state.nagMaxCount !in NAG_COUNT_PRESETS
+                        EditorDateChip(
+                            label = if (isCustomCount) "自定义（${state.nagMaxCount} 次）" else "自定义…",
+                            selected = isCustomCount,
+                        ) {
+                            haptics.segmentTick()
+                            showCustomNagCountDialog = true
+                        }
+                    }
+                }
+                if (showCustomNagCountDialog) {
+                    var customVal by remember(state.nagMaxCount) {
+                        mutableIntStateOf(if (state.nagMaxCount > 0) state.nagMaxCount else 5)
+                    }
+                    var customText by remember(state.nagMaxCount) {
+                        mutableStateOf(customVal.toString())
+                    }
+                    AlertDialog(
+                        onDismissRequest = { showCustomNagCountDialog = false },
+                        containerColor = colors.elevatedSurface,
+                        title = { Text("自定义最多催办次数", color = colors.textPrimary) },
+                        text = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("催办上限（1–30）", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                IosNumericStepper(
+                                    textValue = customText,
+                                    onTextChange = { raw ->
+                                        customText = raw.filter { it.isDigit() }.take(2)
+                                        customText.toIntOrNull()?.let { if (it in 1..30) customVal = it }
+                                    },
+                                    onDecrement = {
+                                        customVal = (customVal - 1).coerceAtLeast(1)
+                                        customText = customVal.toString()
+                                    },
+                                    onIncrement = {
+                                        customVal = (customVal + 1).coerceAtMost(30)
+                                        customText = customVal.toString()
+                                    },
+                                    unitLabel = "次",
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val finalCount = (customText.toIntOrNull() ?: customVal).coerceIn(1, 30)
+                                    viewModel.updateNagMaxCount(finalCount)
+                                    showCustomNagCountDialog = false
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("确定")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showCustomNagCountDialog = false }) {
+                                Text("取消", color = colors.textSecondary)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagPickerSheet(
+    tags: List<Tag>,
+    selectedIds: Set<String>,
+    onToggleTag: (String) -> Unit,
+    onOpenCreateTag: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.elevatedSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("选择标签", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                TextButton(onClick = onOpenCreateTag) {
+                    Text("+ 新建标签", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (tags.isEmpty()) {
+                Text("还没有标签，点击右上角新建。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            } else {
+                IosGroupedCard(containerColor = colors.groupedSurface, contentPadding = PaddingValues(vertical = 4.dp)) {
+                    tags.forEachIndexed { idx, tag ->
+                        if (idx > 0) IosInsetDivider(startIndent = 48.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleTag(tag.id) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = tag.id in selectedIds,
+                                onCheckedChange = { onToggleTag(tag.id) },
+                            )
+                            TagPill(tag)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomLeadReminderDialog(
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    var value by remember { mutableIntStateOf(30) }
+    var text by remember { mutableStateOf("30") }
+    var unit by remember { mutableStateOf("分钟") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.elevatedSurface,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
-                    Icon(
-                        imageVector = if (useKeyboardInput) Icons.Rounded.Schedule else Icons.Rounded.Keyboard,
-                        contentDescription = if (useKeyboardInput) "切换表盘选择" else "切换键盘输入",
-                        tint = colors.accent,
-                    )
-                }
-            }
-        },
+        title = { Text("自定义提前预警", color = colors.textPrimary) },
         text = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (useKeyboardInput) {
-                    TimeInput(state = timeState)
-                } else {
-                    TimePicker(state = timeState)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                IosSegmentedControl(
+                    options = listOf("分钟", "小时", "天"),
+                    selectedOption = unit,
+                    onSelect = { unit = it },
+                    labelProvider = { it },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("提前", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                    IosNumericStepper(
+                        textValue = text,
+                        onTextChange = { raw ->
+                            text = raw
+                            raw.toIntOrNull()?.let { if (it in 1..999) value = it }
+                        },
+                        onDecrement = {
+                            value = (value - 1).coerceAtLeast(1)
+                            text = value.toString()
+                        },
+                        onIncrement = {
+                            value = (value + 1).coerceAtMost(999)
+                            text = value.toString()
+                        },
+                        unitLabel = unit,
+                    )
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(timeState.hour, timeState.minute) },
+                onClick = {
+                    val v = (text.toIntOrNull() ?: value).coerceAtLeast(1)
+                    val totalMinutes = when (unit) {
+                        "小时" -> v * 60
+                        "天" -> v * 1440
+                        else -> v
+                    }
+                    onConfirm(totalMinutes)
+                },
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text("确定")
+                Text("添加")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消")
+                Text("取消", color = colors.textSecondary)
             }
         },
     )
 }
 
 @Composable
-private fun EditorSelectPill(
+private fun EditorDateChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -882,627 +1548,28 @@ private fun EditorSelectPill(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
         color = if (selected) colors.accent else colors.inputFill,
-        contentColor = if (selected) Color.White else colors.textPrimary,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            color = if (selected) colors.onAccent else colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
         )
     }
 }
 
-@Composable
-private fun DateAndTimeRow(
-    date: LocalDate,
-    time: LocalTime,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    dateLabel: String = "日期",
-    timeLabel: String = "时间",
-) {
-    val colors = TodoTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            onClick = onPickDate,
-            shape = RoundedCornerShape(12.dp),
-            color = colors.inputFill,
-            modifier = Modifier.weight(1.3f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = dateLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = TodoFormatting.formatLocalDate(date),
-                        style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        Surface(
-            onClick = onPickTime,
-            shape = RoundedCornerShape(12.dp),
-            color = colors.inputFill,
-            modifier = Modifier.weight(0.9f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "%02d:%02d".format(time.hour, time.minute),
-                        style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
+private fun formatRepeatSummary(state: TaskEditorUiState): String = when (state.repeatPreset) {
+    RepeatPresetKind.NEVER -> "永不"
+    RepeatPresetKind.WORKDAY -> "法定工作日"
+    RepeatPresetKind.LUNAR -> "农历 ${if (state.lunarIsLeap) "闰" else ""}${state.lunarMonth}月${state.lunarDay}日"
+    RepeatPresetKind.INTERVAL -> "完成后每隔 ${state.intervalDays} 天"
+    RepeatPresetKind.CUSTOM_RAW -> TodoFormatting.formatRruleSummary(state.originalUnsupportedRrule)
+    else -> TodoFormatting.formatRruleSummary(state.buildRruleString())
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OnceScheduleSection(
-    state: TaskEditorUiState,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    onQuickPreset: (LocalDate, LocalTime) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    DateAndTimeRow(state.date, state.time, onPickDate, onPickTime)
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val today = LocalDate.now()
-        listOf(
-            "1 小时后" to {
-                val target = ZonedDateTime.now().plusHours(1)
-                onQuickPreset(target.toLocalDate(), LocalTime.of(target.hour, target.minute))
-            },
-            "今晚 20:00" to { onQuickPreset(today, LocalTime.of(20, 0)) },
-            "明天 09:00" to { onQuickPreset(today.plusDays(1), LocalTime.of(9, 0)) },
-        ).forEach { (label, action) ->
-            Surface(
-                onClick = action,
-                shape = RoundedCornerShape(999.dp),
-                color = colors.accentContainer.copy(alpha = 0.7f),
-                contentColor = colors.onAccentContainer,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RruleScheduleSection(
-    state: TaskEditorUiState,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    onSelectFreq: (RruleFrequency) -> Unit,
-    onUpdateIntervalText: (String) -> Unit,
-    onUpdateInterval: (Int) -> Unit,
-    onToggleWeekday: (RruleWeekday) -> Unit,
-    onUpdateMonthDayText: (String) -> Unit,
-    onUpdateMonthDay: (Int) -> Unit,
-    onUpdateCountText: (String) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    DateAndTimeRow(state.date, state.time, onPickDate, onPickTime, dateLabel = "起始")
-
-    IosSegmentedControl(
-        options = RruleFrequency.entries,
-        selectedOption = state.rruleFrequency,
-        onSelect = onSelectFreq,
-        labelProvider = { it.labelZh },
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "重复间隔（${state.rruleFrequency.unitZh}）",
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.textPrimary,
-        )
-        IosNumericStepper(
-            textValue = state.rruleIntervalText,
-            onTextChange = onUpdateIntervalText,
-            onDecrement = { onUpdateInterval(state.rruleInterval - 1) },
-            onIncrement = { onUpdateInterval(state.rruleInterval + 1) },
-            decrementEnabled = state.rruleInterval > 1,
-            incrementEnabled = state.rruleInterval < 99,
-            unitLabel = state.rruleFrequency.unitZh,
-        )
-    }
-
-    if (state.rruleFrequency == RruleFrequency.WEEKLY) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            RruleWeekday.entries.forEach { day ->
-                val selected = day in state.rruleWeekdays
-                Surface(
-                    onClick = { onToggleWeekday(day) },
-                    shape = CircleShape,
-                    color = if (selected) colors.accent else colors.inputFill,
-                    contentColor = if (selected) Color.White else colors.textPrimary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = day.labelZh,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (state.rruleFrequency == RruleFrequency.MONTHLY) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            IosSegmentedControl(
-                options = listOf(false, true),
-                selectedOption = state.rruleMonthDay == -1,
-                onSelect = { isLastDay ->
-                    if (isLastDay) onUpdateMonthDay(-1) else onUpdateMonthDay(state.date.dayOfMonth)
-                },
-                labelProvider = { if (it) "每月最后一天" else "指定日期" },
-            )
-            if (state.rruleMonthDay != -1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "每月第几天",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                    )
-                    IosNumericStepper(
-                        textValue = state.rruleMonthDayText,
-                        onTextChange = onUpdateMonthDayText,
-                        onDecrement = { onUpdateMonthDay(state.rruleMonthDay - 1) },
-                        onIncrement = { onUpdateMonthDay(state.rruleMonthDay + 1) },
-                        decrementEnabled = state.rruleMonthDay > 1,
-                        incrementEnabled = state.rruleMonthDay < 31,
-                        unitLabel = "日",
-                    )
-                }
-            }
-        }
-    }
-
-    OutlinedTextField(
-        value = state.rruleCountText,
-        onValueChange = onUpdateCountText,
-        label = { Text("总次数限制（可选，留空无限重复）") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedContainerColor = colors.inputFill,
-            focusedContainerColor = colors.inputFill,
-            unfocusedBorderColor = Color.Transparent,
-            focusedBorderColor = colors.accent,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    val zone = RecurrenceEngine.safeZoneId(state.timezone)
-    val previewDueMs = ZonedDateTime.of(state.date, state.time, zone).toInstant().toEpochMilli()
-    val humanSummary = TodoFormatting.formatRruleSummary(state.buildRruleString(), previewDueMs, zone)
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = colors.accentContainer.copy(alpha = 0.6f),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = "重复规律：$humanSummary",
-            style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
-            color = colors.onAccentContainer,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun IntervalScheduleSection(
-    state: TaskEditorUiState,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    onUpdateIntervalDaysText: (String) -> Unit,
-    onUpdateIntervalDays: (Int) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    Text(
-        text = "每次标记完成后，自动顺延指定天数生成下一次提醒（如换床单、浇花、换滤芯）。",
-        style = MaterialTheme.typography.bodySmall,
-        color = colors.textSecondary,
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("完成后每隔", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-        IosNumericStepper(
-            textValue = state.intervalDaysText,
-            onTextChange = onUpdateIntervalDaysText,
-            onDecrement = { onUpdateIntervalDays(state.intervalDays - 1) },
-            onIncrement = { onUpdateIntervalDays(state.intervalDays + 1) },
-            decrementEnabled = state.intervalDays > 1,
-            incrementEnabled = state.intervalDays < 365,
-            unitLabel = "天",
-        )
-    }
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        listOf(3, 7, 14, 30).forEach { days ->
-            EditorSelectPill(
-                label = "${days} 天",
-                selected = state.intervalDays == days,
-                onClick = { onUpdateIntervalDays(days) },
-            )
-        }
-    }
-    DateAndTimeRow(state.date, state.time, onPickDate, onPickTime, dateLabel = "首次", timeLabel = "时刻")
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TimerScheduleSection(
-    state: TaskEditorUiState,
-    onUpdateTimerMinutesText: (String) -> Unit,
-    onUpdateTimerMinutes: (Int) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    Text(
-        text = "计时模板不会自动触发，可在「计时」页一键开始倒计时。",
-        style = MaterialTheme.typography.bodySmall,
-        color = colors.textSecondary,
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("倒计时长", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-        IosNumericStepper(
-            textValue = state.timerMinutesText,
-            onTextChange = onUpdateTimerMinutesText,
-            onDecrement = { onUpdateTimerMinutes(state.timerMinutes - 5) },
-            onIncrement = { onUpdateTimerMinutes(state.timerMinutes + 5) },
-            decrementEnabled = state.timerMinutes > 1,
-            incrementEnabled = state.timerMinutes < 1440,
-            unitLabel = "分钟",
-        )
-    }
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        listOf(5, 15, 25, 30, 45, 60).forEach { min ->
-            EditorSelectPill(
-                label = "${min} 分",
-                selected = state.timerMinutes == min,
-                onClick = { onUpdateTimerMinutes(min) },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DeadlineScheduleSection(
-    state: TaskEditorUiState,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    onToggleLead: (Int) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    DateAndTimeRow(state.date, state.time, onPickDate, onPickTime, dateLabel = "截止")
-    Text("提前预警提醒（可多选）", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        listOf(
-            4320 to "提前 3 天",
-            1440 to "提前 1 天",
-            120 to "提前 2 小时",
-            30 to "提前 30 分钟",
-        ).forEach { (minutes, label) ->
-            EditorSelectPill(
-                label = label,
-                selected = minutes in state.leadReminders,
-                onClick = { onToggleLead(minutes) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun LunarScheduleSection(
-    state: TaskEditorUiState,
-    onSelectMonth: (Int) -> Unit,
-    onSelectDay: (Int) -> Unit,
-    onToggleLeap: (Boolean) -> Unit,
-    onPickTime: () -> Unit,
-) {
-    val colors = TodoTheme.colors
-    var showMonthDialog by remember { mutableStateOf(false) }
-    var showDayDialog by remember { mutableStateOf(false) }
-
-    val monthLabel = TodoFormatting.LUNAR_MONTH_NAMES.getOrElse(state.lunarMonth - 1) { "正月" }
-    val dayLabel = TodoFormatting.LUNAR_DAY_NAMES.getOrElse(state.lunarDay - 1) { "初一" }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            onClick = { showMonthDialog = true },
-            shape = RoundedCornerShape(12.dp),
-            color = colors.inputFill,
-            modifier = Modifier.weight(1f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "月份：${if (state.lunarIsLeap) "闰" else ""}$monthLabel",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary,
-                )
-                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-            }
-        }
-        Surface(
-            onClick = { showDayDialog = true },
-            shape = RoundedCornerShape(12.dp),
-            color = colors.inputFill,
-            modifier = Modifier.weight(1f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "日期：$dayLabel",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary,
-                )
-                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("闰月", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-            Text(
-                text = "若当年无此闰月自动回退常规月；小月自动顺延为廿九。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-        }
-        Switch(checked = state.lunarIsLeap, onCheckedChange = onToggleLeap)
-    }
-
-    Surface(
-        onClick = onPickTime,
-        shape = RoundedCornerShape(12.dp),
-        color = colors.inputFill,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(17.dp))
-            Text(
-                text = "提醒时刻 ${"%02d:%02d".format(state.time.hour, state.time.minute)}",
-                style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                color = colors.textPrimary,
-            )
-        }
-    }
-
-    val nextPreview = remember(state.lunarMonth, state.lunarDay, state.lunarIsLeap, state.time, state.timezone) {
-        RecurrenceEngine.previewNextLunarDate(
-            lunarMonth = state.lunarMonth,
-            lunarDay = state.lunarDay,
-            lunarIsLeap = state.lunarIsLeap,
-            timeOfDayMinutes = state.timeOfDayMinutes,
-            timezone = state.timezone,
-            fromMs = System.currentTimeMillis(),
-        )
-    }
-    if (nextPreview != null) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = colors.accentContainer.copy(alpha = 0.6f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "下次公历日期：${TodoFormatting.formatLocalDate(nextPreview.toLocalDate())} ${"%02d:%02d".format(nextPreview.hour, nextPreview.minute)}",
-                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
-                color = colors.onAccentContainer,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
-    }
-
-    if (showMonthDialog) {
-        LunarGridPickerDialog(
-            title = "选择农历月份",
-            labels = TodoFormatting.LUNAR_MONTH_NAMES,
-            selectedIndex = state.lunarMonth - 1,
-            columns = 3,
-            onSelect = { idx ->
-                onSelectMonth(idx + 1)
-                showMonthDialog = false
-            },
-            onDismiss = { showMonthDialog = false },
-        )
-    }
-
-    if (showDayDialog) {
-        LunarGridPickerDialog(
-            title = "选择农历日期",
-            labels = TodoFormatting.LUNAR_DAY_NAMES,
-            selectedIndex = state.lunarDay - 1,
-            columns = 5,
-            onSelect = { idx ->
-                onSelectDay(idx + 1)
-                showDayDialog = false
-            },
-            onDismiss = { showDayDialog = false },
-        )
-    }
-}
-
-@Composable
-private fun LunarGridPickerDialog(
-    title: String,
-    labels: List<String>,
-    selectedIndex: Int,
-    columns: Int,
-    onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = TodoTheme.colors
-    val rows = remember(labels, columns) { labels.withIndex().toList().chunked(columns) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.elevatedSurface,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rows.forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        rowItems.forEach { (idx, label) ->
-                            val isSelected = idx == selectedIndex
-                            Surface(
-                                onClick = { onSelect(idx) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) colors.accent else colors.inputFill,
-                                contentColor = if (isSelected) Color.White else colors.textPrimary,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                )
-                            }
-                        }
-                        repeat(columns - rowItems.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
-            }
-        },
-    )
-}
-
-@Composable
-private fun WorkdayScheduleSection(
-    state: TaskEditorUiState,
-    onPickTime: () -> Unit,
-) {
-    val colors = TodoTheme.colors
-    Surface(
-        onClick = onPickTime,
-        shape = RoundedCornerShape(12.dp),
-        color = colors.inputFill,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = colors.accent, modifier = Modifier.size(17.dp))
-            Text(
-                text = "工作日提醒时刻 ${"%02d:%02d".format(state.time.hour, state.time.minute)}",
-                style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                color = colors.textPrimary,
-            )
-        }
-    }
-    Text(
-        text = "自动跳过法定节假日，包含调休补班日（内置 2026–2027 年放假与调休安排）。",
-        style = MaterialTheme.typography.bodySmall,
-        color = colors.textSecondary,
-    )
+private fun formatCustomLeadMinutes(minutes: Int): String = when {
+    minutes % 1440 == 0 -> "${minutes / 1440} 天前"
+    minutes % 60 == 0 -> "${minutes / 60} 小时前"
+    else -> "$minutes 分钟前"
 }

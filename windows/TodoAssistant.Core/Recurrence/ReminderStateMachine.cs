@@ -37,7 +37,8 @@ public static class ReminderStateMachine
         // 2. Deadline lead reminders before main scheduledAtMs.
         if (task.TriggerType == TriggerType.Deadline &&
             occurrence.ScheduledAtMs.HasValue &&
-            firedAtMs < occurrence.ScheduledAtMs.Value)
+            firedAtMs < occurrence.ScheduledAtMs.Value &&
+            occurrence.State == OccurrenceState.Pending)
         {
             long dueAtMs = occurrence.ScheduledAtMs.Value;
             IReadOnlyList<int> allLeads = task.GetLeadReminders();
@@ -49,7 +50,6 @@ public static class ReminderStateMachine
                 long leadFireMs = dueAtMs - leadMin * MinuteMs;
                 if (leadFireMs <= firedAtMs && firedSet.Add(leadMin))
                 {
-                    // Prefer the closest (smallest minutes before due) lead offset among newly triggered leads.
                     if (latestFiredLeadMinutes is null || leadMin < latestFiredLeadMinutes.Value)
                     {
                         latestFiredLeadMinutes = leadMin;
@@ -57,32 +57,86 @@ public static class ReminderStateMachine
                 }
             }
 
-            // Compute next unfired fire time in ascending timeline (ultimately dueAtMs).
-            long nextFireAtMs = dueAtMs;
-            foreach (int leadMin in allLeads.OrderDescending())
+            if (latestFiredLeadMinutes.HasValue)
             {
-                if (!firedSet.Contains(leadMin))
+                long nextFireAtMs = dueAtMs;
+                foreach (int leadMin in allLeads.OrderDescending())
                 {
-                    long candidate = dueAtMs - leadMin * MinuteMs;
-                    if (candidate > firedAtMs)
+                    if (!firedSet.Contains(leadMin))
                     {
-                        nextFireAtMs = candidate;
-                        break;
+                        long candidate = dueAtMs - leadMin * MinuteMs;
+                        if (candidate > firedAtMs)
+                        {
+                            nextFireAtMs = candidate;
+                            break;
+                        }
                     }
                 }
+
+                long? remainingSnooze = occurrence.SnoozeUntilMs.HasValue && occurrence.SnoozeUntilMs.Value > firedAtMs
+                    ? occurrence.SnoozeUntilMs.Value
+                    : null;
+                if (remainingSnooze.HasValue && remainingSnooze.Value < nextFireAtMs)
+                {
+                    nextFireAtMs = remainingSnooze.Value;
+                }
+
+                next.SetFiredLeadIndices(firedSet);
+                next.State = OccurrenceState.Pending;
+                next.SnoozeUntilMs = remainingSnooze;
+                next.LastFiredAtMs = firedAtMs;
+                next.NextFireAtMs = nextFireAtMs;
+
+                return new FireTransitionResult(
+                    Updated: next,
+                    ShouldNotify: true,
+                    IsLeadReminder: true,
+                    LeadMinutesFired: latestFiredLeadMinutes,
+                    LogAction: ActionLogType.Fire);
             }
 
-            next.SetFiredLeadIndices(firedSet);
-            next.State = OccurrenceState.Pending;
-            next.LastFiredAtMs = firedAtMs;
-            next.NextFireAtMs = nextFireAtMs;
+            // R-01: Snoozed pre-due deadline lead firing before scheduledAtMs.
+            if (occurrence.SnoozeUntilMs.HasValue && firedAtMs >= occurrence.SnoozeUntilMs.Value)
+            {
+                long nextFireAtMs = dueAtMs;
+                foreach (int leadMin in allLeads.OrderDescending())
+                {
+                    if (!firedSet.Contains(leadMin))
+                    {
+                        long candidate = dueAtMs - leadMin * MinuteMs;
+                        if (candidate > firedAtMs)
+                        {
+                            nextFireAtMs = candidate;
+                            break;
+                        }
+                    }
+                }
 
-            return new FireTransitionResult(
-                Updated: next,
-                ShouldNotify: true,
-                IsLeadReminder: true,
-                LeadMinutesFired: latestFiredLeadMinutes,
-                LogAction: ActionLogType.Fire);
+                next.State = OccurrenceState.Pending;
+                next.SnoozeUntilMs = null;
+                next.LastFiredAtMs = firedAtMs;
+                next.NextFireAtMs = nextFireAtMs;
+
+                return new FireTransitionResult(
+                    Updated: next,
+                    ShouldNotify: true,
+                    IsLeadReminder: true,
+                    LeadMinutesFired: null,
+                    LogAction: ActionLogType.Fire);
+            }
+
+            // Spurious early wake before scheduledAtMs.
+            long? nextLeadOrDue = ComputeInitialNextFireAt(task, dueAtMs, firedAtMs, firedSet);
+            long? pendingSnooze = occurrence.SnoozeUntilMs.HasValue && occurrence.SnoozeUntilMs.Value > firedAtMs
+                ? occurrence.SnoozeUntilMs.Value
+                : null;
+            long earliest = nextLeadOrDue ?? dueAtMs;
+            if (pendingSnooze.HasValue && pendingSnooze.Value < earliest)
+            {
+                earliest = pendingSnooze.Value;
+            }
+            next.NextFireAtMs = earliest;
+            return new FireTransitionResult(next, false, false, null, null);
         }
 
         // 3. Main due fire, snooze fire, or nag repeat.
@@ -90,6 +144,16 @@ public static class ReminderStateMachine
 
         if (task.AckMode == AckMode.Notify)
         {
+            if (task.TriggerType == TriggerType.Timer)
+            {
+                // Decision D3: NOTIFY timer auto-completes on due.
+                next.State = OccurrenceState.Done;
+                next.NagCount = occurrence.NagCount + 1;
+                next.CompletedAtMs = firedAtMs;
+                next.SnoozeUntilMs = null;
+                next.NextFireAtMs = null;
+                return new FireTransitionResult(next, true, false, null, ActionLogType.Done);
+            }
             next.State = OccurrenceState.Fired;
             next.NagCount = occurrence.NagCount + 1;
             next.SnoozeUntilMs = null;
@@ -134,15 +198,49 @@ public static class ReminderStateMachine
         return new FireTransitionResult(next, true, false, null, ActionLogType.Fire);
     }
 
-    public static OccurrenceTransitionResult OnSnooze(Occurrence occurrence, long snoozeUntilMs, long nowMs)
+    public static OccurrenceTransitionResult OnSnooze(Occurrence occurrence, long snoozeUntilMs, long nowMs) =>
+        OnSnooze(occurrence, null, snoozeUntilMs, nowMs);
+
+    public static OccurrenceTransitionResult OnSnooze(Occurrence occurrence, TaskItem? task, long snoozeUntilMs, long nowMs)
     {
         ArgumentNullException.ThrowIfNull(occurrence);
 
         Occurrence next = occurrence.Clone();
+        if (task is not null &&
+            task.TriggerType == TriggerType.Deadline &&
+            occurrence.ScheduledAtMs.HasValue &&
+            snoozeUntilMs < occurrence.ScheduledAtMs.Value &&
+            occurrence.State == OccurrenceState.Pending)
+        {
+            long dueAtMs = occurrence.ScheduledAtMs.Value;
+            IReadOnlyList<int> allLeads = task.GetLeadReminders();
+            var firedSet = new HashSet<int>(occurrence.GetFiredLeadIndices());
+            long nextFire = Math.Min(snoozeUntilMs, dueAtMs);
+            foreach (int leadMin in allLeads)
+            {
+                if (!firedSet.Contains(leadMin))
+                {
+                    long candidate = dueAtMs - leadMin * MinuteMs;
+                    if (candidate > nowMs && candidate < nextFire)
+                    {
+                        nextFire = candidate;
+                    }
+                }
+            }
+
+            next.State = OccurrenceState.Pending;
+            next.SnoozeUntilMs = snoozeUntilMs;
+            next.NextFireAtMs = nextFire;
+            next.CompletedAtMs = null;
+            next.UpdatedAtMs = nowMs;
+            return new OccurrenceTransitionResult(next, ActionLogType.Snooze);
+        }
+
         next.State = OccurrenceState.Snoozed;
         next.SnoozeUntilMs = snoozeUntilMs;
         next.NextFireAtMs = snoozeUntilMs;
         next.NagCount = 0; // Fresh nag cycle after snooze expires.
+        next.CompletedAtMs = null;
         next.UpdatedAtMs = nowMs;
 
         return new OccurrenceTransitionResult(next, ActionLogType.Snooze);

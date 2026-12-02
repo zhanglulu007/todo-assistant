@@ -7,27 +7,41 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import com.todoassistant.MainActivity
+import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.local.OccurrenceDao
 import com.todoassistant.data.local.TaskDao
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.Occurrence
+import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.reminder.notify.DigestNotifier
+import com.todoassistant.reminder.notify.NotificationIds
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
- * Production exact alarm scheduler using `AlarmManager.setAlarmClock` + pre-armed backup alarm
- * for `confirm` and `alarm` occurrences per `spec/recurrence.md` §4.
+ * Production alarm scheduler implementing v1.1 tiered scheduling (Decision D4 / T-B5)
+ * and boot/freeze catch-up consolidation (N8 / R-10):
+ * - Primary ALARM & primary CONFIRM main trigger -> `setAlarmClock` (highest reliability)
+ * - NOTIFY, deadline lead warnings, ALL backup alarms, and subsequent nag relays -> `setExactAndAllowWhileIdle`
+ * - If >= 3 overdue pending alarms accumulated after reboot/freeze, advance older ones in batch and
+ *   post a single Catch-up Digest (N8) instead of storming notifications.
  */
 @Singleton
 class OccurrenceAlarmScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val occurrenceDao: OccurrenceDao,
     private val taskDao: TaskDao,
+    private val digestNotifier: DigestNotifier,
+    private val todoRepositoryProvider: Provider<TodoRepository>,
+    private val preferencesRepositoryProvider: Provider<DevicePreferencesRepository>,
 ) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
 
@@ -42,15 +56,62 @@ class OccurrenceAlarmScheduler @Inject constructor(
         val taskMap = taskDao.getByIds(candidates.map { it.taskId }.distinct())
             .associate { it.id to it.toDomain() }
 
-        var scheduled = 0
-        for (entity in candidates) {
+        val validPairs = candidates.mapNotNull { entity ->
             val occ = entity.toDomain()
-            val task = taskMap[occ.taskId] ?: continue
-            if (task.deleted || task.archived) continue
+            val task = taskMap[occ.taskId] ?: return@mapNotNull null
+            if (task.deleted || task.archived || occ.nextFireAtMs == null) return@mapNotNull null
+            OccurrenceWithTask(occurrence = occ, task = task)
+        }
+
+        // N8 / R-10: Detect catch-up storm (>= 3 overdue reminders older than 60s).
+        val overdueStorm = validPairs.filter { item ->
+            val nf = item.occurrence.nextFireAtMs ?: Long.MAX_VALUE
+            nf < nowMs - CATCHUP_OVERDUE_THRESHOLD_MS && item.task.triggerType != TriggerType.TIMER
+        }
+
+        val suppressedByBatchIds = HashSet<String>()
+        if (overdueStorm.size >= CATCHUP_BATCH_MIN_COUNT) {
+            // Keep only the single latest ALARM or CONFIRM item to ring normally; batch the rest.
+            val latestUrgent = overdueStorm
+                .filter { it.task.ackMode == AckMode.ALARM || it.task.ackMode == AckMode.CONFIRM }
+                .maxByOrNull { it.occurrence.nextFireAtMs ?: 0L }
+
+            val toBatch = overdueStorm.filter { it.occurrence.id != latestUrgent?.occurrence?.id }
+            val repo = todoRepositoryProvider.get()
+            val quietPolicy = preferencesRepositoryProvider.get().getQuietHoursPolicy()
+            val localTz = ZoneId.systemDefault().id
+
+            for (item in toBatch) {
+                suppressedByBatchIds.add(item.occurrence.id)
+                runCatching {
+                    val res = repo.processFire(
+                        occurrenceId = item.occurrence.id,
+                        firedAtMs = nowMs,
+                        quietHoursPolicy = quietPolicy,
+                        localTimezone = localTz,
+                    )
+                    if (res is com.todoassistant.data.FireProcessingResult.Handled &&
+                        res.occurrence.nextFireAtMs != null
+                    ) {
+                        scheduleOccurrenceAlarms(res.occurrence, res.task)
+                    } else {
+                        cancelAlarmsOnly(item.occurrence.id)
+                    }
+                }
+            }
+            if (toBatch.isNotEmpty()) {
+                digestNotifier.showCatchupSummary(toBatch, nowMs)
+            }
+        }
+
+        var scheduled = 0
+        for (item in validPairs) {
+            val occ = item.occurrence
+            if (occ.id in suppressedByBatchIds) continue
             val nextFire = occ.nextFireAtMs ?: continue
             val triggerAt = maxOf(nextFire, nowMs + MIN_OVERDUE_TRIGGER_DELAY_MS)
             runCatching {
-                scheduleOccurrenceAlarms(occ, task, triggerAtOverrideMs = triggerAt)
+                scheduleOccurrenceAlarms(occ, item.task, triggerAtOverrideMs = triggerAt)
                 scheduled += 1
             }.onFailure { err ->
                 Log.e(
@@ -62,7 +123,7 @@ class OccurrenceAlarmScheduler @Inject constructor(
         }
         Log.i(
             AlarmConstants.PROD_LOG_TAG,
-            "SYNC_ALARMS totalCandidates=${candidates.size} scheduled=$scheduled canExact=${alarmManager.canScheduleExactAlarms()}",
+            "SYNC_ALARMS totalCandidates=${validPairs.size} batched=${suppressedByBatchIds.size} scheduled=$scheduled",
         )
         scheduled
     }
@@ -76,6 +137,10 @@ class OccurrenceAlarmScheduler @Inject constructor(
         val nowMs = System.currentTimeMillis()
         val primaryTriggerAt = triggerAtOverrideMs ?: maxOf(nextFire, nowMs + MIN_TRIGGER_DELAY_MS)
 
+        val isEarlyDeadlineLead = task.triggerType == TriggerType.DEADLINE &&
+            occurrence.scheduledAtMs != null &&
+            nextFire < occurrence.scheduledAtMs
+
         val primaryIntent = requireNotNull(
             buildFirePendingIntent(
                 occurrenceId = occurrence.id,
@@ -83,14 +148,22 @@ class OccurrenceAlarmScheduler @Inject constructor(
                 expectedFireAtMs = nextFire,
             ),
         )
-        setAlarmClockSafe(primaryTriggerAt, primaryIntent, occurrence.id, isBackup = false)
 
-        // Pre-armed backup alarm (spec/recurrence.md §4):
-        // Armed for confirm/alarm occurrences on main due / snooze / nag fires (not early deadline leads).
-        val isEarlyDeadlineLead = task.triggerType == TriggerType.DEADLINE &&
-            occurrence.scheduledAtMs != null &&
-            nextFire < occurrence.scheduledAtMs
+        // Decision D4: Only primary (initial) ALARM / CONFIRM main triggers use setAlarmClock;
+        // NOTIFY, deadline leads, nag relays, and backups use setExactAndAllowWhileIdle.
+        val useAlarmClock = shouldUseAlarmClock(
+            ackMode = task.ackMode,
+            isEarlyDeadlineLead = isEarlyDeadlineLead,
+            isBackup = false,
+            nagCount = occurrence.nagCount,
+        )
+        if (useAlarmClock) {
+            setAlarmClockSafe(primaryTriggerAt, primaryIntent, occurrence.id, isBackup = false)
+        } else {
+            setExactIdleSafe(primaryTriggerAt, primaryIntent, occurrence.id, isBackup = false)
+        }
 
+        // Pre-armed backup alarm for CONFIRM / ALARM main triggers (always setExactAndAllowWhileIdle per D4).
         val needsBackup = (task.ackMode == AckMode.CONFIRM || task.ackMode == AckMode.ALARM) &&
             !isEarlyDeadlineLead
 
@@ -104,7 +177,7 @@ class OccurrenceAlarmScheduler @Inject constructor(
                     expectedFireAtMs = nextFire,
                 ),
             )
-            setAlarmClockSafe(backupTriggerAt, backupIntent, occurrence.id, isBackup = true)
+            setExactIdleSafe(backupTriggerAt, backupIntent, occurrence.id, isBackup = true)
         } else {
             cancelPendingIntent(occurrence.id, isBackup = true)
         }
@@ -118,6 +191,7 @@ class OccurrenceAlarmScheduler @Inject constructor(
     fun cancelAlarmsForOccurrence(occurrenceId: String) {
         cancelAlarmsOnly(occurrenceId)
         ReminderNotificationHelper.cancelOccurrenceNotification(context, occurrenceId)
+        AlarmRingerService.dismissOccurrence(context, occurrenceId)
     }
 
     private fun setAlarmClockSafe(
@@ -139,12 +213,37 @@ class OccurrenceAlarmScheduler @Inject constructor(
             alarmManager.setAlarmClock(info, operationIntent)
             Log.i(
                 AlarmConstants.PROD_LOG_TAG,
-                "ALARM_ARMED occId=$occurrenceId backup=$isBackup triggerAt=$triggerAtMs",
+                "ALARM_ARMED api=setAlarmClock occId=$occurrenceId backup=$isBackup triggerAt=$triggerAtMs",
             )
         }.onFailure { err ->
             Log.e(
                 AlarmConstants.PROD_LOG_TAG,
-                "ALARM_ARM_FAILED occId=$occurrenceId backup=$isBackup canExact=${alarmManager.canScheduleExactAlarms()} err=${err.message}",
+                "ALARM_ARM_FAILED api=setAlarmClock occId=$occurrenceId err=${err.message}",
+                err,
+            )
+        }
+    }
+
+    private fun setExactIdleSafe(
+        triggerAtMs: Long,
+        operationIntent: PendingIntent,
+        occurrenceId: String,
+        isBackup: Boolean,
+    ) {
+        runCatching {
+            if (alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, operationIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, operationIntent)
+            }
+            Log.i(
+                AlarmConstants.PROD_LOG_TAG,
+                "ALARM_ARMED api=setExactAndAllowWhileIdle occId=$occurrenceId backup=$isBackup triggerAt=$triggerAtMs",
+            )
+        }.onFailure { err ->
+            Log.e(
+                AlarmConstants.PROD_LOG_TAG,
+                "ALARM_ARM_FAILED api=setExactAndAllowWhileIdle occId=$occurrenceId err=${err.message}",
                 err,
             )
         }
@@ -186,13 +285,28 @@ class OccurrenceAlarmScheduler @Inject constructor(
         private const val SYNC_HORIZON_DAYS = 7L
         private const val MIN_TRIGGER_DELAY_MS = 1_000L
         private const val MIN_OVERDUE_TRIGGER_DELAY_MS = 1_500L
+        private const val CATCHUP_OVERDUE_THRESHOLD_MS = 60_000L
+        private const val CATCHUP_BATCH_MIN_COUNT = 3
 
         private const val PRIMARY_CODE_BASE = 1_000_000
         private const val BACKUP_CODE_BASE = 1_500_000
         private const val CODE_RANGE = 400_000
 
+        /**
+         * Pure helper for Decision D4 tiered scheduling (unit-testable).
+         */
+        fun shouldUseAlarmClock(
+            ackMode: AckMode,
+            isEarlyDeadlineLead: Boolean,
+            isBackup: Boolean,
+            nagCount: Int,
+        ): Boolean = !isBackup &&
+            !isEarlyDeadlineLead &&
+            nagCount == 0 &&
+            (ackMode == AckMode.ALARM || ackMode == AckMode.CONFIRM)
+
         fun requestCodeFor(occurrenceId: String, isBackup: Boolean): Int {
-            val hash = ReminderNotificationHelper.stableHashPositive(occurrenceId) % CODE_RANGE
+            val hash = NotificationIds.stableHashPositive(occurrenceId) % CODE_RANGE
             return (if (isBackup) BACKUP_CODE_BASE else PRIMARY_CODE_BASE) + hash
         }
     }

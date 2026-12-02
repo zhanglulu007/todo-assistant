@@ -86,6 +86,7 @@ import com.todoassistant.sync.LanDiscoveryState
 import com.todoassistant.ui.components.IosBadgePill
 import com.todoassistant.ui.components.IosGroupedCard
 import com.todoassistant.ui.components.IosInsetDivider
+import com.todoassistant.ui.components.IosSubPageTopBar
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
 import kotlinx.coroutines.launch
@@ -93,10 +94,14 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val timeMillisFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
-    .withZone(ZoneId.systemDefault())
-private val timeShortFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-    .withZone(ZoneId.systemDefault())
+private val timeMillisPattern: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
+private val timeShortPattern: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+private fun formatLocalTimeMillis(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(timeMillisPattern)
+
+private fun formatLocalTimeShort(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(timeShortPattern)
 
 @Composable
 fun DiagnosticsScreen(
@@ -117,16 +122,21 @@ fun DiagnosticsScreen(
     val manualEndpoint by viewModel.manualEndpointInput.collectAsStateWithLifecycle()
     val pingState by viewModel.pingState.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
-    val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissions()
     }
 
-    LaunchedEffect(feedbackMessage) {
-        val msg = feedbackMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
-        viewModel.consumeFeedbackMessage()
+    // S-12: Stop mDNS/UDP discovery when leaving foreground to save battery
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.stopLanDiscovery()
+    }
+
+    // S-13: Collect Channel-based feedback events so repeated messages always display
+    LaunchedEffect(viewModel) {
+        viewModel.feedbackEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -143,26 +153,13 @@ fun DiagnosticsScreen(
     Scaffold(
         containerColor = colors.canvas,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.canvas,
-                    titleContentColor = colors.textPrimary,
-                ),
-                title = {
-                    Text(
-                        text = "系统诊断与权限检查",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            IosSubPageTopBar(
+                title = "开发者选项",
+                parentLabel = "设置",
+                onBack = onBack,
                 actions = {
                     IconButton(onClick = { viewModel.refreshPermissions() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新状态")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新状态", tint = colors.accent)
                     }
                 },
             )
@@ -193,6 +190,25 @@ fun DiagnosticsScreen(
                             }
                         },
                     )
+                }
+            }
+
+            // 2. Exact Alarm & Digest Self-Test
+            item(key = "digest_test_card") {
+                IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("测试每日待办汇总通知", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text("立即汇总当前未确认、已错过与昨日逾期事项", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        FilledTonalButton(onClick = viewModel::triggerTestDigest, shape = RoundedCornerShape(10.dp)) {
+                            Text("立即发送")
+                        }
+                    }
                 }
             }
 
@@ -326,7 +342,7 @@ private fun DeviceIdentityCard(
                 }
             }
             Text(
-                text = "当前设备：$deviceName · 进程启动：${timeMillisFormatter.format(Instant.ofEpochMilli(processStartEpochMs))}",
+                text = "当前设备：$deviceName · 进程启动：${formatLocalTimeMillis(processStartEpochMs)}",
                 style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
                 color = colors.textSecondary,
             )
@@ -415,7 +431,7 @@ private fun AlarmDiagnosticControlCard(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accent,
-                        contentColor = Color.White,
+                        contentColor = colors.onAccent,
                     ),
                 ) {
                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -522,8 +538,8 @@ private fun AlarmLogRowCard(
                 )
             }
 
-            val scheduledStr = timeMillisFormatter.format(Instant.ofEpochMilli(log.scheduledAt))
-            val firedStr = log.firedAt?.let { timeMillisFormatter.format(Instant.ofEpochMilli(it)) } ?: "等待触发"
+            val scheduledStr = formatLocalTimeMillis(log.scheduledAt)
+            val firedStr = log.firedAt?.let { formatLocalTimeMillis(it) } ?: "等待触发"
             Text(
                 text = "计划：$scheduledStr  ·  触发：$firedStr",
                 style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
@@ -954,7 +970,7 @@ private fun NetworkEventRow(event: NetworkEvent) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = timeShortFormatter.format(Instant.ofEpochMilli(event.timestampMs)),
+            text = formatLocalTimeShort(event.timestampMs),
             style = MaterialTheme.typography.labelSmall.tnumTextStyle(),
             color = colors.textTertiary,
         )

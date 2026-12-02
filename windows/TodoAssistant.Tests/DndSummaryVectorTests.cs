@@ -15,7 +15,18 @@ public sealed class DndSummaryVectorTests
         int Version,
         List<QuietHoursCase> QuietHoursCases,
         List<SuppressionCase> SuppressionCases,
-        List<DigestScheduleCase> DigestScheduleCases);
+        List<DigestScheduleCase> DigestScheduleCases,
+        List<QuietNagDeferralCase>? QuietNagDeferralCases = null);
+
+    private sealed record QuietNagDeferralCase(
+        string Name,
+        QuietHoursPolicy Policy,
+        string Timezone,
+        string FiredAtIso,
+        string NormalNextFireIso,
+        string AckMode,
+        bool IsLeadReminder,
+        string ExpectDeferredNextFireIso);
 
     private sealed record QuietHoursCase(
         string Name,
@@ -126,6 +137,28 @@ public sealed class DndSummaryVectorTests
 
         Assert.Equal("2026-12-02", QuietHoursEngine.FormatLocalDateIso(ts, "Asia/Shanghai"));
         Assert.Equal("2026-12-01", QuietHoursEngine.FormatLocalDateIso(ts, "UTC"));
+    }
+
+    [Fact]
+    public void QuietNagDeferralVectors_MatchExpected()
+    {
+        List<QuietNagDeferralCase>? cases = LoadDoc().QuietNagDeferralCases;
+        Assert.NotNull(cases);
+        Assert.NotEmpty(cases!);
+        foreach (QuietNagDeferralCase c in cases!)
+        {
+            long firedAtMs = TestVectorPaths.ParseIsoToUtcMs(c.FiredAtIso);
+            long normalNextMs = TestVectorPaths.ParseIsoToUtcMs(c.NormalNextFireIso);
+            long expectedMs = TestVectorPaths.ParseIsoToUtcMs(c.ExpectDeferredNextFireIso);
+            long? actualMs = QuietHoursEngine.ComputeDeferredNextFireMs(
+                firedAtMs,
+                normalNextMs,
+                c.Timezone,
+                EnumWireExtensions.ParseAckMode(c.AckMode),
+                c.IsLeadReminder,
+                c.Policy);
+            Assert.Equal(expectedMs, actualMs);
+        }
     }
 
     [Fact]

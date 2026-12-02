@@ -144,5 +144,117 @@
       "timezone": "Asia/Shanghai",
       "expectedIso": "2026-12-02T09:00:00+08:00"
     }
+  ],
+  "deadlinePreDueSnoozeCases": [
+    {
+      "name": "deadline_lead_snooze_stays_pending_and_preserves_remaining_leads_and_due",
+      "ackMode": "confirm",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 3, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-10T18:00:00+08:00",
+      "leadReminders": [1440, 120],
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-09T18:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-10T16:00:00+08:00"
+        },
+        {
+          "op": "snooze",
+          "atIso": "2026-12-09T18:01:00+08:00",
+          "snoozeUntilIso": "2026-12-09T18:11:00+08:00",
+          "expectNotify": false,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-09T18:11:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-09T18:11:00+08:00",
+          "expectNotify": true,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-10T16:00:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-10T16:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-10T18:00:00+08:00"
+        },
+        {
+          "op": "fire",
+          "atIso": "2026-12-10T18:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-10T18:10:00+08:00"
+        }
+      ]
+    },
+    {
+      "name": "deadline_snooze_later_than_next_lead_picks_earlier_next_lead",
+      "ackMode": "notify",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 3, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-10T18:00:00+08:00",
+      "leadReminders": [1440, 120],
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-09T18:00:00+08:00",
+          "expectNotify": true,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-10T16:00:00+08:00"
+        },
+        {
+          "op": "snooze",
+          "atIso": "2026-12-10T15:30:00+08:00",
+          "snoozeUntilIso": "2026-12-10T17:00:00+08:00",
+          "expectNotify": false,
+          "expectState": "pending",
+          "expectNagCount": 0,
+          "expectNextFireIso": "2026-12-10T16:00:00+08:00"
+        }
+      ]
+    }
+  ],
+  "timerAutoDoneCases": [
+    {
+      "name": "timer_notify_auto_completes_on_due",
+      "ackMode": "notify",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 6, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-01T19:25:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T19:25:00+08:00",
+          "expectNotify": true,
+          "expectState": "done",
+          "expectNagCount": 1,
+          "expectNextFireIso": null
+        }
+      ]
+    },
+    {
+      "name": "timer_confirm_stays_fired_and_nags",
+      "ackMode": "confirm",
+      "nagPolicy": { "intervalMinutes": 10, "maxCount": 6, "graceMinutes": 120 },
+      "scheduledAtIso": "2026-12-01T19:25:00+08:00",
+      "steps": [
+        {
+          "op": "fire",
+          "atIso": "2026-12-01T19:25:00+08:00",
+          "expectNotify": true,
+          "expectState": "fired",
+          "expectNagCount": 1,
+          "expectNextFireIso": "2026-12-01T19:35:00+08:00"
+        }
+      ]
+    }
   ]
 }

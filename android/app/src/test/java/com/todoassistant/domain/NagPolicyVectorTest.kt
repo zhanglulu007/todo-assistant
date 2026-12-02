@@ -14,6 +14,18 @@ class NagPolicyVectorTest {
         val version: Int,
         val stateTransitionCases: List<StateTransitionCase>,
         val snoozeTonightCases: List<SnoozeTonightCase>,
+        val deadlinePreDueSnoozeCases: List<DeadlineSnoozeCase> = emptyList(),
+        val timerAutoDoneCases: List<StateTransitionCase> = emptyList(),
+    )
+
+    @Serializable
+    private data class DeadlineSnoozeCase(
+        val name: String,
+        val ackMode: String,
+        val nagPolicy: NagPolicy,
+        val scheduledAtIso: String,
+        val leadReminders: List<Int>,
+        val steps: List<TransitionStep>,
     )
 
     @Serializable
@@ -159,5 +171,125 @@ class NagPolicyVectorTest {
         assertEquals(OccurrenceState.FIRED, occ.state)
         assertEquals(1, occ.nagCount)
         assertEquals(dueMs + 10 * 60_000L, occ.nextFireAtMs)
+    }
+
+    @Test
+    fun deadlinePreDueSnoozeGoldenVectors() {
+        val vectors = loadVectors()
+        assertTrue(vectors.deadlinePreDueSnoozeCases.isNotEmpty())
+        for (case in vectors.deadlinePreDueSnoozeCases) {
+            val scheduledAtMs = isoToMs(case.scheduledAtIso)
+            val task = Task(
+                id = "deadline-${case.name}",
+                title = case.name,
+                triggerType = TriggerType.DEADLINE,
+                dueAtMs = scheduledAtMs,
+                leadReminders = case.leadReminders,
+                ackMode = AckMode.fromWireName(case.ackMode),
+                nagPolicy = case.nagPolicy,
+            )
+            val initialNext = RecurrenceEngine.computeInitialDeadlineNextFireAt(
+                dueAtMs = scheduledAtMs,
+                leadRemindersMinutes = case.leadReminders,
+                firedLeadMinutes = emptySet(),
+                nowMs = scheduledAtMs - 10 * 86_400_000L,
+            )
+            var occ = Occurrence(
+                id = RecurrenceEngine.makeOccurrenceId(task.id, task.triggerType, scheduledAtMs),
+                taskId = task.id,
+                scheduledAtMs = scheduledAtMs,
+                state = OccurrenceState.PENDING,
+                nextFireAtMs = initialNext,
+            )
+            case.steps.forEachIndexed { idx, step ->
+                val atMs = isoToMs(step.atIso)
+                val result = when (step.op) {
+                    "fire" -> ReminderStateMachine.onFire(occ, task, atMs)
+                    "snooze" -> ReminderStateMachine.onSnooze(
+                        occurrence = occ,
+                        task = task,
+                        snoozeUntilMs = isoToMs(requireNotNull(step.snoozeUntilIso)),
+                        atMs = atMs,
+                    )
+                    else -> error("Unsupported op ${step.op}")
+                }
+                occ = result.occurrence
+                val prefix = "deadlineCase=${case.name} step=$idx"
+                assertEquals("$prefix shouldNotify", step.expectNotify, result.shouldNotify)
+                assertEquals("$prefix state", OccurrenceState.fromWireName(step.expectState), occ.state)
+                assertEquals("$prefix nagCount", step.expectNagCount, occ.nagCount)
+                assertEquals("$prefix nextFire", step.expectNextFireIso?.let(::isoToMs), occ.nextFireAtMs)
+            }
+        }
+    }
+
+    @Test
+    fun timerAutoDoneGoldenVectors() {
+        val vectors = loadVectors()
+        assertTrue(vectors.timerAutoDoneCases.isNotEmpty())
+        for (case in vectors.timerAutoDoneCases) {
+            val scheduledAtMs = isoToMs(case.scheduledAtIso)
+            val task = Task(
+                id = "timer-${case.name}",
+                title = case.name,
+                triggerType = TriggerType.TIMER,
+                timerMinutes = 25,
+                ackMode = AckMode.fromWireName(case.ackMode),
+                nagPolicy = case.nagPolicy,
+            )
+            var occ = Occurrence(
+                id = RecurrenceEngine.makeOccurrenceId(task.id, task.triggerType, scheduledAtMs),
+                taskId = task.id,
+                scheduledAtMs = scheduledAtMs,
+                state = OccurrenceState.PENDING,
+                nextFireAtMs = scheduledAtMs,
+            )
+            case.steps.forEachIndexed { idx, step ->
+                val atMs = isoToMs(step.atIso)
+                val result = ReminderStateMachine.onFire(occ, task, atMs)
+                occ = result.occurrence
+                val prefix = "timerCase=${case.name} step=$idx"
+                assertEquals("$prefix shouldNotify", step.expectNotify, result.shouldNotify)
+                assertEquals("$prefix state", OccurrenceState.fromWireName(step.expectState), occ.state)
+                assertEquals("$prefix nagCount", step.expectNagCount, occ.nagCount)
+                assertEquals("$prefix nextFire", step.expectNextFireIso?.let(::isoToMs), occ.nextFireAtMs)
+            }
+        }
+    }
+
+    @Test
+    fun terminalGuardPreventsDoubleDoneAndSnoozeResurrection() {
+        val scheduledAtMs = isoToMs("2026-12-01T09:00:00+08:00")
+        val task = Task(
+            id = "t1",
+            title = "交周报",
+            triggerType = TriggerType.INTERVAL,
+            intervalDays = 7,
+            dueAtMs = scheduledAtMs,
+            ackMode = AckMode.CONFIRM,
+        )
+        val doneOcc = Occurrence(
+            id = "t1@$scheduledAtMs",
+            taskId = "t1",
+            scheduledAtMs = scheduledAtMs,
+            state = OccurrenceState.DONE,
+            completedAtMs = scheduledAtMs + 60_000L,
+        )
+        val doneAgain = ReminderStateMachine.onDone(doneOcc, task, scheduledAtMs + 120_000L)
+        assertEquals(null, doneAgain.actionLogType)
+        assertEquals(OccurrenceState.DONE, doneAgain.occurrence.state)
+
+        val snoozeDone = ReminderStateMachine.onSnooze(doneOcc, task, scheduledAtMs + 600_000L, scheduledAtMs + 120_000L)
+        assertEquals(null, snoozeDone.actionLogType)
+        assertEquals(OccurrenceState.DONE, snoozeDone.occurrence.state)
+
+        val skippedOcc = doneOcc.copy(state = OccurrenceState.SKIPPED)
+        assertEquals(null, ReminderStateMachine.onSkip(skippedOcc, task, scheduledAtMs + 120_000L).actionLogType)
+
+        // MISSED -> DONE is still allowed
+        val missedOcc = doneOcc.copy(state = OccurrenceState.MISSED, completedAtMs = null)
+        val missedDone = ReminderStateMachine.onDone(missedOcc, task, scheduledAtMs + 120_000L)
+        assertEquals(ActionLogType.DONE, missedDone.actionLogType)
+        assertEquals(OccurrenceState.DONE, missedDone.occurrence.state)
     }
 }

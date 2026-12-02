@@ -7,6 +7,7 @@ object AlarmConstants {
     const val LIVE_TIMER_LOG_TAG = "TodoTimerLive"
     const val SUMMARY_LOG_TAG = "TodoMissedSummary"
 
+    // Deprecated v1 channel IDs (deleted on upgrade by NotificationChannelRegistry)
     const val CHANNEL_REMINDER = "todo_reminder_v1"
     const val CHANNEL_REMINDER_NAME = "提醒"
 
@@ -16,22 +17,27 @@ object AlarmConstants {
     const val CHANNEL_TIMER_LIVE = "todo_timer_live"
     const val CHANNEL_TIMER_LIVE_NAME = "计时器实时进度"
 
-    // M0 Spike actions (kept intact for Diagnostics & DebugScheduleReceiver)
+    // M0 Spike actions (kept intact for Developer Diagnostics & DebugScheduleReceiver)
     const val ACTION_ALARM_FIRE = "com.todoassistant.action.ALARM_FIRE"
     const val ACTION_ALARM_DONE = "com.todoassistant.action.ALARM_DONE"
     const val ACTION_ALARM_SNOOZE = "com.todoassistant.action.ALARM_SNOOZE"
 
-    // M1 Production occurrence actions
+    // Production occurrence actions
     const val ACTION_OCCURRENCE_FIRE = "com.todoassistant.action.OCCURRENCE_FIRE"
     const val ACTION_OCCURRENCE_DONE = "com.todoassistant.action.OCCURRENCE_DONE"
     const val ACTION_OCCURRENCE_SNOOZE_10M = "com.todoassistant.action.OCCURRENCE_SNOOZE_10M"
     const val ACTION_OCCURRENCE_SNOOZE_1H = "com.todoassistant.action.OCCURRENCE_SNOOZE_1H"
     const val ACTION_OCCURRENCE_SNOOZE_TONIGHT = "com.todoassistant.action.OCCURRENCE_SNOOZE_TONIGHT"
     const val ACTION_OCCURRENCE_SKIP = "com.todoassistant.action.OCCURRENCE_SKIP"
+    const val ACTION_OCCURRENCE_ACKNOWLEDGE = "com.todoassistant.action.OCCURRENCE_ACKNOWLEDGE"
+    const val ACTION_OCCURRENCE_DISMISSED = "com.todoassistant.action.OCCURRENCE_DISMISSED"
+    const val ACTION_TIMER_EXTEND_5M = "com.todoassistant.action.TIMER_EXTEND_5M"
     const val ACTION_TIMER_EXTEND_10M = "com.todoassistant.action.TIMER_EXTEND_10M"
+    const val ACTION_TIMER_PROGRESS_TICK = "com.todoassistant.action.TIMER_PROGRESS_TICK"
 
-    // M3 Missed Summary actions
+    // Missed Summary & Test Reminder actions
     const val ACTION_MISSED_SUMMARY_FIRE = "com.todoassistant.action.MISSED_SUMMARY_FIRE"
+    const val ACTION_TEST_REMINDER_FIRE = "com.todoassistant.action.TEST_REMINDER_FIRE"
     const val EXTRA_FORCE_TEST = "extra_force_test"
 
     const val MISSED_SUMMARY_NOTIFICATION_ID = 900_001
@@ -46,7 +52,7 @@ object AlarmConstants {
     const val EXTRA_STRONG_REMINDER = "extra_strong_reminder"
     const val EXTRA_WAS_COLD_START = "extra_was_cold_start"
 
-    // M1 Production extras
+    // Production extras
     const val EXTRA_OCCURRENCE_ID = "extra_occurrence_id"
     const val EXTRA_IS_BACKUP = "extra_is_backup"
     const val EXTRA_EXPECTED_FIRE_AT = "extra_expected_fire_at"

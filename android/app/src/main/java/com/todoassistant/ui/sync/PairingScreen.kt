@@ -117,6 +117,7 @@ import com.todoassistant.domain.SyncPeer
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.IosGroupedCard
 import com.todoassistant.ui.components.IosSegmentedControl
+import com.todoassistant.ui.components.IosSubPageTopBar
 import com.todoassistant.ui.components.TodoMotion
 import com.todoassistant.ui.theme.TodoTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -261,26 +262,10 @@ fun PairingScreen(
         containerColor = colors.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.canvas,
-                    titleContentColor = colors.textPrimary,
-                ),
-                title = {
-                    Text(
-                        text = "配对 Windows 电脑",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = ::finishOnce) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                        )
-                    }
-                },
+            IosSubPageTopBar(
+                title = "电脑配对",
+                parentLabel = "返回",
+                onBack = ::finishOnce,
             )
         },
     ) { innerPadding ->
@@ -525,7 +510,7 @@ private fun PairingSuccessContent(
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.accent,
-                contentColor = Color.White,
+                contentColor = colors.onAccent,
             ),
         ) {
             Text("完成")
@@ -740,13 +725,15 @@ private fun QrScannerTab(
 
                 // Darkened iOS-style viewfinder overlay + glowing corner brackets + animated scan beam
                 val bracketColor = colors.accent
+                val scrimColor = MaterialTheme.colorScheme.scrim
+                val beamHighlight = colors.onAccent
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val frameSize = size.minDimension * 0.68f
                     val left = (size.width - frameSize) / 2f
                     val top = (size.height - frameSize) / 2f
                     val right = left + frameSize
                     val bottom = top + frameSize
-                    val maskColor = Color.Black.copy(alpha = 0.48f)
+                    val maskColor = scrimColor.copy(alpha = 0.48f)
 
                     // 4 scrim rectangles surrounding the clear center viewfinder
                     drawRect(maskColor, Offset.Zero, Size(size.width, top))
@@ -762,7 +749,7 @@ private fun QrScannerTab(
                                 colors = listOf(
                                     Color.Transparent,
                                     bracketColor.copy(alpha = 0.85f),
-                                    Color.White.copy(alpha = 0.95f),
+                                    beamHighlight.copy(alpha = 0.95f),
                                     bracketColor.copy(alpha = 0.85f),
                                     Color.Transparent,
                                 ),
@@ -886,7 +873,7 @@ private fun PastePairingCodeTab(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accent,
-                            contentColor = Color.White,
+                            contentColor = colors.onAccent,
                         ),
                         modifier = Modifier.weight(1f),
                     ) {

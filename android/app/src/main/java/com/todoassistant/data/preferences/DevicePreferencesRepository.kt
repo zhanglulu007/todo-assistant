@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.todoassistant.data.SecretStorage
@@ -15,8 +16,9 @@ import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
 import com.todoassistant.domain.MissedSummaryPolicy
 import com.todoassistant.domain.NagPolicy
-import com.todoassistant.domain.PingProtocol
 import com.todoassistant.domain.QuietHoursPolicy
+import com.todoassistant.domain.QuietHoursWindow
+import com.todoassistant.domain.TodoJson
 import com.todoassistant.domain.UuidV7
 import com.todoassistant.domain.ai.AiConfig
 import com.todoassistant.domain.ai.AsrProvider
@@ -24,6 +26,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,6 +40,16 @@ class DevicePreferencesRepository @Inject constructor(
     private val secretStorage: SecretStorage,
 ) {
     private val dataStore = context.todoPreferencesDataStore
+
+    // Fast synchronous cache for cold-start theme resolution (prevents X-06 theme flash).
+    private val fastPrefs by lazy {
+        context.getSharedPreferences(FAST_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    val cachedThemeMode: String
+        get() = normalizeThemeMode(
+            runCatching { fastPrefs.getString(FAST_KEY_THEME_MODE, THEME_MODE_SYSTEM) }.getOrNull(),
+        )
 
     val deviceName: String
         get() = Build.MODEL.ifBlank { "Android" }
@@ -57,10 +70,246 @@ class DevicePreferencesRepository @Inject constructor(
 
     suspend fun setThemeMode(mode: String) {
         val normalized = normalizeThemeMode(mode)
+        runCatching { fastPrefs.edit().putString(FAST_KEY_THEME_MODE, normalized).apply() }
         dataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = normalized
         }
     }
+
+    // -------------------------------------------------------------------------
+    // v1.1 Onboarding, Reliability, Display, Privacy & Interaction Preferences
+    // -------------------------------------------------------------------------
+
+    val onboardingVersionFlow: Flow<Int> = dataStore.data.map { prefs ->
+        prefs[KEY_ONBOARDING_VERSION] ?: 0
+    }
+
+    suspend fun getOnboardingVersion(): Int = onboardingVersionFlow.first()
+
+    suspend fun setOnboardingVersion(version: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ONBOARDING_VERSION] = version
+        }
+    }
+
+    val v2ChannelsNoticePendingFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_V2_CHANNELS_NOTICE_PENDING] ?: false
+    }
+
+    suspend fun setV2ChannelsNoticePending(pending: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_V2_CHANNELS_NOTICE_PENDING] = pending
+        }
+    }
+
+    val lockscreenPrivacyModeFlow: Flow<String> = dataStore.data.map { prefs ->
+        normalizeLockscreenPrivacy(prefs[KEY_LOCKSCREEN_PRIVACY_MODE])
+    }
+
+    suspend fun getLockscreenPrivacyMode(): String = lockscreenPrivacyModeFlow.first()
+
+    suspend fun setLockscreenPrivacyMode(mode: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LOCKSCREEN_PRIVACY_MODE] = normalizeLockscreenPrivacy(mode)
+        }
+    }
+
+    val hyperIslandEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HYPER_ISLAND_ENABLED] ?: true // Decision D8: experimental default ON
+    }
+
+    suspend fun isHyperIslandEnabled(): Boolean = hyperIslandEnabledFlow.first()
+
+    suspend fun setHyperIslandEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_HYPER_ISLAND_ENABLED] = enabled
+        }
+    }
+
+    val hapticsEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HAPTICS_ENABLED] ?: true
+    }
+
+    suspend fun isHapticsEnabled(): Boolean = hapticsEnabledFlow.first()
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_HAPTICS_ENABLED] = enabled
+        }
+    }
+
+    val alarmRingTimeoutSecondsFlow: Flow<Int> = dataStore.data.map { prefs ->
+        (prefs[KEY_ALARM_RING_TIMEOUT_SECONDS] ?: DEFAULT_ALARM_RING_TIMEOUT_SECONDS).coerceIn(30, 180)
+    }
+
+    suspend fun getAlarmRingTimeoutSeconds(): Int = alarmRingTimeoutSecondsFlow.first()
+
+    suspend fun setAlarmRingTimeoutSeconds(seconds: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ALARM_RING_TIMEOUT_SECONDS] = seconds.coerceIn(30, 180)
+        }
+    }
+
+    val quickAddDefaultPresetFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_QUICK_ADD_DEFAULT_PRESET] ?: QUICK_ADD_PRESET_IN_1_HOUR
+    }
+
+    suspend fun getQuickAddDefaultPreset(): String = quickAddDefaultPresetFlow.first()
+
+    suspend fun setQuickAddDefaultPreset(preset: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUICK_ADD_DEFAULT_PRESET] = preset
+        }
+    }
+
+    val defaultLeadRemindersFlow: Flow<List<Int>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_DEFAULT_LEAD_REMINDERS_JSON]
+        if (raw.isNullOrBlank()) DEFAULT_LEAD_REMINDERS else TodoJson.decodeIntList(raw)
+    }
+
+    suspend fun getDefaultLeadReminders(): List<Int> = defaultLeadRemindersFlow.first()
+
+    suspend fun setDefaultLeadReminders(minutes: List<Int>) {
+        val cleaned = minutes.filter { it > 0 }.distinct().sortedDescending()
+        dataStore.edit { prefs ->
+            prefs[KEY_DEFAULT_LEAD_REMINDERS_JSON] = TodoJson.encodeIntList(cleaned)
+        }
+    }
+
+    val tileDefaultTimerTemplateIdFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_TILE_DEFAULT_TIMER_TEMPLATE_ID]?.ifBlank { null }
+    }
+
+    suspend fun getTileDefaultTimerTemplateId(): String? = tileDefaultTimerTemplateIdFlow.first()
+
+    suspend fun setTileDefaultTimerTemplateId(taskId: String?) {
+        dataStore.edit { prefs ->
+            if (taskId.isNullOrBlank()) {
+                prefs.remove(KEY_TILE_DEFAULT_TIMER_TEMPLATE_ID)
+            } else {
+                prefs[KEY_TILE_DEFAULT_TIMER_TEMPLATE_ID] = taskId
+            }
+        }
+    }
+
+    val todayWidgetShowCompletedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_TODAY_WIDGET_SHOW_COMPLETED] ?: false
+    }
+
+    suspend fun setTodayWidgetShowCompleted(show: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_TODAY_WIDGET_SHOW_COMPLETED] = show }
+    }
+
+    val todayWidgetShowInboxFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_TODAY_WIDGET_SHOW_INBOX] ?: false
+    }
+
+    suspend fun setTodayWidgetShowInbox(show: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_TODAY_WIDGET_SHOW_INBOX] = show }
+    }
+
+    val timerWidgetSelectedTemplateIdsFlow: Flow<List<String>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_TIMER_WIDGET_TEMPLATE_IDS_JSON]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { TodoJson.json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun getTimerWidgetSelectedTemplateIds(): List<String> =
+        timerWidgetSelectedTemplateIdsFlow.first()
+
+    suspend fun setTimerWidgetSelectedTemplateIds(ids: List<String>) {
+        dataStore.edit { prefs ->
+            prefs[KEY_TIMER_WIDGET_TEMPLATE_IDS_JSON] = TodoJson.json.encodeToString(ids.distinct())
+        }
+    }
+
+    val planSortOrderFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_PLAN_SORT_ORDER] ?: PLAN_SORT_NEXT_FIRE
+    }
+
+    suspend fun setPlanSortOrder(order: String) {
+        dataStore.edit { prefs -> prefs[KEY_PLAN_SORT_ORDER] = order }
+    }
+
+    val reliabilityBannerDismissedAtMsFlow: Flow<Long> = dataStore.data.map { prefs ->
+        prefs[KEY_RELIABILITY_BANNER_DISMISSED_AT_MS] ?: 0L
+    }
+
+    suspend fun setReliabilityBannerDismissedAtMs(atMs: Long) {
+        dataStore.edit { prefs -> prefs[KEY_RELIABILITY_BANNER_DISMISSED_AT_MS] = atMs }
+    }
+
+    val lastStatusNotifAtMsFlow: Flow<Long> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_STATUS_NOTIF_AT_MS] ?: 0L
+    }
+
+    suspend fun getLastStatusNotifAtMs(): Long = lastStatusNotifAtMsFlow.first()
+
+    suspend fun setLastStatusNotifAtMs(atMs: Long) {
+        dataStore.edit { prefs -> prefs[KEY_LAST_STATUS_NOTIF_AT_MS] = atMs }
+    }
+
+    val hyperosAutostartConfirmedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HYPEROS_AUTOSTART_CONFIRMED] ?: false
+    }
+
+    suspend fun setHyperosAutostartConfirmed(confirmed: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_HYPEROS_AUTOSTART_CONFIRMED] = confirmed }
+    }
+
+    val hyperosLockscreenConfirmedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HYPEROS_LOCKSCREEN_CONFIRMED] ?: false
+    }
+
+    suspend fun setHyperosLockscreenConfirmed(confirmed: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_HYPEROS_LOCKSCREEN_CONFIRMED] = confirmed }
+    }
+
+    val hyperosBgPopupConfirmedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_HYPEROS_BG_POPUP_CONFIRMED] ?: false
+    }
+
+    suspend fun setHyperosBgPopupConfirmed(confirmed: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_HYPEROS_BG_POPUP_CONFIRMED] = confirmed }
+    }
+
+    val lastTestReminderResultFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_TEST_REMINDER_RESULT]?.ifBlank { null }
+    }
+
+    suspend fun setLastTestReminderResult(result: String) {
+        dataStore.edit { prefs -> prefs[KEY_LAST_TEST_REMINDER_RESULT] = result }
+    }
+
+    val lastLiveUpdatePromotedFlow: Flow<Boolean?> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_LIVE_UPDATE_PROMOTED]
+    }
+
+    val lastLiveUpdateDetailFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_LAST_LIVE_UPDATE_DETAIL]?.ifBlank { null }
+    }
+
+    suspend fun recordLiveUpdateCheck(promoted: Boolean, detail: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LAST_LIVE_UPDATE_PROMOTED] = promoted
+            prefs[KEY_LAST_LIVE_UPDATE_DETAIL] = detail
+        }
+    }
+
+    val developerOptionsEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DEVELOPER_OPTIONS_ENABLED] ?: false
+    }
+
+    suspend fun setDeveloperOptionsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_DEVELOPER_OPTIONS_ENABLED] = enabled }
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Reminder Settings
+    // -------------------------------------------------------------------------
 
     val defaultReminderSettingsFlow: Flow<DefaultReminderSettings> = dataStore.data.map { prefs ->
         val ackMode = prefs[KEY_DEFAULT_ACK_MODE]?.let {
@@ -110,10 +359,17 @@ class DevicePreferencesRepository @Inject constructor(
     }
 
     // -------------------------------------------------------------------------
-    // M3: Quiet Hours, Daily Missed Summary & Calendar Sync Preferences
+    // M3 / v1.1: Quiet Hours (Multi-window), Daily Digest & Calendar Preferences
     // -------------------------------------------------------------------------
 
     val quietHoursPolicyFlow: Flow<QuietHoursPolicy> = dataStore.data.map { prefs ->
+        val extraRaw = prefs[KEY_QUIET_HOURS_EXTRA_WINDOWS_JSON]
+        val extraWindows = if (extraRaw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { TodoJson.json.decodeFromString<List<QuietHoursWindow>>(extraRaw) }
+                .getOrDefault(emptyList())
+        }
         QuietHoursPolicy(
             enabled = prefs[KEY_QUIET_HOURS_ENABLED] ?: false,
             startMinutes = (prefs[KEY_QUIET_HOURS_START_MINUTES] ?: QuietHoursPolicy.DEFAULT_START_MINUTES)
@@ -121,6 +377,7 @@ class DevicePreferencesRepository @Inject constructor(
             endMinutes = (prefs[KEY_QUIET_HOURS_END_MINUTES] ?: QuietHoursPolicy.DEFAULT_END_MINUTES)
                 .coerceIn(0, 1439),
             allowAlarmBypass = prefs[KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS] ?: true,
+            extraWindows = extraWindows,
         )
     }
 
@@ -132,6 +389,7 @@ class DevicePreferencesRepository @Inject constructor(
             prefs[KEY_QUIET_HOURS_START_MINUTES] = policy.startMinutes.coerceIn(0, 1439)
             prefs[KEY_QUIET_HOURS_END_MINUTES] = policy.endMinutes.coerceIn(0, 1439)
             prefs[KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS] = policy.allowAlarmBypass
+            prefs[KEY_QUIET_HOURS_EXTRA_WINDOWS_JSON] = TodoJson.json.encodeToString(policy.extraWindows)
         }
     }
 
@@ -145,6 +403,12 @@ class DevicePreferencesRepository @Inject constructor(
         dataStore.edit { prefs ->
             prefs[KEY_QUIET_HOURS_START_MINUTES] = startMinutes.coerceIn(0, 1439)
             prefs[KEY_QUIET_HOURS_END_MINUTES] = endMinutes.coerceIn(0, 1439)
+        }
+    }
+
+    suspend fun setQuietHoursExtraWindows(windows: List<QuietHoursWindow>) {
+        dataStore.edit { prefs ->
+            prefs[KEY_QUIET_HOURS_EXTRA_WINDOWS_JSON] = TodoJson.json.encodeToString(windows)
         }
     }
 
@@ -332,7 +596,6 @@ class DevicePreferencesRepository @Inject constructor(
 
     suspend fun saveLastPingEndpoint(endpoint: String) {
         val trimmed = endpoint.trim()
-        if (trimmed.isEmpty()) return
         dataStore.edit { prefs ->
             prefs[KEY_LAST_PING_ENDPOINT] = trimmed
         }
@@ -343,10 +606,39 @@ class DevicePreferencesRepository @Inject constructor(
         const val THEME_MODE_LIGHT = "light"
         const val THEME_MODE_DARK = "dark"
 
+        const val LOCKSCREEN_PRIVACY_PUBLIC = "public"
+        const val LOCKSCREEN_PRIVACY_PRIVATE = "private"
+
+        const val QUICK_ADD_PRESET_IN_10_MIN = "in_10_min"
+        const val QUICK_ADD_PRESET_IN_1_HOUR = "in_1_hour"
+        const val QUICK_ADD_PRESET_TONIGHT = "tonight"
+        const val QUICK_ADD_PRESET_TOMORROW_9 = "tomorrow_9"
+        const val QUICK_ADD_PRESET_INBOX = "inbox"
+
+        const val PLAN_SORT_NEXT_FIRE = "next_fire"
+        const val PLAN_SORT_CREATED = "created"
+        const val PLAN_SORT_TITLE = "title"
+        const val PLAN_SORT_TRIGGER_TYPE = "trigger_type"
+
+        const val CURRENT_ONBOARDING_VERSION = 1
+        const val DEFAULT_ALARM_RING_TIMEOUT_SECONDS = 60
+        val DEFAULT_LEAD_REMINDERS = listOf(1440, 120)
+
+        // S-11: No hardcoded developer LAN IP.
+        const val DEFAULT_PING_ENDPOINT = ""
+
+        private const val FAST_PREFS_NAME = "todo_fast_boot_prefs"
+        private const val FAST_KEY_THEME_MODE = "theme_mode"
+
         fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
             THEME_MODE_LIGHT -> THEME_MODE_LIGHT
             THEME_MODE_DARK -> THEME_MODE_DARK
             else -> THEME_MODE_SYSTEM
+        }
+
+        fun normalizeLockscreenPrivacy(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            LOCKSCREEN_PRIVACY_PRIVATE -> LOCKSCREEN_PRIVACY_PRIVATE
+            else -> LOCKSCREEN_PRIVACY_PUBLIC
         }
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -359,6 +651,7 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
         private val KEY_QUIET_HOURS_START_MINUTES = intPreferencesKey("quiet_hours_start_minutes")
         private val KEY_QUIET_HOURS_END_MINUTES = intPreferencesKey("quiet_hours_end_minutes")
+        private val KEY_QUIET_HOURS_EXTRA_WINDOWS_JSON = stringPreferencesKey("quiet_hours_extra_windows_json")
         private val KEY_QUIET_HOURS_ALLOW_ALARM_BYPASS = booleanPreferencesKey("quiet_hours_allow_alarm_bypass")
         private val KEY_MISSED_SUMMARY_ENABLED = booleanPreferencesKey("missed_summary_enabled")
         private val KEY_MISSED_SUMMARY_TIME_MINUTES = intPreferencesKey("missed_summary_time_minutes")
@@ -372,6 +665,28 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_AI_ASR_MODEL = stringPreferencesKey("ai_asr_model")
         private val KEY_AI_ASR_API_KEY_ENC = stringPreferencesKey("ai_asr_api_key_enc")
         private val KEY_AI_PREFER_OFFLINE = booleanPreferencesKey("ai_prefer_offline")
-        const val DEFAULT_PING_ENDPOINT = "192.168.50.118:${PingProtocol.DEFAULT_PORT}"
+
+        private val KEY_ONBOARDING_VERSION = intPreferencesKey("onboarding_version")
+        private val KEY_V2_CHANNELS_NOTICE_PENDING = booleanPreferencesKey("v2_channels_notice_pending")
+        private val KEY_LOCKSCREEN_PRIVACY_MODE = stringPreferencesKey("lockscreen_privacy_mode")
+        private val KEY_HYPER_ISLAND_ENABLED = booleanPreferencesKey("hyper_island_enabled")
+        private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val KEY_ALARM_RING_TIMEOUT_SECONDS = intPreferencesKey("alarm_ring_timeout_seconds")
+        private val KEY_QUICK_ADD_DEFAULT_PRESET = stringPreferencesKey("quick_add_default_preset")
+        private val KEY_DEFAULT_LEAD_REMINDERS_JSON = stringPreferencesKey("default_lead_reminders_json")
+        private val KEY_TILE_DEFAULT_TIMER_TEMPLATE_ID = stringPreferencesKey("tile_default_timer_template_id")
+        private val KEY_TODAY_WIDGET_SHOW_COMPLETED = booleanPreferencesKey("today_widget_show_completed")
+        private val KEY_TODAY_WIDGET_SHOW_INBOX = booleanPreferencesKey("today_widget_show_inbox")
+        private val KEY_TIMER_WIDGET_TEMPLATE_IDS_JSON = stringPreferencesKey("timer_widget_template_ids_json")
+        private val KEY_PLAN_SORT_ORDER = stringPreferencesKey("plan_sort_order")
+        private val KEY_RELIABILITY_BANNER_DISMISSED_AT_MS = longPreferencesKey("reliability_banner_dismissed_at_ms")
+        private val KEY_LAST_STATUS_NOTIF_AT_MS = longPreferencesKey("last_status_notif_at_ms")
+        private val KEY_HYPEROS_AUTOSTART_CONFIRMED = booleanPreferencesKey("hyperos_autostart_confirmed")
+        private val KEY_HYPEROS_LOCKSCREEN_CONFIRMED = booleanPreferencesKey("hyperos_lockscreen_confirmed")
+        private val KEY_HYPEROS_BG_POPUP_CONFIRMED = booleanPreferencesKey("hyperos_bg_popup_confirmed")
+        private val KEY_LAST_TEST_REMINDER_RESULT = stringPreferencesKey("last_test_reminder_result")
+        private val KEY_LAST_LIVE_UPDATE_PROMOTED = booleanPreferencesKey("last_live_update_promoted")
+        private val KEY_LAST_LIVE_UPDATE_DETAIL = stringPreferencesKey("last_live_update_detail")
+        private val KEY_DEVELOPER_OPTIONS_ENABLED = booleanPreferencesKey("developer_options_enabled")
     }
 }

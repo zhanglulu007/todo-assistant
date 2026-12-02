@@ -508,3 +508,34 @@ data class CalendarEventMappingEntity(
     @ColumnInfo(name = "updated_at_ms")
     val updatedAtMs: Long,
 )
+
+/**
+ * Local-only marker table (NEVER synced) identifying temporary ad-hoc countdown timers
+ * created via Quick Start or Quick Add timer mode (v1.1 Decision D6 / T-D3).
+ * Once the occurrence finishes, the underlying task is soft-deleted (tombstone syncs to Windows).
+ */
+@Entity(tableName = "adhoc_timer_tasks")
+data class AdhocTimerTaskEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "task_id")
+    val taskId: String,
+    @ColumnInfo(name = "created_at_ms")
+    val createdAtMs: Long,
+)
+
+/**
+ * Local-only visual/ordering metadata (NEVER synced) for timer templates:
+ * emoji icon, manual drag sort order, and last-used timestamp for widget/tile defaults.
+ */
+@Entity(tableName = "timer_template_local_meta")
+data class TimerTemplateLocalMetaEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "task_id")
+    val taskId: String,
+    @ColumnInfo(name = "emoji")
+    val emoji: String = "⏱",
+    @ColumnInfo(name = "sort_order")
+    val sortOrder: Int = 0,
+    @ColumnInfo(name = "last_used_at_ms")
+    val lastUsedAtMs: Long = 0L,
+)

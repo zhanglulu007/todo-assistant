@@ -23,6 +23,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,14 +50,20 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Snooze
@@ -66,19 +74,23 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,10 +104,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -103,12 +125,12 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.data.ai.AiOperationExecutor
 import com.todoassistant.domain.AckMode
-import com.todoassistant.domain.ai.AiConfig
 import com.todoassistant.domain.ai.AiExecutionSummary
 import com.todoassistant.domain.ai.AiOperation
 import com.todoassistant.domain.ai.AiOperationKind
 import com.todoassistant.domain.ai.AiQueryMatch
 import com.todoassistant.domain.ai.AsrProvider
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.AckModeBadge
 import com.todoassistant.ui.components.IosBadgePill
 import com.todoassistant.ui.components.IosCircularCheckbox
@@ -130,12 +152,13 @@ private val QUICK_EXAMPLES = listOf(
     "今天有什么待办",
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AiAssistantScreen(
     onOpenSettings: () -> Unit,
     onEditTask: (String) -> Unit = {},
     scrollToTopTrigger: Int = 0,
+    autoStartVoiceTrigger: Int = 0,
     viewModel: AiAssistantViewModel = hiltViewModel(),
 ) {
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
@@ -145,13 +168,22 @@ fun AiAssistantScreen(
     val elapsedSeconds by viewModel.elapsedSeconds.collectAsStateWithLifecycle()
 
     val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
     val context = LocalContext.current
+    val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val inputFocusRequester = remember { FocusRequester() }
+
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
+    var showAsrKeySheet by remember { mutableStateOf(false) }
+    var historyExpanded by remember { mutableStateOf(false) }
+    var isSlideCanceling by remember { mutableStateOf(false) }
 
     val latestIsRecording by rememberUpdatedState(isRecording)
+    val latestAiConfig by rememberUpdatedState(aiConfig)
+
     DisposableEffect(Unit) {
         onDispose {
             if (latestIsRecording) {
@@ -170,11 +202,19 @@ fun AiAssistantScreen(
         }
     }
 
-    // Auto-hide keyboard and scroll smoothly to preview/reply when a new plan arrives.
+    // A-03: Focus input when user taps an example chip
+    LaunchedEffect(uiState.focusInputTrigger) {
+        if (uiState.focusInputTrigger > 0) {
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    // Auto-hide keyboard and scroll smoothly to preview/reply when a new plan arrives
     LaunchedEffect(uiState.plan) {
         if (uiState.plan != null) {
             keyboardController?.hide()
-            listState.animateScrollToItem(2)
+            runCatching { listState.animateScrollToItem(2) }
         }
     }
 
@@ -182,6 +222,7 @@ fun AiAssistantScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
+            haptics.contextClick()
             viewModel.startVoiceRecording()
         } else {
             viewModel.onVoicePermissionDenied()
@@ -213,76 +254,165 @@ fun AiAssistantScreen(
         }
     }
 
-    fun onMicButtonClick() {
+    fun startRecordingOrPrompt(): Boolean {
         keyboardController?.hide()
-        if (isRecording) {
-            viewModel.stopVoiceRecordingAndTranscribe()
-            return
-        }
-        if (aiConfig.asrProvider == AsrProvider.SYSTEM) {
+        val cfg = latestAiConfig
+        // A-02: Offline mode or SYSTEM ASR never triggers cloud recording
+        if (viewModel.shouldUseSystemSpeech(cfg)) {
             launchSystemSpeech()
-            return
+            return false
+        }
+        if (viewModel.needsAsrKeyPrompt(cfg)) {
+            showAsrKeySheet = true
+            return false
         }
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
+            haptics.contextClick()
             viewModel.startVoiceRecording()
+            return true
         } else {
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return false
         }
     }
 
-    LaunchedEffect(uiState.snackbarMessage) {
-        val msg = uiState.snackbarMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeSnackbarMessage()
+    // Handle todoassistant://assistant?voice=1 deep link
+    LaunchedEffect(autoStartVoiceTrigger) {
+        if (autoStartVoiceTrigger > 0) {
+            startRecordingOrPrompt()
         }
     }
 
     val currentPlan = uiState.plan
     val writeOps = currentPlan?.writeOperations.orEmpty()
-    val selectedWriteOps = writeOps.filter { it.id in uiState.selectedOperationIds }
+    val pendingWriteOps = writeOps.filterNot { it.id in uiState.executedOperationIds }
+    val selectedWriteOps = pendingWriteOps.filter { it.id in uiState.selectedOperationIds }
     val selectedDeleteOps = selectedWriteOps.filter { it.isDestructive }
-    val allSelected = writeOps.isNotEmpty() && selectedWriteOps.size == writeOps.size
+    val allPendingSelected = pendingWriteOps.isNotEmpty() && selectedWriteOps.size == pendingWriteOps.size
+    val onlineActive = aiConfig.isOnlineLlmReady
 
     Scaffold(
         containerColor = colors.canvas,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             IosPageHeader(
                 title = "助手",
                 showBottomDivider = isScrolled,
                 subtitle = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val onlineActive = aiConfig.isOnlineLlmReady
-                        val modeLabel = if (onlineActive) {
-                            "${resolveProviderDisplayName(aiConfig.llmBaseUrl)} · ${aiConfig.llmModel}"
-                        } else {
-                            "离线规则引擎"
+                    // Merged mode switcher pill + dropdown (02 §10)
+                    Box {
+                        val modeLabel = when {
+                            aiConfig.preferOfflineParser -> "离线规则引擎"
+                            onlineActive -> "${resolveProviderDisplayName(aiConfig.llmBaseUrl)} · ${aiConfig.llmModel}"
+                            else -> "离线规则（未配置密钥）"
                         }
-                        IosBadgePill(
-                            text = modeLabel,
-                            leadingIcon = if (onlineActive) Icons.Rounded.AutoAwesome else Icons.Rounded.OfflineBolt,
-                            containerColor = if (onlineActive) colors.aiAccentContainer else colors.inputFill,
-                            contentColor = if (onlineActive) colors.onAiAccentContainer else colors.textSecondary,
-                        )
                         Surface(
-                            onClick = { viewModel.setPreferOfflineParser(!aiConfig.preferOfflineParser) },
+                            onClick = { showModeMenu = true },
                             shape = RoundedCornerShape(999.dp),
-                            color = if (aiConfig.preferOfflineParser) colors.accentContainer else Color.Transparent,
-                            border = BorderStroke(0.5.dp, colors.hairline),
+                            color = if (onlineActive) colors.aiAccentContainer else colors.inputFill,
+                            contentColor = if (onlineActive) colors.onAiAccentContainer else colors.textSecondary,
                         ) {
-                            Text(
-                                text = if (aiConfig.preferOfflineParser) "已切换离线" else "切换离线",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (aiConfig.preferOfflineParser) colors.onAccentContainer else colors.textTertiary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (onlineActive) Icons.Rounded.AutoAwesome else Icons.Rounded.OfflineBolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = modeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换解析模式",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showModeMenu,
+                            onDismissRequest = { showModeMenu = false },
+                            containerColor = colors.elevatedSurface,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = if (aiConfig.hasLlmApiKey) {
+                                                "在线模型（${resolveProviderDisplayName(aiConfig.llmBaseUrl)}）"
+                                            } else {
+                                                "在线模型（需配置密钥）"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Text(
+                                            text = aiConfig.llmModel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textTertiary,
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.aiAccent)
+                                },
+                                trailingIcon = {
+                                    if (!aiConfig.preferOfflineParser) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent)
+                                    }
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    if (!aiConfig.hasLlmApiKey) {
+                                        onOpenSettings()
+                                    } else {
+                                        viewModel.setPreferOfflineParser(false)
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("离线规则引擎", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = "本地解析 · 语音仅使用系统识别",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textTertiary,
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.OfflineBolt, contentDescription = null, tint = colors.textSecondary)
+                                },
+                                trailingIcon = {
+                                    if (aiConfig.preferOfflineParser) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent)
+                                    }
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    viewModel.setPreferOfflineParser(true)
+                                },
+                            )
+                            IosInsetDivider(startIndent = 12.dp)
+                            DropdownMenuItem(
+                                text = { Text("配置模型与语音 ›", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = colors.textSecondary)
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    onOpenSettings()
+                                },
                             )
                         }
                     }
@@ -305,19 +435,39 @@ fun AiAssistantScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .imePadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Sleek Natural Language & Voice Composer Card
+            // 1. Composer & Hold-to-Talk Voice Card
             item(key = "composer_card") {
                 IosGroupedCard(
                     contentPadding = PaddingValues(16.dp),
                     modifier = Modifier.animateItem(),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // P2-7: Track TextFieldValue so programmatic fills (example chips / ASR) place cursor at end.
+                        var inputFieldValue by remember {
+                            mutableStateOf(
+                                TextFieldValue(
+                                    text = uiState.inputText,
+                                    selection = TextRange(uiState.inputText.length),
+                                ),
+                            )
+                        }
+                        if (inputFieldValue.text != uiState.inputText) {
+                            inputFieldValue = TextFieldValue(
+                                text = uiState.inputText,
+                                selection = TextRange(uiState.inputText.length),
+                            )
+                        }
                         OutlinedTextField(
-                            value = uiState.inputText,
-                            onValueChange = viewModel::updateInputText,
+                            value = inputFieldValue,
+                            onValueChange = { next ->
+                                inputFieldValue = next
+                                if (next.text != uiState.inputText) {
+                                    viewModel.updateInputText(next.text)
+                                }
+                            },
                             placeholder = {
                                 Text(
                                     text = "说一句话安排待办、修改日程或启动计时…",
@@ -345,10 +495,12 @@ fun AiAssistantScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(inputFocusRequester),
                         )
 
-                        // Live Animated Voice Recording Panel
+                        // Live Voice Recording Panel (with slide-up cancel indicator & VAD hint)
                         AnimatedVisibility(
                             visible = isRecording,
                             enter = expandVertically(TodoMotion.smoothTween(240)) + fadeIn(),
@@ -357,8 +509,15 @@ fun AiAssistantScreen(
                             VoiceRecordingPanel(
                                 amplitude = amplitude,
                                 elapsedSeconds = elapsedSeconds,
-                                onStopAndTranscribe = viewModel::stopVoiceRecordingAndTranscribe,
-                                onCancel = viewModel::cancelVoiceRecording,
+                                isSlideCanceling = isSlideCanceling,
+                                onStopAndTranscribe = {
+                                    haptics.confirm()
+                                    viewModel.stopVoiceRecordingAndTranscribe()
+                                },
+                                onCancel = {
+                                    haptics.reject()
+                                    viewModel.cancelVoiceRecording()
+                                },
                             )
                         }
 
@@ -388,7 +547,7 @@ fun AiAssistantScreen(
                             }
                         }
 
-                        // Primary Action Bar
+                        // Primary Action Bar (Plan Button + Hold-to-Talk / Tap Mic Button)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -397,6 +556,7 @@ fun AiAssistantScreen(
                             Button(
                                 onClick = {
                                     keyboardController?.hide()
+                                    haptics.contextClick()
                                     viewModel.planInput()
                                 },
                                 enabled = uiState.inputText.isNotBlank() &&
@@ -406,11 +566,11 @@ fun AiAssistantScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.aiAccent,
-                                    contentColor = Color.White,
+                                    contentColor = colors.onAccent,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp),
+                                    .height(48.dp),
                             ) {
                                 if (uiState.isPlanning) {
                                     CircularProgressIndicator(
@@ -429,20 +589,45 @@ fun AiAssistantScreen(
                                 Text(if (uiState.isPlanning) "解析中…" else "解析指令")
                             }
 
-                            PulsingMicButton(
+                            val cancelThresholdPx = with(density) { 80.dp.toPx() }
+                            HoldOrTapMicButton(
                                 isRecording = isRecording,
+                                isSlideCanceling = isSlideCanceling,
                                 enabled = !uiState.isTranscribing && !uiState.isPlanning,
-                                onClick = ::onMicButtonClick,
+                                isSystemSpeech = viewModel.shouldUseSystemSpeech(aiConfig),
+                                cancelThresholdPx = cancelThresholdPx,
+                                onTapWhenIdle = { startRecordingOrPrompt() },
+                                onTapWhenRecording = {
+                                    haptics.confirm()
+                                    viewModel.stopVoiceRecordingAndTranscribe()
+                                },
+                                onHoldStart = { startRecordingOrPrompt() },
+                                onSlideCancelChange = { canceling ->
+                                    if (canceling && !isSlideCanceling) {
+                                        haptics.segmentTick()
+                                    }
+                                    isSlideCanceling = canceling
+                                },
+                                onHoldRelease = { canceled ->
+                                    isSlideCanceling = false
+                                    if (canceled) {
+                                        haptics.reject()
+                                        viewModel.cancelVoiceRecording()
+                                    } else {
+                                        haptics.confirm()
+                                        viewModel.stopVoiceRecordingAndTranscribe()
+                                    }
+                                },
                             )
                         }
 
-                        // Footer Hint & Optional System Speech fallback (deduplicated!)
+                        // Footer Hint & Optional System Speech fallback
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            if (aiConfig.asrProvider != AsrProvider.SYSTEM) {
+                            if (!viewModel.shouldUseSystemSpeech(aiConfig)) {
                                 Surface(
                                     onClick = { launchSystemSpeech() },
                                     enabled = !isRecording && !uiState.isTranscribing,
@@ -464,36 +649,83 @@ fun AiAssistantScreen(
                                     }
                                 }
                             } else {
-                                Spacer(modifier = Modifier.width(1.dp))
+                                Text(
+                                    text = "离线 / 系统语音模式",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textTertiary,
+                                )
                             }
                             Text(
-                                text = "所有修改均先预览，确认后再执行",
+                                text = if (viewModel.shouldUseSystemSpeech(aiConfig)) {
+                                    "所有修改均先预览再执行"
+                                } else {
+                                    "按住说话 · 上滑取消 · 先预览再执行"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textTertiary,
                             )
                         }
 
+                        // Error Banner with Retained-Audio Retry / Settings / System Speech actions
                         if (!uiState.errorMessage.isNullOrBlank()) {
                             Surface(
                                 color = colors.dangerContainer,
                                 contentColor = colors.onDangerContainer,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = uiState.errorMessage.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = uiState.errorMessage.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                    if (uiState.hasRetainedAudio) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = viewModel::retryRetainedAudio,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("重试识别", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onOpenSettings,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Text("去设置", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { launchSystemSpeech() },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Text("改用系统语音", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -501,13 +733,13 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 2. Quick Example Suggestions
+            // 2. Quick Example Suggestions (A-03: Fill & Focus only, never auto-execute)
             item(key = "quick_examples") {
                 Column(
                     modifier = Modifier.animateItem(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IosSectionHeader(title = "试试这样说")
+                    IosSectionHeader(title = "试试这样说（点按填入）")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -515,8 +747,8 @@ fun AiAssistantScreen(
                         QUICK_EXAMPLES.forEach { example ->
                             Surface(
                                 onClick = {
-                                    keyboardController?.hide()
-                                    viewModel.applyQuickExample(example)
+                                    haptics.segmentTick()
+                                    viewModel.fillQuickExample(example)
                                 },
                                 enabled = !isRecording && !uiState.isTranscribing && !uiState.isPlanning,
                                 shape = RoundedCornerShape(12.dp),
@@ -602,18 +834,18 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 5. Pending Write Operations Preview List
+            // 5. Pending Write Operations Preview List (A-01: locked state for already-executed ops)
             if (writeOps.isNotEmpty()) {
                 item(key = "preview_header") {
                     IosSectionHeader(
-                        title = "待确认操作（${selectedWriteOps.size}/${writeOps.size}）",
+                        title = "待确认操作（${selectedWriteOps.size}/${pendingWriteOps.size}）",
                         accentColor = colors.textPrimary,
                         modifier = Modifier.animateItem(),
                         trailing = {
-                            if (writeOps.size > 1) {
+                            if (pendingWriteOps.size > 1) {
                                 TextButton(
                                     onClick = {
-                                        if (allSelected) {
+                                        if (allPendingSelected) {
                                             viewModel.deselectAllOperations()
                                         } else {
                                             viewModel.selectAllOperations()
@@ -621,7 +853,7 @@ fun AiAssistantScreen(
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    Text(if (allSelected) "取消全选" else "全选", style = MaterialTheme.typography.labelMedium)
+                                    Text(if (allPendingSelected) "取消全选" else "全选", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                             TextButton(
@@ -638,84 +870,89 @@ fun AiAssistantScreen(
                     items = writeOps,
                     key = { op -> "write_${op.id}" },
                 ) { op ->
+                    val alreadyExecuted = op.id in uiState.executedOperationIds
                     Box(modifier = Modifier.animateItem()) {
                         OperationPreviewCard(
                             operation = op,
-                            checked = op.id in uiState.selectedOperationIds,
+                            checked = !alreadyExecuted && op.id in uiState.selectedOperationIds,
+                            executed = alreadyExecuted,
                             onToggle = { viewModel.toggleOperationSelection(op.id) },
                         )
                     }
                 }
 
-                item(key = "execute_bar") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                if (selectedDeleteOps.isNotEmpty()) {
-                                    showDeleteConfirmDialog = true
-                                } else {
-                                    viewModel.executeSelectedOperations()
-                                }
-                            },
-                            enabled = selectedWriteOps.isNotEmpty() && !uiState.isExecuting,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = if (selectedDeleteOps.isNotEmpty()) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = colors.danger,
-                                    contentColor = Color.White,
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = colors.accent,
-                                    contentColor = Color.White,
-                                )
-                            },
+                if (pendingWriteOps.isNotEmpty()) {
+                    item(key = "execute_bar") {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
+                                .fillMaxWidth()
+                                .animateItem(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (uiState.isExecuting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = LocalContentColor.current,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (selectedDeleteOps.isNotEmpty()) {
-                                        Icons.Rounded.Warning
+                            Button(
+                                onClick = {
+                                    if (selectedDeleteOps.isNotEmpty()) {
+                                        showDeleteConfirmDialog = true
                                     } else {
-                                        Icons.Rounded.CheckCircle
+                                        haptics.confirm()
+                                        viewModel.executeSelectedOperations()
+                                    }
+                                },
+                                enabled = selectedWriteOps.isNotEmpty() && !uiState.isExecuting,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = if (selectedDeleteOps.isNotEmpty()) {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = colors.danger,
+                                        contentColor = colors.onDanger,
+                                    )
+                                } else {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = colors.accent,
+                                        contentColor = colors.onAccent,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                if (uiState.isExecuting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = LocalContentColor.current,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (selectedDeleteOps.isNotEmpty()) {
+                                            Icons.Rounded.Warning
+                                        } else {
+                                            Icons.Rounded.CheckCircle
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (selectedDeleteOps.isNotEmpty()) {
+                                        "确认执行（含 ${selectedDeleteOps.size} 项删除）"
+                                    } else {
+                                        "确认执行 (${selectedWriteOps.size})"
                                     },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (selectedDeleteOps.isNotEmpty()) {
-                                    "确认执行（含 ${selectedDeleteOps.size} 项删除）"
-                                } else {
-                                    "确认执行 (${selectedWriteOps.size})"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
 
-                        OutlinedButton(
-                            onClick = viewModel::clearPlan,
-                            enabled = !uiState.isExecuting,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.5.dp, colors.divider),
-                            modifier = Modifier.height(48.dp),
-                        ) {
-                            Text("取消")
+                            OutlinedButton(
+                                onClick = viewModel::clearPlan,
+                                enabled = !uiState.isExecuting,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.5.dp, colors.divider),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("取消")
+                            }
                         }
                     }
                 }
@@ -731,6 +968,157 @@ fun AiAssistantScreen(
                         )
                     }
                 }
+            }
+
+            // 7. Collapsible Recent Turn History (up to 10 turns)
+            if (uiState.turnHistory.isNotEmpty()) {
+                item(key = "turn_history") {
+                    IosGroupedCard(modifier = Modifier.animateItem()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { historyExpanded = !historyExpanded }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "最近对话（${uiState.turnHistory.size}）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (historyExpanded) {
+                                TextButton(
+                                    onClick = viewModel::clearHistory,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text("清空", style = MaterialTheme.typography.labelMedium, color = colors.textTertiary)
+                                }
+                            }
+                            Icon(
+                                imageVector = if (historyExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (historyExpanded) "收起历史" else "展开历史",
+                                tint = colors.textTertiary,
+                            )
+                        }
+                        AnimatedVisibility(visible = historyExpanded) {
+                            Column {
+                                uiState.turnHistory.forEach { turn ->
+                                    IosInsetDivider(startIndent = 16.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptics.segmentTick()
+                                                viewModel.fillQuickExample(turn.inputText)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = turn.inputText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = TodoFormatting.formatEpochTime(turn.timestampMs),
+                                                style = MaterialTheme.typography.labelSmall.tnumTextStyle(),
+                                                color = colors.textTertiary,
+                                            )
+                                        }
+                                        Text(
+                                            text = turn.summaryText ?: turn.assistantReply,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pre-recording Cloud ASR Key Missing Sheet
+    if (showAsrKeySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAsrKeySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.elevatedSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "尚未配置云端语音密钥",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "当前语音识别服务为「${aiConfig.asrProvider.labelZh}」，需先配置 API Key 或改用免配置的系统语音识别。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            showAsrKeySheet = false
+                            launchSystemSpeech()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text("改用系统语音")
+                    }
+                    Button(
+                        onClick = {
+                            showAsrKeySheet = false
+                            onOpenSettings()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = colors.onAccent,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text("去配置密钥")
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -789,12 +1177,13 @@ fun AiAssistantScreen(
                 Button(
                     onClick = {
                         showDeleteConfirmDialog = false
+                        haptics.confirm()
                         viewModel.executeSelectedOperations()
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.danger,
-                        contentColor = Color.White,
+                        contentColor = colors.onDanger,
                     ),
                 ) {
                     Text("确认删除并执行")
@@ -816,11 +1205,24 @@ private fun resolveProviderDisplayName(baseUrl: String): String {
     return host.removePrefix("api.").ifBlank { "在线模型" }
 }
 
+/**
+ * Dual-mode Mic Button:
+ * - In System Speech / Offline mode: simple tap launches Android Speech Recognizer.
+ * - In Cloud ASR mode: hold (> 260ms) records until release (drag up > 80dp cancels);
+ *   quick tap toggles hands-free recording (with 1.5s VAD auto-stop).
+ */
 @Composable
-private fun PulsingMicButton(
+private fun HoldOrTapMicButton(
     isRecording: Boolean,
+    isSlideCanceling: Boolean,
     enabled: Boolean,
-    onClick: () -> Unit,
+    isSystemSpeech: Boolean,
+    cancelThresholdPx: Float,
+    onTapWhenIdle: () -> Unit,
+    onTapWhenRecording: () -> Unit,
+    onHoldStart: () -> Boolean,
+    onSlideCancelChange: (Boolean) -> Unit,
+    onHoldRelease: (canceled: Boolean) -> Unit,
 ) {
     val colors = TodoTheme.colors
     val pulseScale = if (isRecording) {
@@ -839,8 +1241,98 @@ private fun PulsingMicButton(
         1f
     }
 
+    val latestIsRecording by rememberUpdatedState(isRecording)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestIsSystemSpeech by rememberUpdatedState(isSystemSpeech)
+    val latestOnTapIdle by rememberUpdatedState(onTapWhenIdle)
+    val latestOnTapRec by rememberUpdatedState(onTapWhenRecording)
+    val latestOnHoldStart by rememberUpdatedState(onHoldStart)
+    val latestOnSlideCancel by rememberUpdatedState(onSlideCancelChange)
+    val latestOnHoldRelease by rememberUpdatedState(onHoldRelease)
+
+    val containerColor = when {
+        isRecording && isSlideCanceling -> colors.danger
+        isRecording -> colors.aiAccent
+        else -> colors.inputFill
+    }
+    val contentColor = if (isRecording) colors.onAccent else colors.aiAccent
+
     Box(
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier
+            .size(48.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = when {
+                    isRecording -> "停止录音"
+                    isSystemSpeech -> "系统语音输入"
+                    else -> "按住说话，或轻触开始语音输入"
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestEnabled) return@awaitEachGesture
+
+                    if (latestIsSystemSpeech) {
+                        // Wait for up then fire system speech
+                        var pointerUp = false
+                        while (!pointerUp) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.all { !it.pressed }) {
+                                pointerUp = true
+                            }
+                        }
+                        latestOnTapIdle()
+                        return@awaitEachGesture
+                    }
+
+                    if (latestIsRecording) {
+                        var pointerUp = false
+                        while (!pointerUp) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.all { !it.pressed }) {
+                                pointerUp = true
+                            }
+                        }
+                        latestOnTapRec()
+                        return@awaitEachGesture
+                    }
+
+                    val downTimeMs = System.currentTimeMillis()
+                    val startY = down.position.y
+                    var holdStarted = false
+                    var canceledBySlide = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        val elapsed = System.currentTimeMillis() - downTimeMs
+
+                        if (!holdStarted && elapsed >= 260L && change?.pressed == true) {
+                            holdStarted = latestOnHoldStart()
+                        }
+
+                        if (holdStarted && change != null) {
+                            val dragUpPx = startY - change.position.y
+                            val nowCanceling = dragUpPx > cancelThresholdPx
+                            if (nowCanceling != canceledBySlide) {
+                                canceledBySlide = nowCanceling
+                                latestOnSlideCancel(nowCanceling)
+                            }
+                        }
+
+                        if (change == null || !change.pressed) {
+                            if (holdStarted) {
+                                latestOnHoldRelease(canceledBySlide)
+                            } else {
+                                // Short tap -> start hands-free recording with VAD auto-stop
+                                latestOnTapIdle()
+                            }
+                            break
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (isRecording) {
@@ -849,21 +1341,19 @@ private fun PulsingMicButton(
                     .size(46.dp)
                     .scale(pulseScale)
                     .clip(CircleShape)
-                    .background(colors.danger.copy(alpha = 0.24f)),
+                    .background((if (isSlideCanceling) colors.danger else colors.aiAccent).copy(alpha = 0.24f)),
             )
         }
         Surface(
-            onClick = onClick,
-            enabled = enabled,
             shape = CircleShape,
-            color = if (isRecording) colors.danger else colors.inputFill,
-            contentColor = if (isRecording) Color.White else colors.aiAccent,
+            color = containerColor,
+            contentColor = contentColor,
             modifier = Modifier.size(46.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    contentDescription = if (isRecording) "停止录音" else "语音输入",
+                    contentDescription = null,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -875,6 +1365,7 @@ private fun PulsingMicButton(
 private fun VoiceRecordingPanel(
     amplitude: Float,
     elapsedSeconds: Int,
+    isSlideCanceling: Boolean,
     onStopAndTranscribe: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -890,8 +1381,8 @@ private fun VoiceRecordingPanel(
     )
 
     Surface(
-        color = colors.aiAccentContainer,
-        contentColor = colors.onAiAccentContainer,
+        color = if (isSlideCanceling) colors.dangerContainer else colors.aiAccentContainer,
+        contentColor = if (isSlideCanceling) colors.onDangerContainer else colors.onAiAccentContainer,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -917,16 +1408,20 @@ private fun VoiceRecordingPanel(
                             .background(colors.danger),
                     )
                     Text(
-                        text = "正在聆听，点击停止",
+                        text = if (isSlideCanceling) {
+                            "松开手指取消录音"
+                        } else {
+                            "正在聆听（说完停顿 1.5 秒自动结束）"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
+                        color = if (isSlideCanceling) colors.danger else colors.textPrimary,
                     )
                 }
                 Text(
                     text = formattedTime,
                     style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                    color = colors.aiAccent,
+                    color = if (isSlideCanceling) colors.danger else colors.aiAccent,
                 )
             }
 
@@ -949,7 +1444,7 @@ private fun VoiceRecordingPanel(
                             .width(6.dp)
                             .height((32f * animatedHeight).dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(colors.aiAccent),
+                            .background(if (isSlideCanceling) colors.danger else colors.aiAccent),
                     )
                 }
             }
@@ -963,7 +1458,7 @@ private fun VoiceRecordingPanel(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.aiAccent,
-                        contentColor = Color.White,
+                        contentColor = colors.onAccent,
                     ),
                     modifier = Modifier.weight(1f),
                 ) {
@@ -1086,6 +1581,7 @@ private fun QueryResultsCard(
 private fun OperationPreviewCard(
     operation: AiOperation,
     checked: Boolean,
+    executed: Boolean,
     onToggle: () -> Unit,
 ) {
     val colors = TodoTheme.colors
@@ -1093,6 +1589,7 @@ private fun OperationPreviewCard(
 
     val containerColor by animateColorAsState(
         targetValue = when {
+            executed -> colors.successContainer.copy(alpha = 0.55f)
             isDelete && checked -> colors.dangerContainer
             isDelete -> colors.groupedSurface
             checked -> colors.groupedSurface
@@ -1103,6 +1600,7 @@ private fun OperationPreviewCard(
     )
     val borderColor by animateColorAsState(
         targetValue = when {
+            executed -> colors.success.copy(alpha = 0.4f)
             isDelete && checked -> colors.danger.copy(alpha = 0.55f)
             checked -> colors.accent.copy(alpha = 0.45f)
             else -> colors.hairline
@@ -1117,7 +1615,7 @@ private fun OperationPreviewCard(
         AiOperationKind.COMPLETE_OCCURRENCE -> colors.successContainer to colors.onSuccessContainer
         AiOperationKind.SNOOZE_OCCURRENCE -> colors.warningContainer to colors.onWarningContainer
         AiOperationKind.START_TIMER -> colors.warningContainer to colors.onWarningContainer
-        AiOperationKind.DELETE_TASK -> colors.danger to Color.White
+        AiOperationKind.DELETE_TASK -> colors.danger to colors.onDanger
         AiOperationKind.QUERY_TASKS -> colors.inputFill to colors.textSecondary
     }
 
@@ -1134,10 +1632,10 @@ private fun OperationPreviewCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle),
+            .then(if (executed) Modifier else Modifier.clickable(onClick = onToggle)),
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
-        border = BorderStroke(if (checked) 1.dp else 0.5.dp, borderColor),
+        border = BorderStroke(if (checked || executed) 1.dp else 0.5.dp, borderColor),
     ) {
         Row(
             modifier = Modifier
@@ -1146,13 +1644,27 @@ private fun OperationPreviewCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IosCircularCheckbox(
-                checked = checked,
-                onCheckedChange = onToggle,
-                accentColor = if (isDelete) colors.danger else colors.accent,
-                checkedColor = if (isDelete) colors.danger else colors.accent,
-                contentDescriptionText = if (checked) "取消选中此操作" else "选中此操作",
-            )
+            if (executed) {
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "已执行",
+                        tint = colors.success,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            } else {
+                IosCircularCheckbox(
+                    checked = checked,
+                    onCheckedChange = onToggle,
+                    accentColor = if (isDelete) colors.danger else colors.accent,
+                    checkedColor = if (isDelete) colors.danger else colors.accent,
+                    contentDescriptionText = if (checked) "取消选中此操作" else "选中此操作",
+                )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1169,7 +1681,13 @@ private fun OperationPreviewCard(
                         containerColor = badgeColors.first,
                         contentColor = badgeColors.second,
                     )
-                    if (isDelete) {
+                    if (executed) {
+                        IosBadgePill(
+                            text = "✓ 已执行",
+                            containerColor = colors.successContainer,
+                            contentColor = colors.onSuccessContainer,
+                        )
+                    } else if (isDelete) {
                         Text(
                             text = "需二次确认",
                             style = MaterialTheme.typography.labelSmall,
@@ -1186,7 +1704,7 @@ private fun OperationPreviewCard(
                         ?: operation.summary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
+                    color = if (executed) colors.textSecondary else colors.textPrimary,
                 )
 
                 val detailLines = buildOperationDetailLines(operation)

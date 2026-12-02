@@ -8,8 +8,8 @@ import android.os.PowerManager
 import android.os.UserManager
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
-import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.local.SyncPeerDao
+import com.todoassistant.platform.AppStartup
 import com.todoassistant.sync.SyncWorkScheduler
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -21,22 +21,16 @@ import javax.inject.Provider
 class BootReceiver : BroadcastReceiver() {
 
     @Inject
+    lateinit var appStartupProvider: Provider<AppStartup>
+
+    @Inject
     lateinit var schedulerProvider: Provider<SpikeAlarmScheduler>
-
-    @Inject
-    lateinit var todoRepositoryProvider: Provider<TodoRepository>
-
-    @Inject
-    lateinit var occurrenceAlarmSchedulerProvider: Provider<OccurrenceAlarmScheduler>
 
     @Inject
     lateinit var syncPeerDaoProvider: Provider<SyncPeerDao>
 
     @Inject
     lateinit var syncWorkSchedulerProvider: Provider<SyncWorkScheduler>
-
-    @Inject
-    lateinit var missedSummarySchedulerProvider: Provider<MissedSummaryScheduler>
 
     @Inject
     lateinit var timerLiveUpdateControllerProvider: Provider<TimerLiveUpdateController>
@@ -49,8 +43,6 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         if (action !in HANDLED_ACTIONS) return
 
-        // Room lives in credential-encrypted storage; on LOCKED_BOOT_COMPLETED before first unlock
-        // we must defer until BOOT_COMPLETED rather than crashing on locked storage.
         val userManager = context.getSystemService(UserManager::class.java)
         if (userManager?.isUserUnlocked != true) {
             Log.i(
@@ -66,30 +58,28 @@ class BootReceiver : BroadcastReceiver() {
             "TodoAssistant:BootReschedule",
         ).apply {
             setReferenceCounted(false)
-            acquire(10_000L)
+            acquire(15_000L)
         }
 
         val pendingResult = goAsync()
         appScope.launch {
             try {
-                ReminderNotificationHelper.ensureChannels(context.applicationContext)
+                val nowMs = System.currentTimeMillis()
+                // R-04: Start coordinators idempotently if Direct Boot prevented Application.onCreate from starting them!
+                val startup = appStartupProvider.get()
+                startup.ensureStarted(reason = "boot_$action", runAsyncSync = false)
+                startup.runStartupMaintenance(reason = "boot_$action", nowMs = nowMs)
+
                 // M0 spike alarms
                 schedulerProvider.get().rescheduleAllPending(reason = action)
-                // M1 production recurring expansion & exact alarm rescheduling
-                val nowMs = System.currentTimeMillis()
-                val expanded = todoRepositoryProvider.get().initializeAndExpand(nowMs)
-                val synced = occurrenceAlarmSchedulerProvider.get().syncAllAlarms(nowMs)
-                Log.i(
-                    AlarmConstants.PROD_LOG_TAG,
-                    "BOOT_SYNC action=$action expanded=$expanded syncedAlarms=$synced",
-                )
+
                 // M2: Enqueue one-time sync & ensure periodic WorkManager sync after reboot if paired.
                 if (syncPeerDaoProvider.get().getPrimaryPeer() != null) {
                     syncWorkSchedulerProvider.get().schedulePeriodicSync()
                     syncWorkSchedulerProvider.get().enqueueOneTimeSync(reason = "boot_$action")
                 }
-                // M3: Re-arm Daily Missed Summary alarm & restore Live Update countdown if active timers exist.
-                missedSummarySchedulerProvider.get().checkAndScheduleOnStartup(nowMs)
+
+                // Sync active live timer notifications
                 timerLiveUpdateControllerProvider.get().syncLiveTimerState(nowMs)
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.LOG_TAG, "BOOT_RESCHEDULE_ERROR action=$action error=${t.message}", t)
@@ -106,6 +96,7 @@ class BootReceiver : BroadcastReceiver() {
         private val HANDLED_ACTIONS = setOf(
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_USER_UNLOCKED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_MY_PACKAGE_REPLACED,

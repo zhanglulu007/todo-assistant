@@ -1,2 +1,15 @@
 # kotlinx.serialization, Hilt, Room and OkHttp ship their own consumer rules.
-# Keep this file for app-specific rules only.
+# Keep app-specific Glance ActionCallback and reflection rules here.
+
+# Glance ActionCallbacks are instantiated by class name via reflection at runtime.
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+
+# Glance AppWidget classes & receivers referenced by AppWidgetManager / preview generation.
+-keep class com.todoassistant.widget.** extends androidx.glance.appwidget.GlanceAppWidget {
+    public <init>();
+}
+-keep class com.todoassistant.widget.** extends androidx.glance.appwidget.GlanceAppWidgetReceiver {
+    public <init>();
+}

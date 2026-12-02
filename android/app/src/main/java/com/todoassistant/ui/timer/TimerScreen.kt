@@ -1,28 +1,36 @@
 package com.todoassistant.ui.timer
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Timer
@@ -31,81 +39,98 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.domain.Task
+import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.AckModeBadge
 import com.todoassistant.ui.components.ActiveTimerCard
 import com.todoassistant.ui.components.IosBadgePill
 import com.todoassistant.ui.components.IosEmptyState
+import com.todoassistant.ui.components.IosNumericStepper
 import com.todoassistant.ui.components.IosPageHeader
 import com.todoassistant.ui.components.IosSectionHeader
 import com.todoassistant.ui.components.pressScale
 import com.todoassistant.ui.theme.TodoTheme
 import com.todoassistant.ui.theme.tnumTextStyle
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/**
+ * T-D3 / `02-交互与易用性改造.md` §7:
+ * Redesigned Timer screen:
+ * - Header `+` button opens dedicated [TimerTemplateSheet] (no FAB).
+ * - Active timers use [ActiveTimerCard] with internal `produceState` tick (P-04) & `start_timer` progress (T-06).
+ * - Quick Start chips (5 / 10 / 15 / 25 / 45 / 自定义) launch temporary ad-hoc timers (T-01, D6).
+ * - 2-column `LazyVerticalGrid` with `key = template.id`: tap starts (or scrolls & highlights active card, T-02);
+ *   long-press / `⋯` menu offers 再开一个, 编辑, 复制, 设为磁贴默认, 前移/后移, 删除 (Undo).
+ * - Recommended starter templates shown only when user has < 3 templates.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TimerScreen(
-    onCreateTimerTemplate: () -> Unit,
-    onEditTemplate: (String) -> Unit,
+    onCreateTimerTemplate: () -> Unit = {},
+    onEditTemplate: (String) -> Unit = {},
     scrollToTopTrigger: Int = 0,
     viewModel: TimerViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val highlightedOccId by viewModel.highlightedOccurrenceId.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
-    val listState = rememberLazyListState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val haptics = rememberTodoHaptics()
+    val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var templatePendingDelete by remember { mutableStateOf<Task?>(null) }
+    var showTemplateSheet by remember { mutableStateOf(false) }
+    var editingTemplate by remember { mutableStateOf<Task?>(null) }
+    var showCustomAdhocDialog by remember { mutableStateOf(false) }
+    // P1-7: Remember the pre-click (topId, count) pair so we wait until Room actually inserts the
+    // newly prepended ActiveTimerCard AND LazyVerticalGrid finishes its layout pass before scrolling.
+    var scrollWaitBaseline by remember { mutableStateOf<Pair<String?, Int>?>(null) }
 
     val isScrolled by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+        derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 8 }
     }
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
-            listState.animateScrollToItem(0)
+            gridState.animateScrollToItem(0)
         }
     }
 
-    LaunchedEffect(uiState.activeTimers.isNotEmpty()) {
-        if (uiState.activeTimers.isNotEmpty()) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1_000L)
-            }
+    val activeTopOccId = uiState.activeTimers.firstOrNull()?.occurrence?.id
+    val activeCount = uiState.activeTimers.size
+    LaunchedEffect(activeTopOccId, activeCount) {
+        val baseline = scrollWaitBaseline ?: return@LaunchedEffect
+        if (activeCount > 0 && (activeTopOccId to activeCount) != baseline) {
+            scrollWaitBaseline = null
+            // Wait for LazyVerticalGrid's layout pass to shift the previous anchor item down.
+            kotlinx.coroutines.delay(90L)
+            gridState.animateScrollToItem(0)
         }
     }
 
@@ -113,40 +138,16 @@ fun TimerScreen(
         uiState.activeTimers.map { it.task.id }.toSet()
     }
     val remainingStarters = remember(uiState.templates) {
-        val existingTitles = uiState.templates.map { it.title }.toSet()
-        TimerViewModel.STARTER_TEMPLATES.filter { it.title !in existingTitles }
-    }
-    val templateRows = remember(uiState.templates) {
-        uiState.templates.chunked(2)
-    }
-
-    fun showUndoSnackbar(message: String, occurrenceId: String) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val res = snackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = "撤销",
-                withDismissAction = true,
-                duration = SnackbarDuration.Short,
-            )
-            if (res == SnackbarResult.ActionPerformed) {
-                viewModel.reopen(occurrenceId)
-            }
-        }
-    }
-
-    fun startAndScrollTop(label: String, action: () -> Unit) {
-        action()
-        scope.launch {
-            listState.animateScrollToItem(0)
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar("已开始「$label」倒计时", duration = SnackbarDuration.Short)
+        if (uiState.templates.size >= 3) {
+            emptyList()
+        } else {
+            val existingTitles = uiState.templates.map { it.title }.toSet()
+            TimerViewModel.STARTER_TEMPLATES.filter { it.title !in existingTitles }
         }
     }
 
     Scaffold(
         containerColor = colors.canvas,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             IosPageHeader(
                 title = "计时",
@@ -154,42 +155,60 @@ fun TimerScreen(
                 subtitle = {
                     Text(
                         text = if (uiState.activeTimers.isNotEmpty()) {
-                            "${uiState.activeTimers.size} 个倒计时进行中 · ${uiState.templates.size} 个模板"
+                            "${uiState.activeTimers.size} 个进行中 · ${uiState.templates.size} 个模板"
                         } else {
-                            "一键倒计时，到点按确认策略提醒"
+                            "点按卡片一键开始倒计时"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
                         color = colors.textSecondary,
                     )
                 },
+                actions = {
+                    // 02 §7.1: Header "+" button replaces FAB
+                    Surface(
+                        onClick = {
+                            haptics.contextClick()
+                            editingTemplate = null
+                            showTemplateSheet = true
+                        },
+                        shape = CircleShape,
+                        color = colors.accent,
+                        contentColor = colors.onAccent,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "新建计时模板",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                },
             )
         },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = onCreateTimerTemplate,
-                shape = RoundedCornerShape(16.dp),
-                containerColor = colors.accent,
-                contentColor = Color.White,
-                elevation = FloatingActionButtonDefaults.elevation(
-                    defaultElevation = 3.dp,
-                    pressedElevation = 6.dp,
-                ),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建计时模板")
-            }
-        },
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 36.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Active Running Timers
+            // P1-7: Permanent 0dp top anchor prevents Compose LazyVerticalGrid from keeping
+            // `quick_start` anchored and pushing newly prepended ActiveTimerCard off-screen.
+            item(key = "top_anchor", span = { GridItemSpan(maxLineSpan) }) {
+                Spacer(modifier = Modifier.height(0.dp))
+            }
+
+            // 1. Active Running Timers (Full span)
             if (uiState.activeTimers.isNotEmpty()) {
-                item(key = "active_header") {
+                item(key = "hdr_active", span = { GridItemSpan(maxLineSpan) }) {
                     IosSectionHeader(
                         title = "进行中",
                         count = uiState.activeTimers.size,
@@ -200,51 +219,44 @@ fun TimerScreen(
                         modifier = Modifier.animateItem(),
                     )
                 }
-                items(uiState.activeTimers, key = { "active_${it.occurrence.id}" }) { item ->
+                items(
+                    items = uiState.activeTimers,
+                    key = { "active_${it.occurrence.id}" },
+                    span = { GridItemSpan(maxLineSpan) },
+                ) { item ->
                     Box(modifier = Modifier.animateItem()) {
                         ActiveTimerCard(
                             item = item,
-                            nowMs = nowMs,
-                            onDone = {
-                                viewModel.markDone(item.occurrence.id)
-                                showUndoSnackbar("已完成「${item.task.title}」", item.occurrence.id)
-                            },
-                            onSnooze10m = {
-                                viewModel.snooze10m(item.occurrence.id)
-                                scope.launch {
-                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                    snackbarHostState.showSnackbar("已为「${item.task.title}」延长 10 分钟")
-                                }
-                            },
-                            onCancel = {
-                                viewModel.cancelActiveTimer(item.occurrence.id)
-                                showUndoSnackbar("已取消「${item.task.title}」", item.occurrence.id)
-                            },
+                            startedAtMs = uiState.timerStartedAtMap[item.occurrence.id],
+                            highlighted = highlightedOccId == item.occurrence.id,
+                            onDone = { viewModel.markDone(item) },
+                            onSnooze10m = { viewModel.extendMinutes(item, 10) },
+                            onExtend5m = { viewModel.extendMinutes(item, 5) },
+                            onCancel = { viewModel.cancelActiveTimer(item) },
+                            onOpenDetail = { viewModel.openDetail(item.occurrence.id) },
                         )
                     }
                 }
             }
 
-            // 2. Always-accessible Compact Quick Countdown Row
-            item(key = "quick_countdowns") {
+            // 2. Quick Start Temporary Countdowns (5 / 10 / 15 / 25 / 45 / 自定义 — T-01, D6)
+            item(key = "quick_start", span = { GridItemSpan(maxLineSpan) }) {
                 Column(
                     modifier = Modifier.animateItem(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IosSectionHeader(
-                        title = "快捷倒计时",
+                        title = "快速开始（临时计时）",
                         leadingIcon = Icons.Rounded.Bolt,
                         accentColor = colors.textSecondary,
                     )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(TimerViewModel.QUICK_COUNTDOWN_MINUTES, key = { "quick_$it" }) { mins ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(TimerViewModel.QUICK_COUNTDOWN_MINUTES, key = { "q_$it" }) { mins ->
                             Surface(
                                 onClick = {
-                                    startAndScrollTop("${mins} 分钟倒计时") {
-                                        viewModel.startQuickCountdown(mins)
-                                    }
+                                    haptics.contextClick()
+                                    scrollWaitBaseline = activeTopOccId to activeCount
+                                    viewModel.startQuickAdhocCountdown(mins)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.groupedSurface,
@@ -252,9 +264,9 @@ fun TimerScreen(
                                 modifier = Modifier.pressScale(),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
@@ -263,9 +275,39 @@ fun TimerScreen(
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
-                                        text = "${mins} 分钟",
+                                        text = "${mins} 分",
                                         style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
                                         color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "q_custom") {
+                            Surface(
+                                onClick = {
+                                    haptics.segmentTick()
+                                    showCustomAdhocDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.accentContainer,
+                                border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.25f)),
+                                modifier = Modifier.pressScale(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = colors.onAccentContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "自定义",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onAccentContainer,
                                     )
                                 }
                             }
@@ -274,112 +316,156 @@ fun TimerScreen(
                 }
             }
 
-            // 3. Remaining Starter Templates (stays accessible until all added)
-            if (remainingStarters.isNotEmpty()) {
-                item(key = "starter_suggestions") {
-                    Column(
-                        modifier = Modifier.animateItem(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IosSectionHeader(
-                            title = "常用推荐模板",
-                            accentColor = colors.textSecondary,
-                            trailing = {
-                                if (remainingStarters.size > 1) {
-                                    TextButton(
-                                        onClick = {
-                                            viewModel.addAllStarterTemplates()
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("已添加常用计时模板")
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text("全部添加", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            },
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(remainingStarters, key = { "starter_${it.title}" }) { tpl ->
-                                Surface(
-                                    onClick = {
-                                        viewModel.addStarterTemplate(tpl)
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar("已添加模板「${tpl.title}」")
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.accentContainer.copy(alpha = 0.65f),
-                                    contentColor = colors.onAccentContainer,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            text = "${tpl.title} · ${tpl.minutes}分",
-                                            style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Timer Templates 2-Column Grid
-            item(key = "templates_header") {
+            // 3. My Templates Section Header
+            item(key = "hdr_templates", span = { GridItemSpan(maxLineSpan) }) {
                 IosSectionHeader(
-                    title = "我的计时模板",
+                    title = "我的模板",
                     count = uiState.templates.size,
                     accentColor = colors.textSecondary,
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
 
-            if (uiState.templates.isEmpty()) {
-                item(key = "templates_empty") {
+            if (uiState.templates.isEmpty() && uiState.isLoaded) {
+                item(key = "templates_empty", span = { GridItemSpan(maxLineSpan) }) {
                     IosEmptyState(
                         icon = Icons.Rounded.Timer,
                         title = "还没有计时模板",
-                        subtitle = "轻点上方推荐模板快速添加，或点击右下角「+」创建专属倒计时。",
-                        actionLabel = "新建计时模板",
-                        onAction = onCreateTimerTemplate,
-                        modifier = Modifier.animateItem(),
+                        subtitle = "把洗衣服、煮饭、番茄钟等高频倒计时存成模板，一点即开",
+                        actionLabel = "新建模板",
+                        onAction = {
+                            editingTemplate = null
+                            showTemplateSheet = true
+                        },
                     )
                 }
             } else {
+                itemsIndexed(
+                    items = uiState.templates,
+                    key = { _, t -> "tpl_${t.id}" },
+                ) { idx, template ->
+                    val meta = uiState.templateMeta[template.id]
+                    val isRunning = template.id in activeTaskIds
+                    val isTileDefault = uiState.tileDefaultTemplateId == template.id
+                    TimerTemplateCard(
+                        task = template,
+                        emoji = meta?.emoji ?: "⏱",
+                        isRunning = isRunning,
+                        isTileDefault = isTileDefault,
+                        canMoveLeft = idx > 0,
+                        canMoveRight = idx < uiState.templates.lastIndex,
+                        onTapStart = {
+                            haptics.contextClick()
+                            if (isRunning) {
+                                viewModel.startTemplate(template, allowDuplicate = false) {
+                                    scope.launch { gridState.animateScrollToItem(0) }
+                                }
+                            } else {
+                                scrollWaitBaseline = activeTopOccId to activeCount
+                                viewModel.startTemplate(template, allowDuplicate = false) {}
+                            }
+                        },
+                        onStartDuplicate = {
+                            haptics.contextClick()
+                            scrollWaitBaseline = activeTopOccId to activeCount
+                            viewModel.startTemplate(template, allowDuplicate = true)
+                        },
+                        onEdit = {
+                            editingTemplate = template
+                            showTemplateSheet = true
+                        },
+                        onDuplicate = { viewModel.duplicateTemplate(template) },
+                        onSetTileDefault = { viewModel.setAsTileDefault(template) },
+                        onMovePrev = { viewModel.moveTemplateOrder(template.id, -1) },
+                        onMoveNext = { viewModel.moveTemplateOrder(template.id, 1) },
+                        onDelete = {
+                            haptics.reject()
+                            viewModel.deleteTemplate(template)
+                        },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
+
+            // 4. Recommended Starters (only when templates.size < 3, per 02 §7.1)
+            if (remainingStarters.isNotEmpty()) {
+                item(key = "hdr_starters", span = { GridItemSpan(maxLineSpan) }) {
+                    IosSectionHeader(
+                        title = "常用推荐",
+                        accentColor = colors.textSecondary,
+                        modifier = Modifier.padding(top = 6.dp),
+                        trailing = {
+                            if (remainingStarters.size > 1) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.confirm()
+                                        viewModel.addAllStarterTemplates()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("全部添加", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        },
+                    )
+                }
                 items(
-                    items = templateRows,
-                    key = { row -> row.joinToString("_") { it.id } },
-                ) { rowTemplates ->
-                    Row(
+                    items = remainingStarters,
+                    key = { "starter_${it.title}" },
+                    span = { GridItemSpan(maxLineSpan) },
+                ) { starter ->
+                    Surface(
+                        onClick = {
+                            haptics.confirm()
+                            viewModel.addStarterTemplate(starter)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.groupedSurface,
+                        border = BorderStroke(0.5.dp, colors.hairline),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        rowTemplates.forEach { template ->
-                            TimerTemplateTile(
-                                template = template,
-                                isRunning = template.id in activeTaskIds,
-                                onStart = {
-                                    startAndScrollTop(template.title) {
-                                        viewModel.startTimer(template.id)
-                                    }
-                                },
-                                onEdit = { onEditTemplate(template.id) },
-                                onRequestDelete = { templatePendingDelete = template },
-                                modifier = Modifier.weight(1f),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(text = starter.emoji, fontSize = 22.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = starter.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = "· ${starter.minutes} 分钟",
+                                        style = MaterialTheme.typography.bodyMedium.tnumTextStyle(),
+                                        color = colors.accent,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text(
+                                    text = starter.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IosBadgePill(
+                                text = "+ 添加",
+                                containerColor = colors.accentContainer,
+                                contentColor = colors.onAccentContainer,
                             )
-                        }
-                        if (rowTemplates.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -387,78 +473,193 @@ fun TimerScreen(
         }
     }
 
-    templatePendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { templatePendingDelete = null },
-            containerColor = colors.elevatedSurface,
-            title = { Text("删除计时模板？") },
-            text = {
-                Text(
-                    text = "确定要删除「${target.title}」吗？若该模板有进行中的倒计时，也将一并取消。",
-                    color = colors.textSecondary,
-                )
+    if (showTemplateSheet) {
+        val target = editingTemplate
+        TimerTemplateSheet(
+            editingTask = target,
+            initialEmoji = target?.let { uiState.templateMeta[it.id]?.emoji } ?: "⏱",
+            defaultAckMode = uiState.defaultAckMode,
+            onSave = { title, emoji, mins, ackMode, notes ->
+                showTemplateSheet = false
+                viewModel.saveTemplate(target?.id, title, emoji, mins, ackMode, notes)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.deleteTemplate(target.id)
-                        templatePendingDelete = null
-                        scope.launch {
-                            snackbarHostState.showSnackbar("已删除模板「${target.title}」")
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.danger,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text("确认删除")
-                }
+            onDismiss = { showTemplateSheet = false },
+        )
+    }
+
+    if (showCustomAdhocDialog) {
+        CustomAdhocTimerDialog(
+            onConfirm = { label, mins ->
+                showCustomAdhocDialog = false
+                haptics.contextClick()
+                scrollWaitBaseline = activeTopOccId to activeCount
+                viewModel.startQuickAdhocCountdown(mins, label)
             },
-            dismissButton = {
-                TextButton(onClick = { templatePendingDelete = null }) {
-                    Text("取消")
-                }
-            },
+            onDismiss = { showCustomAdhocDialog = false },
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun TimerTemplateTile(
-    template: Task,
+private fun TimerTemplateCard(
+    task: Task,
+    emoji: String,
     isRunning: Boolean,
-    onStart: () -> Unit,
+    isTileDefault: Boolean,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    onTapStart: () -> Unit,
+    onStartDuplicate: () -> Unit,
     onEdit: () -> Unit,
-    onRequestDelete: () -> Unit,
+    onDuplicate: () -> Unit,
+    onSetTileDefault: () -> Unit,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
+    onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        modifier = modifier
-            .pressScale()
-            .clickable(onClick = onEdit),
         shape = RoundedCornerShape(16.dp),
-        color = colors.groupedSurface,
+        color = if (isRunning) colors.warningContainer.copy(alpha = 0.55f) else colors.groupedSurface,
         border = BorderStroke(
             width = if (isRunning) 1.dp else 0.5.dp,
-            color = if (isRunning) colors.warning.copy(alpha = 0.55f) else colors.hairline,
+            color = if (isRunning) colors.warning else colors.hairline,
         ),
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale(0.97f)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onTapStart,
+                onLongClick = {
+                    haptics.longPress()
+                    menuExpanded = true
+                },
+            ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (isRunning) colors.warningContainer else colors.inputFill),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = emoji, fontSize = 20.sp)
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "模板操作",
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.elevatedSurface,
+                    ) {
+                        if (isRunning) {
+                            DropdownMenuItem(
+                                text = { Text("再开一个", color = colors.accent) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onStartDuplicate()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("编辑模板", color = colors.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("复制模板", color = colors.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onDuplicate()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isTileDefault) "✓ 磁贴默认模板" else "设为磁贴默认", color = colors.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onSetTileDefault()
+                            },
+                        )
+                        if (canMoveLeft) {
+                            DropdownMenuItem(
+                                text = { Text("往前移", color = colors.textPrimary) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onMovePrev()
+                                },
+                            )
+                        }
+                        if (canMoveRight) {
+                            DropdownMenuItem(
+                                text = { Text("往后移", color = colors.textPrimary) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onMoveNext()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("删除模板", color = colors.danger) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${task.timerMinutes ?: 1} 分钟",
+                    style = MaterialTheme.typography.titleSmall.tnumTextStyle(),
+                    color = if (isRunning) colors.onWarningContainer else colors.accent,
+                    maxLines = 1,
+                )
                 if (isRunning) {
                     IosBadgePill(
                         text = "计时中",
@@ -467,102 +668,93 @@ private fun TimerTemplateTile(
                         contentColor = colors.onWarningContainer,
                     )
                 } else {
-                    AckModeBadge(template.ackMode)
-                    if (template.ackMode == com.todoassistant.domain.AckMode.NOTIFY) {
-                        Spacer(modifier = Modifier.size(1.dp))
-                    }
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "更多操作",
-                            tint = colors.textTertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("编辑模板") },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onEdit()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除模板", color = colors.danger) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = colors.danger,
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onRequestDelete()
-                            },
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = template.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (template.notes.isNotBlank()) {
-                    Text(
-                        text = template.notes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${template.timerMinutes ?: 1} 分钟",
-                    style = MaterialTheme.typography.titleLarge.tnumTextStyle(),
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                )
-
-                Surface(
-                    onClick = onStart,
-                    shape = CircleShape,
-                    color = colors.accent,
-                    contentColor = Color.White,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "开始 ${template.title} 倒计时",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    AckModeBadge(task.ackMode)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CustomAdhocTimerDialog(
+    onConfirm: (title: String?, minutes: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    var label by remember { mutableStateOf("") }
+    var minutes by remember { mutableIntStateOf(20) }
+    var minutesText by remember { mutableStateOf("20") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.elevatedSurface,
+        title = {
+            Text(
+                text = "临时倒计时",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "临时倒计时不会保存到模板列表，结束后自动清理。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("名称（可选）") },
+                    placeholder = { Text("例如：敷面膜 / 煮鸡蛋") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("时长", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                    IosNumericStepper(
+                        textValue = minutesText,
+                        onTextChange = { raw ->
+                            minutesText = raw
+                            raw.toIntOrNull()?.let { if (it in 1..1440) minutes = it }
+                        },
+                        onDecrement = {
+                            minutes = (minutes - 1).coerceAtLeast(1)
+                            minutesText = minutes.toString()
+                        },
+                        onIncrement = {
+                            minutes = (minutes + 1).coerceAtMost(1440)
+                            minutesText = minutes.toString()
+                        },
+                        unitLabel = "分钟",
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val safeMins = (minutesText.toIntOrNull() ?: minutes).coerceIn(1, 1440)
+                    onConfirm(label.trim().ifBlank { null }, safeMins)
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Text("开始")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        },
+    )
 }

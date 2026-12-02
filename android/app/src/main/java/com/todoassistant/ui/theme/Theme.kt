@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.ui.common.LocalHapticsEnabled
 
 val TodoTypography = Typography(
     displaySmall = TextStyle(
@@ -122,6 +123,7 @@ fun resolveDarkTheme(themeMode: String): Boolean = when (themeMode) {
 fun TodoAssistantTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -150,7 +152,10 @@ fun TodoAssistantTheme(
         }
     }
 
-    CompositionLocalProvider(LocalTodoExtendedColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalTodoExtendedColors provides extendedColors,
+        LocalHapticsEnabled provides hapticsEnabled,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = TodoTypography,

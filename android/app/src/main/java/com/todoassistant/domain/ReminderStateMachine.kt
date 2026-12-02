@@ -11,6 +11,7 @@ data class ReminderTransitionResult(
     val isLeadReminder: Boolean = false,
     val firedLeadMinutes: Int? = null,
     val transitionedToMissed: Boolean = false,
+    val autoCompleted: Boolean = false,
 )
 
 /**
@@ -51,10 +52,12 @@ object ReminderStateMachine {
                     .filter { it !in updatedFiredLeads }
                     .map { scheduledAtMs - it * 60_000L }
                     .firstOrNull() // sorted descending by minutes -> ascending by fire time
-                val nextFire = nextUnfiredLeadTime ?: scheduledAtMs
+                val remainingSnooze = occurrence.snoozeUntilMs?.takeIf { it > firedAtMs }
+                val nextFire = listOfNotNull(remainingSnooze, nextUnfiredLeadTime, scheduledAtMs).min()
 
                 val updated = occurrence.copy(
                     state = OccurrenceState.PENDING,
+                    snoozeUntilMs = remainingSnooze,
                     firedLeadMinutes = updatedFiredLeads,
                     lastFiredAtMs = firedAtMs,
                     nextFireAtMs = nextFire,
@@ -69,13 +72,40 @@ object ReminderStateMachine {
                 )
             }
 
+            // R-01: Snoozed pre-due deadline lead firing before scheduledAtMs.
+            val pendingSnooze = occurrence.snoozeUntilMs
+            if (pendingSnooze != null && firedAtMs >= pendingSnooze) {
+                val nextUnfiredLeadTime = allLeads
+                    .filter { it !in alreadyFired }
+                    .map { scheduledAtMs - it * 60_000L }
+                    .filter { it > firedAtMs }
+                    .minOrNull()
+                val nextFire = nextUnfiredLeadTime ?: scheduledAtMs
+                val updated = occurrence.copy(
+                    state = OccurrenceState.PENDING,
+                    snoozeUntilMs = null,
+                    lastFiredAtMs = firedAtMs,
+                    nextFireAtMs = nextFire,
+                    updatedAtMs = firedAtMs,
+                )
+                return ReminderTransitionResult(
+                    occurrence = updated,
+                    shouldNotify = true,
+                    actionLogType = ActionLogType.FIRE,
+                    isLeadReminder = true,
+                    firedLeadMinutes = null,
+                )
+            }
+
             // No lead reminder due yet (e.g., spurious early wake before scheduledAtMs).
-            val nextFire = RecurrenceEngine.computeInitialDeadlineNextFireAt(
+            val nextLeadOrDue = RecurrenceEngine.computeInitialDeadlineNextFireAt(
                 dueAtMs = scheduledAtMs,
                 leadRemindersMinutes = allLeads,
                 firedLeadMinutes = alreadyFired,
                 nowMs = firedAtMs,
             )
+            val remainingSnooze = pendingSnooze?.takeIf { it > firedAtMs }
+            val nextFire = listOfNotNull(remainingSnooze, nextLeadOrDue, scheduledAtMs).min()
             return ReminderTransitionResult(
                 occurrence = occurrence.copy(nextFireAtMs = nextFire, updatedAtMs = firedAtMs),
                 shouldNotify = false,
@@ -86,6 +116,24 @@ object ReminderStateMachine {
         val newNagCount = occurrence.nagCount + 1
 
         if (task.ackMode == AckMode.NOTIFY) {
+            // Decision D3: NOTIFY timer auto-completes on due so it doesn't linger as overtime.
+            if (task.triggerType == TriggerType.TIMER) {
+                val updated = occurrence.copy(
+                    state = OccurrenceState.DONE,
+                    nagCount = newNagCount,
+                    lastFiredAtMs = firedAtMs,
+                    completedAtMs = firedAtMs,
+                    snoozeUntilMs = null,
+                    nextFireAtMs = null,
+                    updatedAtMs = firedAtMs,
+                )
+                return ReminderTransitionResult(
+                    occurrence = updated,
+                    shouldNotify = true,
+                    actionLogType = ActionLogType.DONE,
+                    autoCompleted = true,
+                )
+            }
             val updated = occurrence.copy(
                 state = OccurrenceState.FIRED,
                 nagCount = newNagCount,
@@ -167,7 +215,58 @@ object ReminderStateMachine {
         occurrence: Occurrence,
         snoozeUntilMs: Long,
         atMs: Long,
+    ): ReminderTransitionResult = onSnooze(
+        occurrence = occurrence,
+        task = null,
+        snoozeUntilMs = snoozeUntilMs,
+        atMs = atMs,
+    )
+
+    fun onSnooze(
+        occurrence: Occurrence,
+        task: Task?,
+        snoozeUntilMs: Long,
+        atMs: Long,
     ): ReminderTransitionResult {
+        // R-02: Terminal DONE/SKIPPED cannot be mutated by snooze.
+        if (occurrence.state == OccurrenceState.DONE || occurrence.state == OccurrenceState.SKIPPED) {
+            return ReminderTransitionResult(
+                occurrence = occurrence,
+                shouldNotify = false,
+                actionLogType = null,
+            )
+        }
+
+        // R-01: Pre-due snooze on a DEADLINE task preserves PENDING state and remaining leads/due.
+        val scheduledAtMs = occurrence.scheduledAtMs
+        if (task != null &&
+            task.triggerType == TriggerType.DEADLINE &&
+            scheduledAtMs != null &&
+            snoozeUntilMs < scheduledAtMs &&
+            occurrence.state == OccurrenceState.PENDING
+        ) {
+            val allLeads = RecurrenceEngine.normalizeLeadReminders(task.leadReminders)
+            val alreadyFired = occurrence.firedLeadMinutes.toSet()
+            val nextLeadMs = allLeads
+                .filter { it !in alreadyFired }
+                .map { scheduledAtMs - it * 60_000L }
+                .filter { it > atMs }
+                .minOrNull()
+            val nextFire = listOfNotNull(snoozeUntilMs, nextLeadMs, scheduledAtMs).min()
+            val updated = occurrence.copy(
+                state = OccurrenceState.PENDING,
+                snoozeUntilMs = snoozeUntilMs,
+                nextFireAtMs = nextFire,
+                completedAtMs = null,
+                updatedAtMs = atMs,
+            )
+            return ReminderTransitionResult(
+                occurrence = updated,
+                shouldNotify = false,
+                actionLogType = ActionLogType.SNOOZE,
+            )
+        }
+
         val updated = occurrence.copy(
             state = OccurrenceState.SNOOZED,
             snoozeUntilMs = snoozeUntilMs,
@@ -188,6 +287,14 @@ object ReminderStateMachine {
         task: Task,
         completedAtMs: Long,
     ): ReminderTransitionResult {
+        // R-02: Terminal DONE/SKIPPED cannot be re-completed; MISSED -> DONE remains allowed.
+        if (occurrence.state == OccurrenceState.DONE || occurrence.state == OccurrenceState.SKIPPED) {
+            return ReminderTransitionResult(
+                occurrence = occurrence,
+                shouldNotify = false,
+                actionLogType = null,
+            )
+        }
         val updated = occurrence.copy(
             state = OccurrenceState.DONE,
             completedAtMs = completedAtMs,
@@ -207,6 +314,14 @@ object ReminderStateMachine {
         task: Task,
         skippedAtMs: Long,
     ): ReminderTransitionResult {
+        // R-02: Terminal DONE/SKIPPED cannot be re-skipped; MISSED -> SKIPPED remains allowed.
+        if (occurrence.state == OccurrenceState.DONE || occurrence.state == OccurrenceState.SKIPPED) {
+            return ReminderTransitionResult(
+                occurrence = occurrence,
+                shouldNotify = false,
+                actionLogType = null,
+            )
+        }
         val updated = occurrence.copy(
             state = OccurrenceState.SKIPPED,
             completedAtMs = skippedAtMs,
@@ -268,5 +383,15 @@ object ReminderStateMachine {
             ZonedDateTime.of(today.plusDays(1), LocalTime.of(9, 0), zoneId)
         }
         return target.toInstant().toEpochMilli()
+    }
+
+    /**
+     * Dynamic label matching [computeSnoozeTonightMs] so UI/Notification labels always agree with the target time.
+     */
+    fun tonightSnoozeLabel(nowMs: Long, timezone: String): String {
+        val zoneId = RecurrenceEngine.safeZoneId(timezone)
+        val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zoneId)
+        val cutoff = ZonedDateTime.of(nowZdt.toLocalDate(), LocalTime.of(19, 30), zoneId)
+        return if (nowZdt.isBefore(cutoff)) "今晚 20:00" else "明早 9:00"
     }
 }

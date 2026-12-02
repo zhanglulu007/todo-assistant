@@ -85,6 +85,28 @@ public static class QuietHoursEngine
             : TimeZoneHelper.LocalDateTimeToUtcMs(localDate, endMinutes, tz);
     }
 
+    public static long? ComputeDeferredNextFireMs(
+        long firedAtMs,
+        long? normalNextFireMs,
+        string timezone,
+        AckMode ackMode,
+        bool isLeadReminder,
+        QuietHoursPolicy policy)
+    {
+        if (!normalNextFireMs.HasValue)
+        {
+            return null;
+        }
+
+        if (!ShouldSuppressNotification(firedAtMs, timezone, ackMode, isLeadReminder, policy))
+        {
+            return normalNextFireMs;
+        }
+
+        long quietEndMs = ComputeQuietHoursEndMs(firedAtMs, timezone, policy);
+        return Math.Max(normalNextFireMs.Value, quietEndMs);
+    }
+
     public static string FormatLocalDateIso(long nowMs, string timezone)
     {
         TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(timezone);

@@ -7,7 +7,10 @@ import android.os.PowerManager
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.reminder.notify.ReminderNotifier
+import com.todoassistant.reminder.notify.TimerNotifier
 import com.todoassistant.sync.SyncEngine
+import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -25,7 +28,19 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
     lateinit var syncEngine: SyncEngine
 
     @Inject
-    lateinit var timerLiveUpdateController: TimerLiveUpdateController
+    lateinit var timerNotifier: TimerNotifier
+
+    @Inject
+    lateinit var reminderNotifier: ReminderNotifier
+
+    @Inject
+    lateinit var missedSummaryScheduler: MissedSummaryScheduler
+
+    @Inject
+    lateinit var widgetUpdater: WidgetUpdater
+
+    @Inject
+    lateinit var dailyMaintenanceScheduler: DailyMaintenanceScheduler
 
     @Inject
     @ApplicationScope
@@ -42,22 +57,38 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
             ?.ifBlank { null }
             ?: ZoneId.systemDefault().id
 
+        // Lightweight non-mutating actions:
+        if (action == AlarmConstants.ACTION_OCCURRENCE_DISMISSED) {
+            Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_NOTIF_DISMISSED occId=$occurrenceId")
+            reminderNotifier.refreshGroupSummary()
+            return
+        }
+        if (action == AlarmConstants.ACTION_OCCURRENCE_ACKNOWLEDGE) {
+            // R-01: Lead warning "知道了" — dismisses notification only; preserves DB state & upcoming deadline alarm!
+            Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_LEAD_ACKNOWLEDGED occId=$occurrenceId")
+            reminderNotifier.cancelOccurrenceNotification(occurrenceId)
+            return
+        }
+
         val powerManager = context.getSystemService(PowerManager::class.java)
         val wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "TodoAssistant:OccAction#$occurrenceId",
         ).apply {
             setReferenceCounted(false)
-            acquire(10_000L)
+            acquire(12_000L)
         }
 
         val pendingResult = goAsync()
         appScope.launch {
             try {
                 val nowMs = System.currentTimeMillis()
+                AlarmRingerService.dismissOccurrence(context.applicationContext, occurrenceId)
+
                 when (action) {
                     AlarmConstants.ACTION_OCCURRENCE_DONE -> todoRepository.markDone(occurrenceId, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_10M -> todoRepository.snoozeMinutes(occurrenceId, 10, nowMs)
+                    AlarmConstants.ACTION_TIMER_EXTEND_5M -> todoRepository.extendMinutes(occurrenceId, 5, nowMs)
                     AlarmConstants.ACTION_TIMER_EXTEND_10M -> todoRepository.extendMinutes(occurrenceId, 10, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_1H -> todoRepository.snoozeMinutes(occurrenceId, 60, nowMs)
                     AlarmConstants.ACTION_OCCURRENCE_SNOOZE_TONIGHT -> todoRepository.snoozeTonight(occurrenceId, nowMs, timezone)
@@ -65,7 +96,14 @@ class OccurrenceActionReceiver : BroadcastReceiver() {
                     else -> Log.w(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_UNKNOWN action=$action occId=$occurrenceId")
                 }
                 Log.i(AlarmConstants.PROD_LOG_TAG, "OCC_ACTION_HANDLED action=$action occId=$occurrenceId")
-                timerLiveUpdateController.syncLiveTimerState(nowMs)
+
+                // P3 / W-01 Root Cause C: Converge ALL surfaces BEFORE pendingResult.finish()!
+                timerNotifier.sync(nowMs)
+                reminderNotifier.refreshGroupSummary()
+                missedSummaryScheduler.autoCancelDigestIfAllResolved(nowMs)
+                widgetUpdater.updateAllWidgets()
+                dailyMaintenanceScheduler.scheduleNextWidgetBoundary(nowMs)
+
                 if (syncEngine.isPaired()) {
                     withTimeoutOrNull(IMMEDIATE_SYNC_TIMEOUT_MS) {
                         syncEngine.syncNow("notification_action")
