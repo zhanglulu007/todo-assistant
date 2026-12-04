@@ -1,0 +1,38 @@
+# 文档目录 (Documentation)
+
+本目录存放 **待办助手 (TodoAssistant)** 的产品架构、界面设计规范及历史里程碑设计归档。
+
+## 核心文档
+
+| 文档 | 说明 |
+|---|---|
+| [design.md](design.md) | 整体产品定位、双原生技术架构、数据模型、局域网同步、系统集成与 AI 助手设计总览（`v1.3.0`） |
+| [ui-design-system.md](ui-design-system.md) | 双端统一 iOS 风格界面设计系统（色彩、排版、组件、交互、动效、品牌图标与超级岛卡片视觉规范） |
+| [../CHANGELOG.md](../CHANGELOG.md) | `v1.0.0` – `v1.3.0` 完整版本更新日志 |
+
+## 跨端协议规范与测试向量（`spec/`）
+
+| 文档 | 说明 |
+|---|---|
+| [../spec/data-model.md](../spec/data-model.md) | 跨端实体字段、SQLite 表结构、HLC 与确定性实例 ID 规范 |
+| [../spec/protocol.md](../spec/protocol.md) | 局域网同步协议 v1（配对 URI、AES-256-GCM / HMAC-SHA256、HTTP/WS 端点、mDNS/UDP 发现） |
+| [../spec/recurrence.md](../spec/recurrence.md) | 8 种触发规则、催办状态机、夜间静默时段、统一「需要处理」口径与农历/节假日规则 |
+| [../spec/ai-assistant.md](../spec/ai-assistant.md) | DeepSeek Function Calling 工具定义、ASR 语音转写与离线解析降级规范 |
+| [../spec/vectors/](../spec/vectors/) | 9 份跨端共享黄金测试向量（Android 与 Windows 单元测试直接校验） |
+
+## 客户端开发指南
+
+| 文档 | 说明 |
+|---|---|
+| [../android/README.md](../android/README.md) | Android 端（Kotlin + Jetpack Compose）构建、测试、ADB 调试与里程碑清单 |
+| [../windows/README.md](../windows/README.md) | Windows 端（.NET 10 + WinUI 3）构建、发布、防火墙规则与本地数据路径 |
+| [../tools/sync-fuzzer/README.md](../tools/sync-fuzzer/README.md) | 跨节点随机并发同步一致性压测工具使用说明 |
+
+## 历史版本设计归档（`archive/`）
+
+以下目录保留 Android 端重大版本迭代的架构设计、HyperOS 4.0 真机调研结论、交互稿与验收记录（真机原始截图与设备 dump 已脱敏移除）：
+
+| 目录 | 说明 |
+|---|---|
+| [archive/android-v1.1/](archive/android-v1.1/README.md) | Android `v1.1` 系统集成界面改造、交互易用性升级与 HyperOS 超级岛 Spike 调研 |
+| [archive/android-v1.2/](archive/android-v1.2/README.md) | Android `v1.2` 系统勿扰分级策略、定制通知卡片、桌面小部件精确重构与真机验收报告 |

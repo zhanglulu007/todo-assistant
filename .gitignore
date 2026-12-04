@@ -3,8 +3,11 @@
 Thumbs.db
 .idea/
 .vs/
+.vscode/
 *.user
 *.suo
+*.log
+*.tmp
 
 # Android / Gradle
 android/.gradle/
@@ -12,6 +15,7 @@ android/**/build/
 android/local.properties
 android/keystore.properties
 android/.kotlin/
+android/app/release/
 *.apk
 *.aab
 *.jks

@@ -1,155 +1,144 @@
-# 智能待办助手 · 方案 v2
+# 待办助手 (TodoAssistant) · 产品与架构设计
 
-> 目标一句话：**"不会漏掉的提醒"** —— 提醒要可靠地到达，该确认的事没确认就一直追着你，两端数据自动保持一致。
+> 一句话定位：**「不会漏掉的提醒」** —— 闹钟级可靠提醒、确认追办机制、双端私有局域网无感双向同步、深度原生系统集成，外加可选的 DeepSeek 自然语言与语音助手。
 
-## 0. 已确认的决策
-
-| # | 决策 |
-|---|---|
-| 1 | 不计开发工作量，**呈现效果和性能优先** → 两端都用**原生技术栈**开发 |
-| 2 | 电脑**经常开机** → 电脑作为常驻同步中心，手机主动连接即可 |
-| 3 | 提醒**两端都弹**，一端确认后另一端尽快取消后续提醒 |
-| 4 | 大模型用 **DeepSeek 官方 API / 其他 OpenAI 兼容 API**，不考虑本地模型 |
-| 5 | 系统日历：**待定**（先做成可配置项，默认"仅显示"） |
-| 6 | MVP = 可靠提醒 + 确认机制 + 局域网同步；大模型是后续功能，用于**文字/语音 → 操作** |
+当前基线版本：**`v1.3.0`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
 
 ---
 
-## 1. 产品定位与提醒模型
+## 1. 核心架构决策
 
-### 1.1 差异点
-
-| 差异点 | 说明 |
-|---|---|
-| **提醒可靠性优先** | 在 HyperOS 上用闹钟级精确提醒，可选再写入系统日历作为第二道保障 |
-| **"确认型"提醒** | 没点"完成"就按策略反复提醒；一端确认后，另一端自动取消 |
-| **计时模板** | 洗衣服、煮饭这类事一键开始倒计时，到点提醒并要求确认 |
-| **私有同步** | 局域网同步，以修改时间为准，不依赖云 |
-| **自然语言**（后续） | 一句话或一段语音，转成新建、修改、完成、推迟等操作 |
-| **原生体验** | Android 用 Material 3 Expressive，Windows 用 Fluent / Mica，两端都符合系统原生风格 |
-
-### 1.2 提醒类型 = 触发方式 × 提醒策略
-
-**触发方式**
-
-| 类型 | 例子 |
-|---|---|
-| 一次性定时 | 周五 15:00 开会 |
-| 固定周期（RRULE） | 每周一 9:00 写周报；每月 10 号还信用卡 |
-| **完成后间隔** | 换床单、浇花（下次时间 = 上次完成时间 + N 天） |
-| **计时模板** | 洗衣服 45 分钟、煮饭 30 分钟 |
-| 截止日 + 多次提前提醒 | 提前 3 天、1 天、2 小时各提醒一次 |
-| 农历周期 | 家人农历生日 |
-| 工作日周期（含法定节假日和调休） | 每个工作日早上打卡 |
-| 情境触发（后续） | "下次打开电脑时提醒"、"连上家里 Wi-Fi 时提醒" |
-| 收件箱 | 还没定时间的事 |
-
-**提醒策略**
-
-| 策略 | 行为 |
-|---|---|
-| 仅通知 | 弹一次就算完成 |
-| **需确认** | 每 N 分钟重复提醒，直到你点完成、跳过或稍后（可设上限次数） |
-| 强提醒 | 全屏 + 响铃，相当于闹钟 |
-| 错过汇总 | 过期未确认的事项，第二天早上或打开电脑时汇总推送一次 |
-
-通知上直接提供操作按钮：`完成` / `10 分钟后` / `1 小时后` / `今晚`。另外支持免打扰时段（夜间只记录不弹出）和子任务清单。
+| # | 决策 | 说明 |
+|---|---|---|
+| 1 | **双端全原生技术栈** | 追求系统级呈现效果、低占用与底层能力直接访问，不引入跨平台桥接层 |
+| 2 | **PC 为局域网常驻同步中心** | Windows 端托盘常驻内置 Kestrel 服务，Android 端通过 mDNS / UDP / Tailscale 自动发现并连接 |
+| 3 | **双端同时提醒 + 确认即收敛** | 提醒两端独立可靠触发；任一端完成/推迟后，另一端尽快取消后续催办或通知 |
+| 4 | **确定性协议 + 黄金测试向量对齐** | `spec/` 共享规范 + 9 份跨端黄金测试向量（`spec/vectors/*.json`）保证 Kotlin 与 C# 行为逐位一致 |
+| 5 | **私有化优先，AI 可选降级** | 核心提醒、局域网同步与离线中文规则解析完全离线可用；接入 DeepSeek / OpenAI 兼容 API 后增强复杂自然语言与语音识别 |
+| 6 | **本地硬件加密存储凭据** | 配对密钥与 AI API Key 分别由 `AndroidKeyStore` 与 Windows `DPAPI` 本机加密保存，绝不参与同步或明文落盘 |
 
 ---
 
-## 2. 技术选型：双原生
+## 2. 产品定位与提醒模型
 
-| 端 | 技术栈 | 选它的理由 |
+### 2.1 核心特性
+
+| 维度 | 说明 |
+|---|---|
+| **闹钟级可靠提醒** | Android 端基于分级 `AlarmManager`（`setAlarmClock` + 预埋兜底闹钟 + 开机/时区/时间重建）与系统勿扰分级分流；可选同步至系统本地日历作为第二道视图保障 |
+| **确认型重复催办** | 未点击「完成 / 跳过 / 推迟」前按间隔持续催办（支持固定次数与不限次数），任一端处理后另一端自动收敛 |
+| **一键计时模板** | 洗衣服、煮饭、番茄钟等高频场景一键开跑；Android 16/17 实时更新（HyperOS 4.0 超级岛 4 档展示模式 + 桌面环形表盘小部件 + 控制中心面板）与 Windows 托盘右键同步支持 |
+| **私有局域网同步** | 离线扫码配对，全链路 AES-256-GCM 加密 + HMAC-SHA256 双向签名，HLC + LWW 自动收敛，配合 Tailscale 可无缝远程同步 |
+| **自然语言与语音助手** | 一句话或一段语音转结构化操作（新建 / 修改 / 完成 / 推迟 / 计时 / 删除 / 查询），全程预览勾选确认，无网自动降级本地确定性解析器 |
+| **统一视觉与原生体验** | 双端统一 iOS 风格设计系统（见 [ui-design-system.md](ui-design-system.md)）与「05 琉璃叠卡」品牌图标，兼顾 Android Material 3 与 Windows Fluent / Mica 原生人体工学 |
+
+### 2.2 提醒模型 = 8 种触发方式 × 3 种确认模式
+
+**触发方式（`trigger_type`）**
+
+| 类型 | 场景示例 |
+|---|---|
+| 一次性定时（`once`） | 周五 15:00 开会 |
+| 固定周期（`rrule`） | 每周一 9:00 写周报；每月 10 号还信用卡（RFC 5545） |
+| 完成后间隔（`interval`） | 换床单、浇花（下次时间 = 上次完成时间 + N 天） |
+| 计时模板（`timer`） | 洗衣服 45 分钟、煮饭 30 分钟、快速临时倒计时 |
+| 截止日 + 提前提醒（`deadline`） | 提前 3 天、1 天、2 小时分阶段预警 + 截止提醒 |
+| 农历周期（`lunar`） | 家人农历生日、传统节日（两端同源 6tail 农历算法） |
+| 中国法定工作日（`workday`） | 每个法定工作日打卡（内置法定节假日与调休补班表） |
+| 收件箱（`inbox`） | 暂未排期的灵感与待办 |
+
+**确认模式（`ack_mode`）**
+
+| 模式 | 行为 |
+|---|---|
+| 仅通知（`notify`） | 到达时投递一次；跨日后不再误计入逾期、红点或错过汇总；计时型到点自动收口 |
+| 需确认（`confirm`） | 常驻通知卡片并按策略重复催办，直到点击完成、跳过或推迟；支持系统勿扰下节流轻振 |
+| 强提醒（`alarm`） | 独立闹钟音频通道 + 锁屏全屏强提醒页 + 超级岛焦点置顶，系统允许闹钟时穿透勿扰 |
+
+通知卡片直接支持快捷操作：`完成` / `10 分钟后` / `1 小时后` / `今晚`（计时支持 `+10 分钟` / `完成`）。同时支持**夜间静默时段**、**系统勿扰分级分流**、**每日错过汇总**与**子任务清单**。
+
+---
+
+## 3. 双原生技术栈与一致性保障
+
+### 3.1 技术选型对比
+
+| 模块 | Android（Kotlin） | Windows（C# / .NET 10） |
 |---|---|---|
-| **Android** | **Kotlin + Jetpack Compose（Material 3 Expressive）** | 动画和交互效果最好；直接使用 AlarmManager、CalendarContract、Glance 小部件、快捷设置磁贴（Tile）、Live Updates 等系统能力，不需要桥接层 |
-| **Windows** | **C# / .NET 10 + WinUI 3（Windows App SDK）** | 微软官方的现代 UI 框架，原生 Fluent 外观和 Mica 背景；原生 Toast 通知支持按钮，也能在应用未运行时唤起；后台常驻占用低 |
-
-### 2.1 两套代码怎么保证一致
-
-两端各写一份实现，靠三样东西对齐：
-
-1. **共享协议规范** `spec/`：同步协议、数据结构（JSON Schema）、HLC 规则、合并规则、周期展开规则
-2. **黄金测试向量** `spec/vectors/*.json`：一批"输入 → 期望输出"用例（HLC 比较、记录合并、RRULE 展开、农历和调休计算），**两端的单元测试跑同一批用例**
-3. **跨端集成测试**：在 PC 上启动同步服务，用一个模拟客户端跑随机修改序列，断言两端最终数据完全一致
-
-农历和节假日两端都用 **6tail 的 lunar 库**（有 Java 和 C# 两个版本，内置法定节假日和调休数据），算法同源，结果天然一致。
-
-> [!NOTE]
-> 也考虑过用 Rust 写共享核心，再通过 UniFFI 生成 Kotlin 和 C# 绑定。但需要共享的逻辑本身不多（HLC、合并、周期展开），引入 Rust 会带来交叉编译和绑定层调试的成本，收益有限，所以没有采用。
-
-### 2.2 主要依赖
-
-| 用途 | Android (Kotlin) | Windows (C#) |
-|---|---|---|
-| UI | Jetpack Compose + Material 3 | WinUI 3 + CommunityToolkit |
-| 架构 | ViewModel + Hilt | CommunityToolkit.Mvvm + 依赖注入 |
-| 数据库 | Room（SQLite） | Microsoft.Data.Sqlite + Dapper |
-| 序列化 | kotlinx.serialization | System.Text.Json（源码生成） |
-| RRULE | dmfs `lib-recur` | `Ical.Net` |
+| UI 框架 | Jetpack Compose + Material 3 | WinUI 3（Windows App SDK 1.8，Mica） |
+| 架构 / 注入 | ViewModel + Hilt | CommunityToolkit.Mvvm + DI |
+| 本地数据库 | Room（SQLite WAL，含迁移 Schema） | Microsoft.Data.Sqlite + WAL |
+| 序列化 | kotlinx.serialization | System.Text.Json |
+| 周期规则（RRULE） | dmfs `lib-recur` | `Ical.Net` |
 | 农历 / 节假日 | `cn.6tail:lunar` | `lunar-csharp` |
-| 网络 | OkHttp（HTTP + WebSocket） | 内嵌 Kestrel（HTTP + WebSocket 服务端） |
-| 局域网发现 | `NsdManager`（mDNS） | Win32 DnsService API 注册 mDNS 服务 |
-| 后台 / 通知 | AlarmManager、WorkManager、NotificationCompat | AppNotificationManager、托盘图标（H.NotifyIcon）、RegisterHotKey |
-| 桌面入口 | Glance 小部件、快捷设置磁贴、分享入口 | 托盘、全局热键快速输入、开机自启 |
-| 打包 | 侧载 APK（无应用商店权限政策限制） | 免打包（unpackaged）+ Velopack 安装与自动更新 |
+| 网络与同步 | OkHttp（HTTP + WebSocket） | 内嵌 Kestrel（HTTP + WebSocket 服务端） |
+| 局域网发现 | `NsdManager` + UDP `52818` | Win32 `DnsServiceRegister` + UDP `52818` |
+| 提醒与系统集成 | `AlarmManager`、`WorkManager`、`CalendarContract`、Glance + 原生 XML 小部件、`TileService`、Live Updates / 超级岛 | 进程内调度器、WinRT Toast（COM 冷启动激活）、`H.NotifyIcon.WinUI` 托盘、`RegisterHotKey` 全局热键 |
+| 安全存储 | `AndroidKeyStore`（AES-GCM） | Windows DPAPI（`CryptProtectData`） |
+| 分发形式 | 侧载 Release APK（R8 混淆压缩） | 免打包自包含 x64 ZIP |
+
+### 3.2 跨端行为一致性保障
+
+两端分别以原生语言实现领域层，通过三层机制确保行为完全一致：
+
+1. **共享协议规范（`spec/`）**：明确定义数据模型（`data-model.md`）、同步加密与线协议（`protocol.md`）、周期/状态机/勿扰/注意口径（`recurrence.md`）及 AI 工具契约（`ai-assistant.md`）。
+2. **9 份黄金测试向量（`spec/vectors/*.json`）**：覆盖 HLC、LWW 合并、同步加解密、8 种周期与节假日展开、催办状态机、静默汇总、自然语言离线解析、展示状态模型及统一「需要处理」口径；Android 与 Windows 单元测试直接加载同一套 JSON 向量断言。
+3. **跨节点并发一致性压测（`tools/sync-fuzzer/`）**：拉起真实 Kestrel 服务与多节点独立 SQLite WAL 数据库，模拟时钟偏移与随机离线并发写删改，验证规范化 SHA-256 摘要与全表逐行收敛。
 
 ---
 
-## 3. 整体架构
+## 4. 整体架构与代码组织
 
 ```mermaid
 flowchart TB
-    Spec["spec/ 协议规范 + 黄金测试向量"]
+    Spec["spec/ 协议规范 + 9 份黄金测试向量"]
 
-    subgraph Android["Android：Kotlin + Compose"]
-        AUI["界面 / 小部件 / 磁贴 / 分享"]
-        ADom["领域层：模型、HLC、合并、周期引擎"]
-        ARoom["Room 本地库"]
-        AAlarm["AlarmManager + 提醒接收器"]
-        ACal["系统日历映射（可选）"]
-        ASync["同步客户端<br/>NSD 发现 + HTTP/WS"]
-        ATrig["触发器：网络回调、WorkManager、前台、开机"]
+    subgraph Android["Android：Kotlin + Jetpack Compose"]
+        AUI["主界面 / 浮卡 / 桌面小部件 / 磁贴 / 分享速记"]
+        ADom["领域层：模型、HLC、合并、周期引擎、状态机"]
+        ARoom["Room SQLite (WAL)"]
+        AAlarm["分级 AlarmManager + 勿扰分流 + Live Updates / 超级岛"]
+        ACal["系统日历映射（CalendarContract）"]
+        ASync["同步客户端（NSD / UDP + HTTP / WS）"]
     end
 
-    subgraph Windows["Windows：C# + WinUI 3"]
-        WUI["窗口 / 托盘 / 热键快速输入"]
-        WDom["领域层：模型、HLC、合并、周期引擎"]
-        WDb["SQLite 本地库"]
-        WToast["调度器 + 原生 Toast"]
-        WSrv["同步服务<br/>Kestrel + mDNS 广播"]
+    subgraph Windows["Windows：C# / .NET 10 + WinUI 3"]
+        WUI["Fluent 主窗 / 托盘 / Alt+Shift+Space 速记"]
+        WDom["TodoAssistant.Core：领域层 + 同步引擎 + AI 解析"]
+        WDb["SQLite (WAL)"]
+        WToast["调度器 + 原生 WinRT Toast"]
+        WSrv["内嵌 Kestrel（HTTP / WS + mDNS / UDP）"]
     end
 
     Spec -.->|"同一批测试向量"| ADom
     Spec -.->|"同一批测试向量"| WDom
-    ASync <-->|"局域网 / Tailscale"| WSrv
-    ASync -.->|"预留"| Cloud["云同步：WebDAV"]
-    WSrv -.->|"预留"| Cloud
-    ADom -.->|"后续"| LLM["DeepSeek API + 语音识别 API"]
-    WDom -.->|"后续"| LLM
+    ASync <-->|"LAN / Tailscale（AES-256-GCM + HMAC）"| WSrv
+    ADom -.->|"可选"| LLM["DeepSeek / OpenAI 兼容 API + ASR"]
+    WDom -.->|"可选"| LLM
 ```
 
-**目录结构**
-
-```
+```text
 todo-assistant/
-├─ spec/                 # 协议文档、JSON Schema、黄金测试向量
-├─ android/              # Gradle 工程（Kotlin + Compose）
-│  └─ app/src/main/java/.../{domain,data,sync,reminder,calendar,ui,widget}
-├─ windows/              # .NET 解决方案
-│  ├─ TodoAssistant.Core/     # 领域层 + 同步（纯 .NET 类库，可单独测试）
-│  ├─ TodoAssistant.App/      # WinUI 3 应用
-│  └─ TodoAssistant.Tests/
-└─ tools/sync-fuzzer/    # 跨端随机同步一致性测试
+├── android/                  # Android 客户端（Kotlin + Jetpack Compose）
+├── windows/                  # Windows 客户端与同步服务端（.NET 10 + WinUI 3）
+│   ├── TodoAssistant.Core/   # 纯 .NET 领域层、周期引擎、同步协议、AI 解析
+│   ├── TodoAssistant.App/    # WinUI 3 桌面应用、托盘与内嵌 Kestrel
+│   └── TodoAssistant.Tests/  # 单元测试与 9 份黄金向量验证
+├── spec/                     # 跨端协议规范、法定节假日表与黄金测试向量
+├── docs/                     # 架构设计、UI 规范与历史版本设计归档
+└── tools/
+    ├── release.ps1           # 双端测试、构建、打包与部署脚本
+    └── sync-fuzzer/          # 多节点并发同步一致性压测工具
 ```
 
 ---
 
-## 4. 数据模型
+## 5. 数据模型与状态机
 
 ```mermaid
 erDiagram
     TASK ||--o{ OCCURRENCE : "生成实例"
-    OCCURRENCE ||--o{ ACTION_LOG : "操作记录"
+    OCCURRENCE ||--o{ ACTION_LOG : "操作日志"
     TASK }o--o{ TAG : "标签"
 
     TASK {
@@ -186,182 +175,92 @@ erDiagram
     }
 ```
 
-- **实例 ID 确定性生成**：两端各自展开同一条周期任务，得到的实例 ID 相同，合并时不会重复
-- **ActionLog 只追加不修改**：没有冲突；"上次完成时间"、统计数据都从这里算
-- 每张表在本地额外维护一个 `local_seq`（本地写入序号，不参与同步），用于增量同步
+- **确定性实例 ID**：双端各自展开周期任务得到相同实例 ID，离线并发完成也不会产生重复记录。
+- **只追加操作日志（`action_logs`）**：无写冲突，精确支撑「完成后间隔」与统计审计。
+- **本地递增序号（`local_seq`）**：仅本机维护、不参与同步，用于严格单调的增量游标拉推。
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
-    pending --> fired: 到点
-    fired --> snoozed: 稍后
-    snoozed --> fired: 到点
+    pending --> fired: 到点触发
+    fired --> snoozed: 稍后推迟
+    snoozed --> fired: 推迟到点
     fired --> done: 完成
     fired --> skipped: 跳过
     fired --> missed: 超过宽限期
     missed --> done: 补确认
     pending --> done: 提前完成
-    done --> [*]
-    skipped --> [*]
+    done --> pending: 撤销恢复
+    skipped --> pending: 撤销恢复
 ```
+
+> 完整字段与边沿规则见 [spec/data-model.md](../spec/data-model.md) 与 [spec/recurrence.md](../spec/recurrence.md)。
 
 ---
 
-## 5. 同步设计
+## 6. 局域网无感双向同步
 
-### 5.1 以修改时间为准：HLC + LWW
+### 6.1 HLC + LWW 与增量兜底
 
-```
-HLC = (物理毫秒, 计数器, 设备ID)   按字典序比较
-```
+- **混合逻辑时钟（HLC）**：`(物理毫秒, 计数器, 设备ID)` 按字典序比较，容忍双端时钟偏差并确保后发修改胜出；删除写入永久墓碑防止数据复活。
+- **增量 + 规范化摘要兜底**：按对端 `local_seq` 增量拉推；每次同步校验全量记录 `(id, hlc)` 规范化 SHA-256 摘要，发现漂移自动回落全量交换。
 
-HLC（混合逻辑时钟）能容忍两台设备的系统时钟有偏差，同时保证"真实时间上后发生的修改一定胜出"。合并时，每条记录取 HLC 较大的版本（LWW，后写者胜）。删除操作不直接抹掉记录，而是写入**墓碑并永久保留**，防止已删除的数据被同步"复活"。
+### 6.2 拓扑、安全与发现
 
-| 情况 | 结果 |
-|---|---|
-| 手机在外修改了 A，电脑没动 | 同步后电脑采用手机版本 |
-| 两端都改了 A | 后改的一方胜出 |
-| 一端删除，另一端修改 | 比较 HLC，谁晚听谁的 |
-| 两端都完成了同一个实例 | 实例 ID 相同，自动合并 |
+- **服务端（Windows）**：Kestrel 监听 TCP `52817`（HTTP + WebSocket），广播 mDNS `_todoassist._tcp`，并通过 UDP `52818` 响应发现请求及在开机/唤醒/切网时发送上线广播。
+- **客户端（Android）**：按 `手动/Tailscale → 上次可达地址 → mDNS → UDP 52818` 顺序解析端点；前台保持已认证 WebSocket 长连接实现秒级推送。
+- **离线扫码配对**：Windows 生成 5 分钟一次性二维码（地址、设备 ID、32 字节共享密钥），配对成功后全部 HTTP/WS 载荷采用 **AES-256-GCM 加密 + HMAC-SHA256 双向签名（Encrypt-then-MAC）** 与 5 分钟重放窗口保护。
 
-第一版按整条记录合并；数据结构上预留**按字段合并**的扩展空间（例如手机改标题、电脑改时间，两处修改都能保留）。
-
-### 5.2 增量 + 全量兜底
-
-- 每次只拉取"对端 `local_seq` 大于上次同步位置"的记录。这种方式在任何拓扑下都正确，以后加入云同步也不会漏数据
-- 每次同步顺便比对一次全量摘要（所有记录的 `id` + `hlc` 做哈希），不一致就全量交换。数据量只有几百 KB，满足"全量同步、本地完整保存"的要求
-
-### 5.3 拓扑与安全
-
-- **电脑**：托盘常驻，运行同步服务（Kestrel，HTTP + WebSocket），并通过 mDNS 广播 `_todoassist._tcp`
-- **手机**：主动发现并连接电脑。App 在前台时保持 WebSocket 长连接，两端实时双向推送
-- **配对**：电脑显示二维码（地址、设备 ID、32 字节密钥），手机扫一次即可。之后每个请求用 HMAC 签名，载荷用 AES-GCM 加密
-- **发现兜底**：mDNS 失败时依次尝试 UDP 广播、上次成功连接的 IP、手动填写 IP。安装程序会自动添加 Windows 防火墙规则
-- **在外同步**：两端都装 Tailscale 后，手机在外也能直接连到家里的电脑，不需要额外开发
+### 6.3 提醒前快速核对去重
 
 ```mermaid
 sequenceDiagram
-    participant P as 手机
-    participant W as 电脑（常驻同步服务）
-    P->>W: 发现（mDNS / 上次 IP）+ HMAC 握手
-    P->>W: 请求 seq > N 的变更，附带我的摘要
-    W-->>P: 变更列表 + 电脑端摘要
-    P->>P: 按 HLC 合并
-    P->>W: 推送我的变更（seq > M）
-    W->>W: 按 HLC 合并，刷新提醒调度
-    W-->>P: 确认新的同步位置
-    Note over P,W: 摘要不一致时触发全量交换
-    Note over P,W: App 在前台时保持 WebSocket，双向实时推送
-```
-
-### 5.4 自动同步时机
-
-| 端 | 触发时机 |
-|---|---|
-| **手机** | 本地变更（防抖 2 秒）· App 回到前台 · **连上 Wi-Fi、切换网络、VPN 连通** · 在通知上点了完成或稍后（**立即同步**）· **提醒弹出前快速核对**（见 5.5）· WorkManager 每 15 分钟 · 开机 · 下拉刷新 |
-| **电脑** | 启动 · 从睡眠唤醒 · 网络变化 · 本地变更（手机有长连接时立即推送）· 退出前把未同步数据推送出去 · 启动或唤醒时发 UDP 上线广播，手机若在线就立刻来同步 |
-
-### 5.5 两端都弹时的去重：提醒前快速核对
-
-在电脑上点了完成之后，手机怎么知道不用再弹了？国内的小米手机通常没有 Google 推送服务（FCM），电脑无法主动唤醒手机。所以反过来，**由手机在每次弹提醒前去电脑那里核对一下**：
-
-```mermaid
-sequenceDiagram
-    participant A as 手机 AlarmManager
-    participant R as 提醒接收器（Kotlin）
-    participant W as 电脑
-    A->>R: 到点（含重复提醒的第 n 次）
-    R->>W: 快速增量同步（超时 1.5 秒）
-    alt 电脑上已完成或已推迟
-        R->>R: 不弹通知，取消剩余的重复提醒
-    else 未完成，或电脑不可达
-        R->>R: 照常弹出通知，排下一次重复提醒
+    participant A as Android AlarmManager
+    participant R as OccurrenceAlarmReceiver
+    participant W as Windows Kestrel 服务端
+    A->>R: 到达提醒时间（含催办第 n 次）
+    R->>W: 提醒前快速增量同步（1.5 秒超时）
+    alt Windows 端已完成 / 跳过 / 推迟
+        R->>R: 静默收敛，取消后续催办
+    else 尚未处理，或电脑不可达
+        R->>R: 照常投递本地提醒并排下一次闹钟
     end
 ```
 
-- 反方向（手机上点完成）：手机立即推送给电脑，电脑取消对应的 Toast 和后续提醒
-- **电脑不可达时一定照常弹出**，核对只用来减少重复，不能影响提醒可靠性
+- 电脑不可达时**始终照常弹出**，核对机制仅用于去重，绝不降低提醒可靠性。
+- 反向场景（手机端处理）立即推送至 Windows，Windows 取消对应 Toast 与调度器条目；同时支持 PC 先触发同步 `FIRED` 后，Android 仍经 `LocalFireAlertDispatcher` 补发本机提醒。
 
 ---
 
-## 6. 提醒可靠性
+## 7. 双端系统深度集成
 
-### 6.1 Android / HyperOS
+### 7.1 Android（Android 14–17 / HyperOS 4.0）
 
-| 措施 | 说明 |
-|---|---|
-| `setAlarmClock()` | 闹钟级精确提醒，Doze 模式下也会触发 |
-| `USE_EXACT_ALARM` | 侧载安装，没有应用商店的权限政策限制 |
-| 重复提醒由接收器"接力"安排 | 每次触发后再排下一次；同时**预先多排一个兜底闹钟**，防止接收器被系统打断导致后续提醒丢失 |
-| 系统事件后重新注册 | 开机、时区变化、App 更新、修改系统时间后，重新注册所有闹钟 |
-| 首次启动引导 | 自启动、省电策略设为"无限制"、在最近任务里锁定、开启锁屏通知和悬浮通知 |
-| 强提醒 | 全屏 intent + 闹钟音频通道 |
-| 计时任务（如洗衣服） | 用 Live Updates（ProgressStyle）显示倒计时进度，并适配 HyperOS 焦点通知 / 超级岛（需真机验证） |
-| 系统日历（待定） | 每个任务可选 `off` / `display`（日历里只显示，不提醒）/ `remind`（由日历负责提醒，仅适用于"仅通知"类任务）。"需确认"类必须由 App 自己提醒 |
+- **分级闹钟与可靠性自检**：强提醒与需确认主触发使用 `setAlarmClock()`，其余使用 `setExactAndAllowWhileIdle()`；内置 7 项**提醒可靠性中心**（含 MIUI `AppOps` 实时反射检测、系统勿扰/闹钟音量告警与 10 秒链路自测）。
+- **系统勿扰分级分流**：实时监听 `ZenMode`、`AudioManager` 真实响铃状态与闹钟音量，默认「按级别分流」（仅通知单卡静默、需确认节流轻振、强提醒穿透响铃），勿扰结束后推送静默汇总卡；原地保护既有 `*_v2` 渠道与用户权限配置。
+- **超级岛与实时倒计时（4 档模式）**：支持 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡` 自由切换；零前台服务 `FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle` + 镂空游标环 + Android 17 `STYLE_ICON_AND_TEXT` / `EMPHASIS_PRIMARY` 胶囊按钮；搭配 Compose 自绘实时浮卡 `IslandOverlayActivity` 与定制 `RemoteViews` 通知卡片。
+- **桌面入口与系统日历**：3 款 Glance `SizeMode.Exact` + 原生 XML 小部件（今日待办、环形表盘一键计时、1×1 速记）、2 个控制中心磁贴（含半透明 `TilePanelActivity`）、系统分享与划词速记，以及按任务可配置的 `CalendarContract` 本地日历映射。
 
-### 6.2 Windows
+### 7.2 Windows（Windows 11）
 
-- 开机自启，常驻托盘；关闭窗口时释放界面资源，后台常驻占用低
-- 内部调度器按时触发 Toast 通知（带完成、稍后按钮）；另外注册系统计划 Toast 作为兜底
-- 从睡眠唤醒后，立即补发睡眠期间错过的提醒（汇总成一条通知）
-- 全局热键（如 `Alt+Shift+Space`）呼出 Fluent 风格的快速输入框
+- **原生常驻**：WinUI 3 + Mica 窗口，开机自启与托盘常驻，支持托盘右键一键计时与夜间静默开关，全局快捷键 `Alt+Shift+Space` 呼出 HiDPI 自适应速记窗。
+- **可靠提醒**：进程内滚动调度器 + WinRT 原生 Toast（支持冷启动 COM 回调完成/推迟）+ 睡眠唤醒错过补发汇总。
 
 ---
 
-## 7. 大模型（后续阶段）
+## 8. DeepSeek 自然语言与语音助手
 
 ```mermaid
 flowchart LR
-    V["语音"] --> ASR["语音识别 API"] --> T["文本"]
-    I["文字输入"] --> T
-    T --> DS["DeepSeek<br/>function calling"]
-    DS --> Ops["操作列表<br/>新建 / 修改 / 完成 / 推迟 / 删除 / 查询"]
-    Ops --> C["预览卡片，用户确认"] --> DB["写入本地库，然后同步"]
+    V["语音录音 (16kHz PCM WAV)"] --> ASR["DeepSeek /v1/tools/asr<br/>OpenAI 兼容 ASR / 系统语音"] --> T["文本"]
+    I["自然语言输入"] --> T
+    T --> DS["DeepSeek / OpenAI 兼容<br/>Function Calling（7 工具）"]
+    T -.->|"无网 / 无 Key 兜底"| Off["双端一致离线确定性解析器"]
+    DS --> Ops["结构化操作预览（逐项勾选）"]
+    Off --> Ops
+    Ops --> DB["确认写入本地库并同步"]
 ```
 
-- **文字转操作**：DeepSeek（`deepseek-chat`）通过 function calling 输出结构化的操作列表，例如"把今晚倒垃圾推到明天，洗衣服开始计时"会解析成两个操作。Prompt 里带上当前时间、时区、节假日，以及相关任务的摘要，让模型能定位"那件事"指的是哪条任务
-- **语音**：DeepSeek 本身不支持语音识别，需要另接一个识别服务。抽象成统一的 `ASR` 接口，候选有：硅基流动 SenseVoice（OpenAI 兼容的转写接口）、阿里云百炼 Paraformer、讯飞。手机端可选系统识别作为兜底
-- **安全**：所有修改都必须经过预览确认，删除需要二次确认。API Key 只存在本地（Android Keystore / Windows DPAPI），不参与同步
-- **离线兜底**：本地规则解析器处理"明天下午 3 点"、"每周一"等常见说法
-
----
-
-## 8. 开发环境与路线
-
-### 8.1 环境现状（已检测）
-
-| 项 | 现状 | 需要做 |
-|---|---|---|
-| JDK | 21 ✅ | — |
-| Android SDK | `D:\dev\AndroidSdk`，platforms 34–36，build-tools 37 ✅ | 把 `platform-tools` 加入 PATH（adb） |
-| .NET | 只有 SDK 6.0 ❌ | 安装 **.NET 10 SDK**（winget） |
-| Visual Studio | 2022 Professional 17.12 | 命令行构建足够；如需在 IDE 中调试 WinUI 3，需要对应的工作负载 |
-| Windows | 11 22H2 (22621) ✅ | 支持 Mica 和 Windows App SDK |
-| 真机 | 小米 15 | 打开 USB 调试，连接电脑 |
-
-### 8.2 路线
-
-```mermaid
-flowchart LR
-    M0["M0 环境 + 技术验证"] --> M1["M1 单机核心"] --> M2["M2 局域网同步"] --> M3["M3 系统集成"] --> M4["M4 文字/语音转操作"] --> M5["M5 云同步"]
-```
-
-| 阶段 | 内容 | 验收标准 |
-|---|---|---|
-| **M0** | 搭建环境和两端工程骨架；写 `spec` 初稿；在真机上验证：①杀进程、Doze 状态下闹钟是否准时 ②Windows Toast 按钮回调 ③手机通过 mDNS 发现电脑并完成一次 HTTP 往返 | 三项验证都通过 |
-| **M1** | 数据模型、周期引擎（含农历和调休）、增删改查界面、提醒调度、确认/稍后/重复提醒、计时模板、托盘、热键、黄金测试向量 | 两端都能独立使用 |
-| **M2** | HLC、合并、扫码配对、增量+全量同步、全部自动触发点、WebSocket、提醒前快速核对、跨端随机一致性测试 | 离线修改后两端自动收敛；随机测试全部通过 |
-| **M3** | 系统日历（按最终决定实现）、小部件、磁贴、分享入口、Live Updates、错过汇总、免打扰 | 日常使用不需要打开 App |
-| **M4** | DeepSeek 文字转操作、语音识别接入、预览确认、离线规则解析 | 常见说法解析准确率超过 90% |
-| **M5** | WebDAV 云同步 | 在外面也能同步 |
-
-> [!IMPORTANT]
-> M0 的真机验证需要你配合：小米 15 打开**开发者选项 → USB 调试**，并用数据线连接电脑。有些步骤需要你在手机上手动操作和观察（例如锁屏放置 30 分钟后看提醒是否准时）。
-
----
-
-## 9. 仍待确认
-
-1. **系统日历模式**：可以先按"每个任务可配置、默认仅显示"来做，以后再定
-2. **应用名称和包名**：暂定 `TodoAssistant`，包名 `com.<你的标识>.todoassistant`
-3. **语音识别服务**：到 M4 再定，届时需要你注册 API Key
+- 支持 `create_task`、`update_task`、`complete_occurrence`、`snooze_occurrence`、`start_timer`、`delete_task`、`query_tasks` 共 7 个标准工具。
+- 每次调用附带当前时间、时区、农历/节假日与活跃任务摘要，精准消歧；所有操作需用户预览确认，`delete_task` 强制二次确认弹窗。
+- 完整工具 Schema 与降级策略见 [spec/ai-assistant.md](../spec/ai-assistant.md)。

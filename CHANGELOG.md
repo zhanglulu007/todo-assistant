@@ -27,7 +27,7 @@
 
 ## [1.2.0] - 2026-12-04
 
-Android 端围绕 HyperOS 4.0（Android 17）日常真机体验完成全面升级：引入系统勿扰分级分流策略、全新定制通知栏卡片与大号胶囊交互、桌面小部件原生 XML 精确排版与环形表盘视觉重构、控制中心 Compose 面板，并同步对齐 Windows 端与跨端「需要处理」统一判定规范（完整设计文档见 `docs/android-v1.2/`）。
+Android 端围绕 HyperOS 4.0（Android 17）日常真机体验完成全面升级：引入系统勿扰分级分流策略、全新定制通知栏卡片与大号胶囊交互、桌面小部件原生 XML 精确排版与环形表盘视觉重构、控制中心 Compose 面板，并同步对齐 Windows 端与跨端「需要处理」统一判定规范（完整设计文档见 [docs/archive/android-v1.2/](docs/archive/android-v1.2/README.md)）。
 
 ### 跨端规范与 Windows 对齐
 - 新增第 9 份共享黄金测试向量 `spec/vectors/attention_vectors.json` 与纯领域规则 `AttentionRules`（决策 D11），双端统一「需要处理 / 逾期 / 计时进行中 / 今日待办 / 已提醒」判定口径，「仅通知」不再误计入任何红色逾期数字、角标或每日汇总。
@@ -74,7 +74,7 @@ Android 端系统集成界面与交互易用性全面升级，并同步更新双
 
 ### Android 通知、锁屏、实时活动与 HyperOS 超级岛
 - 升级为 **v2 语义通知渠道体系**（`NotificationChannelRegistry` / `ReminderNotifier` / `TimerNotifier` / `DigestNotifier`），按仅通知、需确认催办、强提醒、实时计时、计时完成、每日汇总分级分流并同步维护分组汇总通知。
-- 重构实时倒计时为 **零前台服务（Zero-FGS）Android 16/17 标准 Live Update**（`FLAG_PROMOTED_ONGOING` + `Notification.ProgressStyle` + `TimerProgressScheduler`），实测在 HyperOS 4.0 上免企业白名单自动晋升至顶部超级岛胶囊与展开卡片，并保留 HyperOS 超级岛实验开关与自动降级机制（详见 [spike-hyperisland.md](docs/android-v1.1/spike-hyperisland.md)）。
+- 重构实时倒计时为 **零前台服务（Zero-FGS）Android 16/17 标准 Live Update**（`FLAG_PROMOTED_ONGOING` + `Notification.ProgressStyle` + `TimerProgressScheduler`），实测在 HyperOS 4.0 上免企业白名单自动晋升至顶部超级岛胶囊与展开卡片，并保留 HyperOS 超级岛实验开关与自动降级机制（详见 [spike-hyperisland.md](docs/archive/android-v1.1/spike-hyperisland.md)）。
 - 独立 `AlarmRingerService` 负责强提醒铃声/渐强音量/震动控制，并对通知构造显式启用 `.setSilent(true)` 规避 HyperOS 4.0 对 `alarm_v2` 渠道回填默认铃声导致的双重重叠；全屏强提醒页 `FullScreenAlarmActivity` 适配锁屏弹出与防误触交互。
 - 新增分级闹钟调度（强提醒/需确认主触发使用 `setAlarmClock`，其余使用 `setExactAndAllowWhileIdle`）、`AppStartup` 幂等启动与解锁初始化、`DailyMaintenanceScheduler` 每日 `00:00:30` 自动跨天维护。
 

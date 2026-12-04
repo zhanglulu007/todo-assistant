@@ -13,7 +13,6 @@
 | [04-开发任务分解与验收.md](04-开发任务分解与验收.md) | 28 个开发任务（步骤、估时、验收清单）、版本规划、真机验收清单、Windows 跨端影响 |
 | [spike-hyperisland.md](spike-hyperisland.md) | 小米 15（HyperOS 4.0 / Android 17）超级岛、Live Update、桌面小部件与强提醒真机调研结论 |
 | [mockups/system-surfaces.html](mockups/system-surfaces.html) | 视觉稿：小部件、通知、状态栏胶囊、超级岛、锁屏、全屏强提醒 |
-| [evidence/](evidence/) | 真机截图（小米 15，2026-12-01） |
 
 ## 现状诊断（真机 + 代码审计）
 

@@ -1,31 +1,122 @@
-# 待办助手 TodoAssistant
+<p align="center">
+  <img src="docs/assets/app-icon.png" alt="待办助手 TodoAssistant" width="108" height="108" />
+</p>
 
-可靠提醒 + 确认机制 + 局域网无感双向同步 + 双端系统集成 + DeepSeek 自然语言与语音助手的原生待办应用。
+<h1 align="center">待办助手 · TodoAssistant</h1>
 
-| 目录 | 内容 |
-|---|---|
-| `docs/` | 产品与架构设计文档（[docs/design.md](docs/design.md)、[docs/ui-design-system.md](docs/ui-design-system.md)、[docs/android-v1.1/README.md](docs/android-v1.1/README.md)、[docs/android-v1.2/README.md](docs/android-v1.2/README.md)） |
-| `spec/` | 两端共享协议规范（`protocol.md`、`data-model.md`、`recurrence.md`、`ai-assistant.md`）、中国法定节假日表（`holidays_cn.json`）与 9 份黄金测试向量（`spec/vectors/*.json`） |
-| `android/` | Android 端：Kotlin + Jetpack Compose（Material 3，包名 `com.todoassistant`，`minSdk 34` / `targetSdk 36` / `compileSdk 37`，**`v1.3.0`**） |
-| `windows/` | Windows 端：C# / .NET 10 + WinUI 3（Windows App SDK 1.8，免打包自包含，**`v1.3.0`**）+ 内嵌 Kestrel 同步服务 |
-| `tools/sync-fuzzer/` | 跨节点真实 Kestrel + SQLite WAL 随机并发同步一致性压测工具 |
-| `tools/release.ps1` | 双端一键测试、构建、打包与 Windows 部署发版脚本 |
+<p align="center">
+  <strong>「不会漏掉的提醒」</strong>—— 闹钟级可靠提醒、确认追办机制、私有局域网无感双向同步、双端深度原生集成与可选 DeepSeek 自然语言 / 语音助手。
+</p>
 
-当前版本：**`v1.3.0`**（见 [CHANGELOG.md](CHANGELOG.md)）。已完成 **M0–M4 核心能力 + 统一 iOS 风格 UI/UX 与「05 琉璃叠卡」双端品牌图标 + Android v1.1–v1.3 超级岛实时卡片精修、4 档展示模式、系统勿扰策略、精确小部件与跨端规范同步**（设计文档见 [docs/design.md](docs/design.md)、[docs/ui-design-system.md](docs/ui-design-system.md) 与 [docs/android-v1.2/README.md](docs/android-v1.2/README.md)）。
+<p align="center">
+  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-2563EB?style=flat-square" alt="Release v1.3.0" /></a>
+  <img src="https://img.shields.io/badge/Android-14%E2%80%9317%20%7C%20Kotlin%20%2B%20Compose-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android Kotlin Compose" />
+  <img src="https://img.shields.io/badge/Windows-11%20%7C%20.NET%2010%20%2B%20WinUI%203-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows .NET 10 WinUI 3" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6366F1?style=flat-square" alt="MIT License" /></a>
+</p>
 
-## 快速构建、测试与发版
+---
+
+## 核心特性
+
+### 1. 不会漏掉的提醒引擎
+- **8 种触发方式**：一次性定时、`RFC 5545` 固定周期（RRULE）、完成后间隔（如换床单/浇花）、一键计时模板（如洗衣服/煮饭/番茄钟）、截止日 + 多次提前预警、农历周期（两端同源 `6tail` 算法）、中国法定工作日（内置节假日与调休补班表）、收件箱。
+- **3 种确认模式**：
+  - `仅通知`：到点推送一次，不污染逾期角标与汇总；计时型到点自动收口；
+  - `需确认`：常驻通知并按策略重复催办（支持固定次数与不限次数），直到点击完成 / 跳过 / 推迟；
+  - `强提醒`：独立闹钟音频通道 + 锁屏全屏强提醒页 + 焦点置顶，支持在系统允许闹钟时穿透勿扰。
+- **系统勿扰分级分流 & 夜间静默**：实时监听 Android 系统勿扰与闹钟音量，默认「按级别分流」（仅通知单卡静默、需确认节流轻振、强提醒照常响铃），勿扰结束自动推送静默摘要；双端支持夜间静默时段与每日错过汇总。
+
+### 2. 私有局域网无感双向同步（免云端）
+- **Windows 常驻同步中心**：托盘内置 Kestrel HTTP / WebSocket 服务端，通过 mDNS (`_todoassist._tcp`) 与 UDP `52818` 自动广播；手机端支持局域网自动发现或 Tailscale 远程直连。
+- **离线扫码配对 + 端到端加密**：5 分钟一次性二维码离线配对，全程 **AES-256-GCM 载荷加密 + HMAC-SHA256 双向签名（Encrypt-then-MAC）** 与重放窗口保护；密钥由 `AndroidKeyStore` / Windows `DPAPI` 本机加密保存。
+- **HLC + LWW 自动收敛**：混合逻辑时钟 + 墓碑机制 + 确定性实例 ID + 全量规范化 SHA-256 摘要兜底，并通过 9 份共享黄金测试向量与 `SyncFuzzer` 多节点时钟偏移并发压测验证。
+- **提醒前 1.5 秒快速核对去重**：手机端弹出提醒前自动向电脑核对，一端已处理则另一端静默收敛；电脑不可达时始终照常弹出，绝不牺牲提醒可靠性。
+
+### 3. 双原生深度系统集成
+- **Android（Kotlin + Jetpack Compose，针对 Android 14–17 / HyperOS 4.0 深度打磨）**：
+  - **超级岛与实时倒计时 4 档模式**：自由切换 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡`；零前台服务 `FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle` + 镂空游标环 + Android 17 `STYLE_ICON_AND_TEXT` / `EMPHASIS_PRIMARY` 胶囊按钮，搭配 Compose 自绘实时浮卡与定制 `RemoteViews` 通知卡片；
+  - **桌面小部件与控制中心磁贴**：3 款 Glance `SizeMode.Exact` + 原生 XML 精确小部件（今日待办、环形表盘一键计时、1×1 速记）与 2 款快捷设置磁贴（含半透明 Compose 计时面板 `TilePanelActivity`）；
+  - **全局入口与日历映射**：系统分享 / 文本划词速记弹窗、独立本地系统日历映射（SHA-256 去重）、7 项提醒可靠性自检中心与 MIUI 权限实时检测。
+- **Windows（C# / .NET 10 + WinUI 3，免打包自包含）**：
+  - 原生 Fluent 2 / Mica 窗口、系统托盘常驻（右键一键计时 + 夜间静默开关）、开机自启、全局快捷键 `Alt+Shift+Space` HiDPI 快速记录窗；
+  - 原生 WinRT Toast 通知（支持冷启动 COM 回调直接完成/推迟）与睡眠唤醒错过汇总补发。
+
+### 4. DeepSeek 自然语言与语音助手（可选）
+- 支持 DeepSeek 官方及 OpenAI 兼容 Function Calling（7 个标准工具：新建、修改、完成/跳过、推迟、计时、删除、查询），附带当前时间、农历/节假日与活跃任务上下文。
+- 支持 16kHz 16-bit PCM WAV 录音 + DeepSeek `/v1/tools/asr`、OpenAI 兼容 ASR 及 Android 系统语音兜底。
+- 内置双端一致的**离线确定性中文自然语言解析器**（无网或无 Key 自动降级）；所有操作均需预览勾选确认，删除强制二次确认，API Key 仅本机硬件加密存储、绝不同步。
+
+---
+
+## 目录结构
+
+```text
+todo-assistant/
+├── android/                  # Android 客户端（Kotlin + Jetpack Compose，minSdk 34 / compileSdk 37）
+├── windows/                  # Windows 客户端与内嵌 Kestrel 同步服务（.NET 10 + WinUI 3）
+│   ├── TodoAssistant.Core/   # 领域模型、HLC、周期引擎、同步协议、AI 解析（纯 .NET 类库）
+│   ├── TodoAssistant.App/    # WinUI 3 主应用、系统托盘、全局热键、Kestrel 服务
+│   └── TodoAssistant.Tests/  # 单元测试与 9 份共享黄金向量校验
+├── spec/                     # 跨端共享协议规范、中国法定节假日表与 9 份黄金测试向量
+├── docs/                     # 产品架构、统一 UI 设计系统与历史里程碑设计归档
+└── tools/
+    ├── release.ps1           # 双端一键测试、构建、打包与 Windows 本地部署脚本
+    └── sync-fuzzer/          # 真实 Kestrel + SQLite WAL 跨节点随机并发一致性压测工具
+```
+
+---
+
+## 安装与上手
+
+从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.3.0`）：
+
+1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.3.0.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
+   - 如需局域网同步，可在「设置 → 局域网同步与配对」一键配置 Windows 防火墙规则（放行 TCP `52817` 与 UDP `52818`），或以管理员身份运行 [windows/tools/add-firewall-rule.ps1](windows/tools/add-firewall-rule.ps1)。
+2. **Android 端**：安装 `TodoAssistant-Android-v1.3.0.apk`（需 Android 14 / API 34 及以上）。
+   - 首次启动按引导进入「提醒可靠性中心」完成通知、精确闹钟与自启动授权；
+   - 打开 Windows 端「设置 → 生成配对二维码」，手机端扫码即可完成局域网加密配对。
+
+---
+
+## 从源码构建与测试
+
+### 环境要求
+- **Windows 端 / 压测工具**：[.NET 10 SDK](https://dotnet.microsoft.com/)（构建 WinUI 3 需 Windows 10/11 环境；核心单测与 `SyncFuzzer` 跨平台可运行）
+- **Android 端**：JDK 21、Android SDK（`platforms;android-37.0`、`build-tools;37.0.0` 或 `36.1.0`）
+
+### 常用命令（PowerShell）
 
 ```powershell
-# Windows 单测 + Debug/Release 构建
+# 1. Windows 单元测试（含 9 份黄金测试向量）与 Release 构建
 dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
 dotnet build windows/TodoAssistant.sln -c Release
 
-# Android 单测 + Lint + Release APK 构建
-Push-Location android; .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --no-configuration-cache; Pop-Location
-
-# 跨节点随机并发同步一致性压测
+# 2. 跨节点随机并发同步一致性压测
 dotnet run --project tools/sync-fuzzer/SyncFuzzer.csproj -c Release -- --seed 20261128 --rounds 250 --clients 2
 
-# 一键打包正式版（输出至 releases/v1.3.0/，加 -DeployWindows 可同时部署并切换 Windows 正式版）
+# 3. Android 单元测试、Lint 与 Release APK 构建
+Push-Location android
+.\gradlew.bat testDebugUnitTest lintDebug assembleRelease --no-configuration-cache
+Pop-Location
+
+# 4. 双端一键验证与打包（产物输出至 releases/v1.3.0/）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.3.0
 ```
+
+> 说明：Android Release 构建在存在 `android/keystore.properties` 时使用外部正式签名密钥；否则回退至本机签名以便开发自用与侧载覆盖升级。详细构建与调试命令见 [android/README.md](android/README.md) 与 [windows/README.md](windows/README.md)。
+
+---
+
+## 文档导航
+
+- **架构与设计**：[docs/design.md](docs/design.md) · [docs/ui-design-system.md](docs/ui-design-system.md) · [docs/README.md](docs/README.md)
+- **跨端协议规范**：[spec/data-model.md](spec/data-model.md) · [spec/protocol.md](spec/protocol.md) · [spec/recurrence.md](spec/recurrence.md) · [spec/ai-assistant.md](spec/ai-assistant.md)
+- **客户端指南**：[android/README.md](android/README.md) · [windows/README.md](windows/README.md) · [tools/sync-fuzzer/README.md](tools/sync-fuzzer/README.md)
+- **版本记录**：[CHANGELOG.md](CHANGELOG.md)
+
+---
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

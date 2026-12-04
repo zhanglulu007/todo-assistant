@@ -30,7 +30,7 @@
 
 在 `com.todoassistant.spike` 已开启应用级全部 8 项通知总开关（允许通知 / 实时动态 / 桌面角标 / 悬浮通知 / 锁屏通知 / 允许发声 / 允许振动 / 常驻通知）的前提下，代码新建标准高优渠道 `NotificationChannel("sp_fresh_full", ..., IMPORTANCE_HIGH)` 并显式传入默认铃声、震动、呼吸灯与角标后，打开系统渠道详情页实测如下：
 
-| 对比项 | 新建高优渠道 `sp_fresh_full`（[sp1-fresh-channel-reset-trap.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp1-fresh-channel-reset-trap.png)） | 现网已有渠道 `alarm_v2`（[sp2-real-alarm-v2-channel.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp2-real-alarm-v2-channel.png)） |
+| 对比项 | 新建高优渠道 `sp_fresh_full`（`sp1-fresh-channel-reset-trap.png`（实测归档）） | 现网已有渠道 `alarm_v2`（`sp2-real-alarm-v2-channel.png`（实测归档）） |
 | --- | --- | --- |
 | `允许通知` | ON | ON |
 | `悬浮通知`（横幅弹出） | **OFF（被系统强制默认关闭！）** | **ON（用户已授权，`mUserLockedFields=34`）** |
@@ -45,9 +45,9 @@
 
 | 变体 | 构建特征 | `dumpsys notification` 关键标志 | 通知栏位置与展开态 | 状态栏超级岛 / 息屏表现 | 结论 |
 | --- | --- | --- | --- | --- | --- |
-| **`A0`**（现网 v1.1.0） | `setSilent(true)` + `fullScreenIntent` | `flags=...\|HIGH_PRIORITY\|SILENT`, `mIntercept=false` | **沉底排在第 3 位**（位于妙享桌面与聊天消息下方），**默认折叠无操作按钮**（[sp1-shade-a0-silent-buried.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp1-shade-a0-silent-buried.png)） | 无胶囊、无横幅 | ❌ 复现 `N2-01` 根因 |
+| **`A0`**（现网 v1.1.0） | `setSilent(true)` + `fullScreenIntent` | `flags=...\|HIGH_PRIORITY\|SILENT`, `mIntercept=false` | **沉底排在第 3 位**（位于妙享桌面与聊天消息下方），**默认折叠无操作按钮**（`sp1-shade-a0-silent-buried.png`（实测归档）） | 无胶囊、无横幅 | ❌ 复现 `N2-01` 根因 |
 | **`A1`** | 移除 `setSilent`，绑定静音音频（`USAGE_ALARM`）+ `fullScreenIntent` | `flags=...\|HIGH_PRIORITY`, `mIntercept=false` | 普通通知流排序，未置顶焦点区 | 无胶囊 | ⚠️ 仅恢复基础高优，未置顶 |
-| **`A2`**（**选定方案**） | 移除 `setSilent` + **`EXTRA_REQUEST_PROMOTED_ONGOING=true` + `setShortCriticalText("强提醒")`** + `fullScreenIntent` | `flags=...\|HIGH_PRIORITY\|PROMOTED_ONGOING`, `mIntercept=false`, `shortCriticalText=强提醒` | **强制置顶通知栏第 1 位**（压过妙享桌面与所有消息），**自动展开大号「完成 / 10 分钟后」双胶囊按钮**（[sp1-shade-a2-promoted-top.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp1-shade-a2-promoted-top.png)） | 状态栏超级岛显示 **`[强提醒]`**；息屏进入 AOD（`AODView`）与锁屏焦点置顶区（`focusNotifsHeight=257.0`） | ✅ **视觉与触达全面最优** |
+| **`A2`**（**选定方案**） | 移除 `setSilent` + **`EXTRA_REQUEST_PROMOTED_ONGOING=true` + `setShortCriticalText("强提醒")`** + `fullScreenIntent` | `flags=...\|HIGH_PRIORITY\|PROMOTED_ONGOING`, `mIntercept=false`, `shortCriticalText=强提醒` | **强制置顶通知栏第 1 位**（压过妙享桌面与所有消息），**自动展开大号「完成 / 10 分钟后」双胶囊按钮**（`sp1-shade-a2-promoted-top.png`（实测归档）） | 状态栏超级岛显示 **`[强提醒]`**；息屏进入 AOD（`AODView`）与锁屏焦点置顶区（`focusNotifsHeight=257.0`） | ✅ **视觉与触达全面最优** |
 | **`A2b`** | 同 `A2` 但不挂 `fullScreenIntent` | `flags=...\|PROMOTED_ONGOING`, `airtimeCount=1` | 同 `A2` 置顶展开 | 解锁态上岛与横幅正常，但锁屏息屏不自动亮屏弹全屏页 | 仅作无 FSI 权限降级态 |
 | **`A3`** | 原渠道不调 `setSilent`、不加 Promoted | `flags=...\|HIGH_PRIORITY\|FSI_REQUESTED_BUT_DENIED` | 普通卡片 | 在 `ringerMode=NORMAL` 下会触发渠道自带提示音 | ❌ 存在双重发声隐患 |
 
@@ -76,8 +76,8 @@
 | `CATEGORY_PROGRESS` + `FLAG_PROMOTED_ONGOING`（计时进行中） | `false` | `mIntercept=true`，但 **`PROMOTED_ONGOING` 超级岛胶囊与置顶卡照常渲染**（`airtimeCount>0`） | 同左 | 同左 | **`false`** |
 
 ### 2.3 HyperOS 4.0 勿扰设置页与 `ACCESS_NOTIFICATION_POLICY` 实测
-1. **渠道页与勿扰页无手动白名单入口**：实测 [sp2-real-alarm-v2-channel.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp2-real-alarm-v2-channel.png) 与 [sp2-hyperos-dnd-settings.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp2-hyperos-dnd-settings.png) 证实，HyperOS 4.0 既没有渠道级的「忽略勿扰」开关，也没有系统勿扰页的「允许打扰的应用/事件提醒」开关。
-2. **单开关直达授权**：通过 `Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS, Uri.parse("package:$packageName"))` 可直接打开当前应用专属的「模式访问权限」单开关页（[sp2-policy-access-detail.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp2-policy-access-detail.png)），无需在长列表中翻找应用。
+1. **渠道页与勿扰页无手动白名单入口**：实测 `sp2-real-alarm-v2-channel.png`（实测归档） 与 `sp2-hyperos-dnd-settings.png`（实测归档） 证实，HyperOS 4.0 既没有渠道级的「忽略勿扰」开关，也没有系统勿扰页的「允许打扰的应用/事件提醒」开关。
+2. **单开关直达授权**：通过 `Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS, Uri.parse("package:$packageName"))` 可直接打开当前应用专属的「模式访问权限」单开关页（`sp2-policy-access-detail.png`（实测归档）），无需在长列表中翻找应用。
 3. **原地生效与防覆盖要求**：授权后调用 `existingChannel.setBypassDnd(true); nm.createNotificationChannel(existingChannel)` 实测对**已存在渠道直接生效**（`canBypassDnd()==true`，勿扰下 `mIntercept=false`）；但必须确保 `NotificationChannelRegistry.ensureChannels()` 每次运行时保留 `existing?.canBypassDnd() == true`，否则新建的默认 `NotificationChannel` 实例会将其重置回 `false`！
 
 ### 2.4 HyperOS 4.0 桌面角标计算公式实测（`N2-03`）
@@ -91,9 +91,9 @@
 
 ## 3. SP-3：计时超级岛胶囊文案、右侧大图标与 `N2-06` 诊断
 
-![SP-3 状态栏超级岛 6 种变体实测对比](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp3-statusbar-strip.png)
+> *（实测截图已脱敏归档：SP-3 状态栏超级岛 6 种变体实测对比）*
 
-| 行序 | 变体 | 任务标题 | `shortCriticalText` | 状态栏表现（见上图 [sp3-statusbar-strip.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp3-statusbar-strip.png)） | 判定 |
+| 行序 | 变体 | 任务标题 | `shortCriticalText` | 状态栏表现（见上图 `sp3-statusbar-strip.png`（实测归档）） | 判定 |
 | --- | --- | --- | --- | --- | --- |
 | 第 1 行 | `LD`（现网） | `5 分钟倒计时` | 未设置 | 胶囊过宽铺满中段，**挤掉双卡 `4G / 5G` 信号与左侧微信图标** | ❌ 淘汰 |
 | 第 2 行 | **`LA`（选定）** | `洗衣服` | **`剩25分`** | 胶囊紧凑，左侧通知图标与右侧 `4G + 5G + Wi-Fi 6 + 电量` 全部保留 | ✅ **选定** |
@@ -102,7 +102,7 @@
 | 第 5 行 | `LC` | `洗衣服` | 未设置（短标题） | 短标题尚可，但长标题会退化为第 1 行挤压状态栏 | ❌ 不稳定 |
 | 第 6 行 | **`LO`（超时态）** | `洗衣服` | **`超时`** | 紧凑醒目，清晰传达计时已超时待确认 | ✅ **超时态选定** |
 
-- **通知栏展开卡片视觉（[sp3-shade-la-live-card.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp3-shade-la-live-card.png)）**：`setLargeIcon` 生成的橙色圆形沙漏图标精准渲染在卡片右上角，与左侧应用图标、中部 `ProgressStyle` 进度条、底部 `+10 分钟 / 完成` 双胶囊按钮构成平衡布局。
+- **通知栏展开卡片视觉（`sp3-shade-la-live-card.png`（实测归档））**：`setLargeIcon` 生成的橙色圆形沙漏图标精准渲染在卡片右上角，与左侧应用图标、中部 `ProgressStyle` 进度条、底部 `+10 分钟 / 完成` 双胶囊按钮构成平衡布局。
 - **`N2-06` 根因定论**：核查正式包 `cmd appops get com.todoassistant` 确认 `POST_PROMOTED_NOTIFICATIONS: default; rejectTime=...` 且 `MIUIOP(10033): allow`。原因是用户在应用通知设置页未手动打开 Android 16 新增的「实时动态」子开关（默认态为 `default`），HyperOS 凭 `MIUIOP(10033)=allow` 兜底放行了上岛，但框架侧记下一次 `default` 拒绝时间戳。在测试包打开「实时动态」开关后，`POST_PROMOTED_NOTIFICATIONS` 变为 `allow` 且 `rejectTime` 彻底消失。
 
 ---
@@ -124,7 +124,7 @@
 ## 5. SP-5：息屏/锁屏表现与 MIUI AppOps 权限自动检测突破
 
 1. **息屏唤醒与锁屏焦点置顶**：
-   - 息屏（`mWakefulness=Dozing`）下由 `AlarmManager.setAlarmClock` 触发强提醒 `A2` 时，即使测试包未开启「后台弹出界面」（`MIUIOP(10021)=ignore`，触发 `MIUILOG- Permission Denied Activity` 拦截 `FullScreenActivity`），**`A2` 凭借 `PROMOTED_ONGOING` 依然成功点亮息屏 AOD 焦点卡片（[sp5-aod-a2-focus.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp5-aod-a2-focus.png)，`AODView aodTitle=" 强提醒"`），并在亮屏锁屏界面占据置顶焦点通知位（`MiuiKeyguardNotificationInteractor: focusNotifsHeight=257.0, firstNormalNotifIndex=1`）**！
+   - 息屏（`mWakefulness=Dozing`）下由 `AlarmManager.setAlarmClock` 触发强提醒 `A2` 时，即使测试包未开启「后台弹出界面」（`MIUIOP(10021)=ignore`，触发 `MIUILOG- Permission Denied Activity` 拦截 `FullScreenActivity`），**`A2` 凭借 `PROMOTED_ONGOING` 依然成功点亮息屏 AOD 焦点卡片（`sp5-aod-a2-focus.png`（实测归档），`AODView aodTitle=" 强提醒"`），并在亮屏锁屏界面占据置顶焦点通知位（`MiuiKeyguardNotificationInteractor: focusNotifsHeight=257.0, firstNormalNotifIndex=1`）**！
    - 核查正式包 `com.todoassistant` 的 `appops`：`USE_FULL_SCREEN_INTENT: allow` 且 **`MIUIOP(10021): allow`**、**`MIUIOP(10020): allow`**，因此在正式包中不仅 `A2` 焦点置顶生效，锁屏全屏响铃页 `AlarmActivity` 同样可正常弹出。
 2. **MIUI 私有权限自动检测突破（取代人工复选框）**：
    - 真机实测在 Android 17 / HyperOS 4.0 普通应用沙箱内调用：
@@ -147,11 +147,11 @@
 ## 6. SP-6：控制中心磁贴弹窗修复与一键添加磁贴
 
 1. **`TileService.showDialog` 吞按钮缺陷真机实锤**：
-   - 复现现网 `QuickTimerTileService.kt:165` 写法（`.setItems(...)` 后调用 `.setMessage(...)`）：点击控制中心磁贴后弹出的系统对话框（[sp6-tile-showdialog-bug.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp6-tile-showdialog-bug.png)）**完全丢失了 `+10 分钟 / 完成 / 取消计时` 三个操作项**，只剩标题、倒计时文本和「关闭」按钮。
+   - 复现现网 `QuickTimerTileService.kt:165` 写法（`.setItems(...)` 后调用 `.setMessage(...)`）：点击控制中心磁贴后弹出的系统对话框（`sp6-tile-showdialog-bug.png`（实测归档））**完全丢失了 `+10 分钟 / 完成 / 取消计时` 三个操作项**，只剩标题、倒计时文本和「关闭」按钮。
 2. **`TilePanelActivity` 半透明面板验证通过**：
-   - 改用 Android 14+ 标准 `startActivityAndCollapse(PendingIntent)` 启动半透明底部/居中卡片 Activity（[sp6-tile-panel-activity.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp6-tile-panel-activity.png)）：控制中心自动收起并在 **14ms** 内弹出完整操作面板，`+10 分 / 完成 / 取消计时` 按钮清晰可点。
+   - 改用 Android 14+ 标准 `startActivityAndCollapse(PendingIntent)` 启动半透明底部/居中卡片 Activity（`sp6-tile-panel-activity.png`（实测归档））：控制中心自动收起并在 **14ms** 内弹出完整操作面板，`+10 分 / 完成 / 取消计时` 按钮清晰可点。
 3. **`StatusBarManager.requestAddTileService` 验证通过**：
-   - 调用后立即弹出 HyperOS 原生「将功能块添加到“快捷设置”」对话框（[sp6-request-add-tile-dialog.png](file:///D:/Code/BaiduSyncdisk/todo-assistant/docs/android-v1.2/evidence/sp6-request-add-tile-dialog.png)），提供**左侧 1×1 纯图标**与**右侧 2×1 宽胶囊（带标题与动态副标题）**两种尺寸单选。设置页引导文案将明确推荐勾选右侧宽尺寸样式。
+   - 调用后立即弹出 HyperOS 原生「将功能块添加到“快捷设置”」对话框（`sp6-request-add-tile-dialog.png`（实测归档）），提供**左侧 1×1 纯图标**与**右侧 2×1 宽胶囊（带标题与动态副标题）**两种尺寸单选。设置页引导文案将明确推荐勾选右侧宽尺寸样式。
 
 ---
 
