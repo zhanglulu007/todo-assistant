@@ -1717,6 +1717,29 @@ private enum class LockscreenPrivacyOption(val wire: String, val labelZh: String
     ),
 }
 
+private enum class LiveDisplayModeOption(val wire: String, val labelZh: String, val descZh: String) {
+    ISLAND_ONLY(
+        DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY,
+        "仅超级岛",
+        "仅保留状态栏胶囊与超级岛卡片（通知栏零重复自定义卡）；轻点超级岛卡片直接进入应用任务详情，不弹出顶部悬浮卡。",
+    ),
+    NATIVE(
+        DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE,
+        "岛+浮卡",
+        "展示状态栏胶囊与超级岛卡片（通知栏零重复）；轻点超级岛卡片原地弹出顶部自定义悬浮卡，不离开当前应用。",
+    ),
+    COEXIST(
+        DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST,
+        "双卡共存",
+        "超级岛卡片与通知栏自定义卡片同时常驻，轻点超级岛同样可弹出顶部悬浮卡。",
+    ),
+    CUSTOM(
+        DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM,
+        "仅彩色卡",
+        "关闭状态栏胶囊与超级岛，通知栏仅保留自定义彩色卡片。",
+    ),
+}
+
 @Composable
 fun SettingsDisplayScreen(
     onBack: () -> Unit,
@@ -1724,6 +1747,7 @@ fun SettingsDisplayScreen(
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val lockscreenPrivacy by viewModel.lockscreenPrivacyMode.collectAsStateWithLifecycle()
+    val liveDisplayMode by viewModel.liveDisplayMode.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
@@ -1731,6 +1755,8 @@ fun SettingsDisplayScreen(
     val selectedTheme = DisplayThemeOption.entries.firstOrNull { it.wire == themeMode } ?: DisplayThemeOption.SYSTEM
     val selectedPrivacy = LockscreenPrivacyOption.entries.firstOrNull { it.wire == lockscreenPrivacy }
         ?: LockscreenPrivacyOption.PUBLIC
+    val selectedLiveMode = LiveDisplayModeOption.entries.firstOrNull { it.wire == liveDisplayMode }
+        ?: LiveDisplayModeOption.NATIVE
 
     Scaffold(
         containerColor = colors.canvas,
@@ -1776,6 +1802,32 @@ fun SettingsDisplayScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
+                        }
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                item(key = "live_update_capsule") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosSectionHeader("状态栏胶囊与超级岛")
+                        IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                IosSegmentedControl(
+                                    options = LiveDisplayModeOption.entries,
+                                    selectedOption = selectedLiveMode,
+                                    onSelect = {
+                                        haptics.segmentTick()
+                                        viewModel.setLiveDisplayMode(it.wire)
+                                    },
+                                    labelProvider = { it.labelZh },
+                                )
+                                Text(
+                                    text = selectedLiveMode.descZh,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
                         }
                     }
                 }

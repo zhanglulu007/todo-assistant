@@ -126,6 +126,15 @@
             android:taskAffinity=""
             android:theme="@style/Theme.TodoAssistant.Translucent" />
 
+        <!-- Scheme A: Top-anchored translucent colorful floating card launched from Super Island -->
+        <activity
+            android:name=".ui.island.IslandOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TodoAssistant.Translucent" />
+
         <!-- v1.1: Foreground Service exclusively for active ALARM ringing -->
         <service
             android:name=".reminder.AlarmRingerService"

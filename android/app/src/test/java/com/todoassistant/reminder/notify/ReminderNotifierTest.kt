@@ -148,6 +148,50 @@ class ReminderNotifierTest {
     }
 
     @Test
+    fun `live display mode defaults to native island plus overlay and migrates legacy flags cleanly`() {
+        assertEquals(
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE,
+            DevicePreferencesRepository.resolveLiveDisplayMode(null, null),
+        )
+        assertEquals(
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE,
+            DevicePreferencesRepository.resolveLiveDisplayMode(null, true),
+        )
+        assertEquals(
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM,
+            DevicePreferencesRepository.resolveLiveDisplayMode(null, false),
+        )
+        assertEquals(
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST,
+            DevicePreferencesRepository.resolveLiveDisplayMode("coexist", false),
+        )
+        assertEquals(
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY,
+            DevicePreferencesRepository.resolveLiveDisplayMode("island_only", false),
+        )
+        val staticIds = setOf(
+            NotificationIds.ALARM_RINGER_FGS,
+            NotificationIds.ALARM_LIVE_CAPSULE,
+            NotificationIds.TIMER_LIVE_FGS,
+            NotificationIds.TIMER_LIVE_CAPSULE,
+        )
+        assertEquals(4, staticIds.size)
+    }
+
+    @Test
+    fun `TimerNotifier glass gradient segments always sum to 1000 within HyperOS safe count and min width`() {
+        for (p in listOf(0, 8, 48, 80, 120, 125, 130, 180, 420, 500, 745, 910, 990, 1000)) {
+            val segs = TimerNotifier.buildGlassGradientSegments(progressPermille = p, isOvertime = false)
+            assertEquals("progress=$p must sum to 1000", 1000, segs.sumOf { it.first })
+            assertTrue("progress=$p segment count must stay <= 9, actual=${segs.size}", segs.size in 8..9)
+            assertTrue("progress=$p every segment must be >= 40 permille", segs.all { it.first >= 40 })
+        }
+        val otSegs = TimerNotifier.buildGlassGradientSegments(progressPermille = 1000, isOvertime = true)
+        assertEquals(8, otSegs.size)
+        assertEquals(1000, otSegs.sumOf { it.first })
+    }
+
+    @Test
     fun `TimerProgressScheduler minute transitions fire right after minute rollover and back off when overtime`() {
         val dueAt = 1_000_000_000L
         // 65s remaining -> displays "剩2分", should transition to "<1分" at dueAt - 60_000 + 500

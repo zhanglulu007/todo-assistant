@@ -16,7 +16,11 @@ object NotificationIds {
     const val GROUP_SUMMARY = 900_011
     const val RELIABILITY_STATUS = 900_020
     const val ALARM_RINGER_FGS = 900_030
+    /** Companion promoted Live Update notification driving Super Island & AOD in coexist mode. */
+    const val ALARM_LIVE_CAPSULE = 900_031
     const val TIMER_LIVE_FGS = 900_035
+    /** Companion promoted Live Update notification driving status bar capsule & Super Island in coexist mode. */
+    const val TIMER_LIVE_CAPSULE = 900_036
     const val TEST_REMINDER = 900_040
 
     fun occurrenceNotificationId(occurrenceId: String): Int =

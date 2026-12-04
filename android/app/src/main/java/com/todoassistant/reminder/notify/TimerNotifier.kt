@@ -3,8 +3,12 @@ package com.todoassistant.reminder.notify
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.todoassistant.R
 import com.todoassistant.data.TodoRepository
@@ -19,7 +23,10 @@ import com.todoassistant.domain.presentation.PresentationKind
 import com.todoassistant.domain.presentation.PresentationModel
 import com.todoassistant.domain.presentation.ReminderPresentation
 import com.todoassistant.platform.LiveUpdateDiagnostics
+import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.platform.hyperos.HyperIslandParamBuilder
+import com.todoassistant.platform.hyperos.HyperIslandScene
 import com.todoassistant.platform.hyperos.HyperIslandSupport
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.TimerLiveUpdateStatus
@@ -78,6 +85,7 @@ class TimerNotifier @Inject constructor(
 
             if (activeTimers.isEmpty()) {
                 com.todoassistant.reminder.TimerLiveForegroundService.stop(context)
+                notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
                 cancelAllPostedTimers()
                 progressScheduler.cancel()
                 Log.i(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_SYNC_EMPTY canPromoted=$canPromoted")
@@ -90,6 +98,18 @@ class TimerNotifier @Inject constructor(
             }
 
             val privacyMode = preferencesRepository.getLockscreenPrivacyMode()
+            val liveDisplayMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                preferencesRepository.getLiveDisplayMode()
+            } else {
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+            }
+            val isIslandOnlyMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                liveDisplayMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY
+            val isNativePromotedMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                (liveDisplayMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE || isIslandOnlyMode)
+            val isCoexistMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                liveDisplayMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST
+            val usesPromotedCapsule = isNativePromotedMode || isCoexistMode
             val hyperIslandEnabled = preferencesRepository.isHyperIslandEnabled()
             val quietPolicy = preferencesRepository.getQuietHoursPolicy()
             val dndSnapshot = systemDndMonitor.readSnapshot(nowMs)
@@ -98,18 +118,33 @@ class TimerNotifier @Inject constructor(
             val zone = ZoneId.systemDefault()
             val localTz = zone.id
 
+            if (isNativePromotedMode) {
+                // Pure native promoted mode pins directly to #1 focus slot & Super Island without an FGS or companion.
+                com.todoassistant.reminder.TimerLiveForegroundService.stop(context)
+                postedTimerIds.remove(NotificationIds.TIMER_LIVE_FGS)
+                notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
+                postedTimerIds.remove(NotificationIds.TIMER_LIVE_CAPSULE)
+            } else if (!isCoexistMode) {
+                notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
+                postedTimerIds.remove(NotificationIds.TIMER_LIVE_CAPSULE)
+            }
+
             val currentNotifIds = LinkedHashSet<Int>()
             var earliestNextStepMs: Long? = null
             var primaryVerified = false
             var primaryUsedFgs = false
 
-            val needsMinuteCapsuleTick = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA ||
+            val needsMinuteCapsuleTick = usesPromotedCapsule ||
                 HyperIslandSupport.usesStaticWidgetTimerCountdown(context)
 
             activeTimers.forEachIndexed { idx, item ->
                 val occ = item.occurrence
                 val task = item.task
-                val notifId = if (idx == 0) NotificationIds.TIMER_LIVE_FGS else NotificationIds.occurrenceNotificationId(occ.id)
+                val notifId = if (!isNativePromotedMode && idx == 0) {
+                    NotificationIds.TIMER_LIVE_FGS
+                } else {
+                    NotificationIds.occurrenceNotificationId(occ.id)
+                }
                 currentNotifIds.add(notifId)
 
                 val startedAtMs = startedAtMap[occ.id]
@@ -154,26 +189,40 @@ class TimerNotifier @Inject constructor(
                     !suppressAlertSound &&
                     effectiveOvertimePlan?.suppressChannelSound != true
 
-                val notification = buildTimerNotification(
-                    item = item,
-                    model = model,
-                    nowMs = nowMs,
-                    isOvertime = isOvertime,
-                    shouldAlert = shouldAlert,
-                    privacyMode = privacyMode,
-                    hyperIslandEnabled = hyperIslandEnabled,
-                    zone = zone,
-                    overtimeDeliveryPlan = effectiveOvertimePlan,
-                )
+                val notification = if (isNativePromotedMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    buildPromotedTimerNotification(
+                        item = item,
+                        model = model,
+                        nowMs = nowMs,
+                        isOvertime = isOvertime,
+                        shouldAlert = shouldAlert,
+                        privacyMode = privacyMode,
+                        hyperIslandEnabled = hyperIslandEnabled,
+                        openOverlayOnTap = !isIslandOnlyMode,
+                        zone = zone,
+                        overtimeDeliveryPlan = effectiveOvertimePlan,
+                    )
+                } else {
+                    buildCustomTimerNotification(
+                        item = item,
+                        model = model,
+                        nowMs = nowMs,
+                        isOvertime = isOvertime,
+                        shouldAlert = shouldAlert,
+                        privacyMode = privacyMode,
+                        zone = zone,
+                        overtimeDeliveryPlan = effectiveOvertimePlan,
+                    )
+                }
 
                 runCatching {
-                    if (idx == 0) {
+                    if (!isNativePromotedMode && idx == 0) {
                         val fgsOk = com.todoassistant.reminder.TimerLiveForegroundService.startOrUpdate(context, notification)
                         primaryUsedFgs = fgsOk
                         if (!fgsOk) {
                             notificationManager.notify(notifId, notification)
                         }
-                        // Clean up any legacy per-occurrence notification ID for the primary timer
+                        // Clean up any per-occurrence promoted notification ID for the primary timer
                         val legacyId = NotificationIds.occurrenceNotificationId(occ.id)
                         if (legacyId != notifId) {
                             notificationManager.cancel(legacyId)
@@ -191,7 +240,32 @@ class TimerNotifier @Inject constructor(
                     )
                 }
 
-                if (idx == 0 && !primaryVerified) {
+                // Coexist mode: post ONE promoted Super Island companion for the primary timer
+                // (8-segment glass gradient + hollow ring tracker + quick actions + floating card tap)
+                // alongside the custom shade card(s).
+                if (idx == 0 && isCoexistMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    val capsuleNotif = buildCompactPromotedCapsuleNotification(
+                        item = item,
+                        model = model,
+                        totalActiveCount = activeTimers.size,
+                        nowMs = nowMs,
+                        isOvertime = isOvertime,
+                        privacyMode = privacyMode,
+                        hyperIslandEnabled = hyperIslandEnabled,
+                        zone = zone,
+                    )
+                    currentNotifIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
+                    runCatching {
+                        notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, capsuleNotif)
+                        postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
+                    }.onFailure { err ->
+                        Log.w(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_CAPSULE_NOTIFY_FAILED err=${err.message}")
+                    }
+                    if (!primaryVerified) {
+                        primaryVerified = true
+                        liveUpdateDiagnostics.verifyPostedNotification(NotificationIds.TIMER_LIVE_CAPSULE, capsuleNotif)
+                    }
+                } else if (idx == 0 && !primaryVerified) {
                     primaryVerified = true
                     liveUpdateDiagnostics.verifyPostedNotification(notifId, notification)
                 }
@@ -230,6 +304,7 @@ class TimerNotifier @Inject constructor(
             }
             runCatching {
                 notificationManager.activeNotifications.forEach { sbn ->
+                    if (sbn.id == NotificationIds.ALARM_LIVE_CAPSULE) return@forEach
                     val ch = sbn.notification.channelId
                     val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
                     val isStaleTimerCard = ch == NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2 ||
@@ -350,12 +425,14 @@ class TimerNotifier @Inject constructor(
     }
 
     private fun cancelAllPostedTimers() {
+        notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
         for (id in postedTimerIds.toList()) {
             notificationManager.cancel(id)
         }
         postedTimerIds.clear()
         runCatching {
             notificationManager.activeNotifications.forEach { sbn ->
+                if (sbn.id == NotificationIds.ALARM_LIVE_CAPSULE) return@forEach
                 val ch = sbn.notification.channelId
                 val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
                 if (ch == NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2 ||
@@ -367,7 +444,101 @@ class TimerNotifier @Inject constructor(
         }
     }
 
-    private fun buildTimerNotification(
+    /**
+     * Android 16+ Promoted Live Update companion for Coexist mode:
+     * drives Status Bar Capsule (`剩N分` / `<1分` / `超时`), HyperOS Super Island card
+     * (8-segment glass gradient + hollow glass ring tracker + icon/text quick actions),
+     * and floating card launch, while staying strictly silent on `CHANNEL_TIMER_LIVE_V2`
+     * so overtime alerts never double-ring alongside the custom shade card.
+     */
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildCompactPromotedCapsuleNotification(
+        item: OccurrenceWithTask,
+        model: PresentationModel,
+        totalActiveCount: Int,
+        nowMs: Long,
+        isOvertime: Boolean,
+        privacyMode: String,
+        hyperIslandEnabled: Boolean,
+        zone: ZoneId,
+    ): Notification {
+        val occ = item.occurrence
+        val task = item.task
+        val chrono = model.chronometer
+        val dueAtMs = chrono?.baseEpochMs ?: occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
+        val remainingMs = (dueAtMs - nowMs).coerceAtLeast(0L)
+        val rawPermille = ((model.progress ?: if (isOvertime) 1f else 0f) * PROGRESS_MAX)
+            .toInt()
+            .coerceIn(0, PROGRESS_MAX)
+        val progressPermille = if (isOvertime) PROGRESS_MAX else rawPermille.coerceAtLeast(MIN_PROMOTED_PROGRESS_PERMILLE)
+        val endClock = TodoFormatting.formatEpochTime(dueAtMs, zone)
+        val titleText = formatIslandTitle(task.title, totalActiveCount)
+        val bodyText = when {
+            isOvertime && totalActiveCount > 1 -> "已超时 · 共 $totalActiveCount 个计时"
+            isOvertime -> "已超时 · 原定 $endClock"
+            totalActiveCount > 1 -> "共 $totalActiveCount 个计时 · 预计 $endClock 完成"
+            else -> "预计 $endClock 完成"
+        }
+        val capsuleText = if (isOvertime) OVERTIME_CAPSULE_TEXT else formatRunningCapsuleText(remainingMs)
+        val contentPi = ReminderNotifier.buildIslandOverlayIntent(context, occ.id)
+        val accentInt = if (isOvertime) APPLE_RED_COLOR else GLASS_SAPPHIRE_COLOR
+        val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_glass_check
+        val publicCircleIcon = if (isOvertime) {
+            NotificationIconCache.redAlarmCircleIcon(context)
+        } else {
+            NotificationIconCache.orangeTimerCircleIcon(context)
+        }
+        val progressStyle = buildSegmentedMinimalTimerProgressStyle(progressPermille, isOvertime)
+        val extras = Bundle()
+        HyperIslandParamBuilder.attachIfSupported(
+            context = context,
+            extras = extras,
+            model = model,
+            scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
+            userEnabled = hyperIslandEnabled,
+            enableFloat = false,
+            contentOverride = bodyText,
+        )
+
+        // Always post the companion on the silent high-importance live channel so overtime alerts never double-ring.
+        val builder = Notification.Builder(context, NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2)
+            .setSmallIcon(iconRes)
+            .setColor(accentInt)
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
+            .setStyle(progressStyle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(!isOvertime)
+            .setWhen(dueAtMs)
+            .setShowWhen(true)
+            .setSortKey(if (isOvertime) "0" else "1")
+            .setCategory(if (isOvertime) Notification.CATEGORY_ALARM else Notification.CATEGORY_PROGRESS)
+            .setShortCriticalText(capsuleText)
+            .setContentIntent(contentPi)
+        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        builder.addExtras(extras)
+        addPromotedTimerActions(builder, occ, task, model, isOvertime, privacyMode)
+
+        ReminderNotifier.applyPlatformPrivacy(
+            context = context,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = if (isOvertime) PresentationKind.TIMER_OVERTIME else PresentationKind.TIMER_RUNNING,
+            timeEpochMs = dueAtMs,
+            isTimer = true,
+            chronoBaseMs = dueAtMs,
+            chronoCountDown = !isOvertime,
+            channelId = NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2,
+            smallIconRes = iconRes,
+            largeIcon = publicCircleIcon,
+        )
+        return builder.build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildPromotedTimerNotification(
         item: OccurrenceWithTask,
         model: PresentationModel,
         nowMs: Long,
@@ -375,24 +546,190 @@ class TimerNotifier @Inject constructor(
         shouldAlert: Boolean,
         privacyMode: String,
         hyperIslandEnabled: Boolean,
+        openOverlayOnTap: Boolean,
         zone: ZoneId,
-        overtimeDeliveryPlan: com.todoassistant.reminder.delivery.DeliveryPlan? = null,
+        overtimeDeliveryPlan: DeliveryPlan? = null,
     ): Notification {
         val occ = item.occurrence
         val task = item.task
-        val suppressChannelSound = isOvertime && (overtimeDeliveryPlan?.suppressChannelSound == true)
-        val rawOvertimeChannel = overtimeDeliveryPlan?.channelId ?: NotificationChannelRegistry.CHANNEL_TIMER_DONE_V2
-        // When DND / Quiet Hours suppresses channel sound on an overtime timer, avoid switching onto
-        // the audible timer_done_v2 channel (which would trigger Android's channel alarm tone on switch).
-        val channelId = if (isOvertime) {
-            if (suppressChannelSound && rawOvertimeChannel == NotificationChannelRegistry.CHANNEL_TIMER_DONE_V2) {
-                NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
-            } else {
-                rawOvertimeChannel
-            }
+        val channelId = resolveTimerChannelId(isOvertime, overtimeDeliveryPlan)
+        val category = if (isOvertime) {
+            overtimeDeliveryPlan?.category ?: Notification.CATEGORY_ALARM
         } else {
-            NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
+            Notification.CATEGORY_PROGRESS
         }
+        val chrono = model.chronometer
+        val dueAtMs = chrono?.baseEpochMs ?: occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
+        val remainingMs = (dueAtMs - nowMs).coerceAtLeast(0L)
+        val rawPermille = ((model.progress ?: if (isOvertime) 1f else 0f) * PROGRESS_MAX)
+            .toInt()
+            .coerceIn(0, PROGRESS_MAX)
+        val progressPermille = if (isOvertime) PROGRESS_MAX else rawPermille.coerceAtLeast(MIN_PROMOTED_PROGRESS_PERMILLE)
+
+        val endClock = TodoFormatting.formatEpochTime(dueAtMs, zone)
+        val dndBadge = if (isOvertime) overtimeDeliveryPlan?.subTextBadge?.takeIf { it.isNotBlank() } else null
+        val promotedBodyText = when {
+            isOvertime && dndBadge != null -> "已超时 · 原定 $endClock · $dndBadge"
+            isOvertime -> "已超时 · 原定 $endClock"
+            else -> "预计 $endClock 完成"
+        }
+        val titleText = formatIslandTitle(task.title, totalActiveCount = 1)
+        val capsuleText = if (isOvertime) OVERTIME_CAPSULE_TEXT else formatRunningCapsuleText(remainingMs)
+
+        val contentPi = if (openOverlayOnTap) {
+            ReminderNotifier.buildIslandOverlayIntent(context, occ.id)
+        } else {
+            ReminderNotifier.buildDeepLinkOccurrenceIntent(context, occ.id)
+        }
+        val accentInt = if (isOvertime) APPLE_RED_COLOR else GLASS_SAPPHIRE_COLOR
+        val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_glass_check
+        val publicCircleIcon = if (isOvertime) {
+            NotificationIconCache.redAlarmCircleIcon(context)
+        } else {
+            NotificationIconCache.orangeTimerCircleIcon(context)
+        }
+        val progressStyle = buildSegmentedMinimalTimerProgressStyle(progressPermille, isOvertime)
+
+        val extras = Bundle()
+        HyperIslandParamBuilder.attachIfSupported(
+            context = context,
+            extras = extras,
+            model = model,
+            scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
+            userEnabled = hyperIslandEnabled,
+            enableFloat = isOvertime && shouldAlert,
+            contentOverride = promotedBodyText,
+        )
+
+        val builder = Notification.Builder(context, channelId)
+            .setSmallIcon(iconRes)
+            .setColor(accentInt)
+            .setContentTitle(titleText)
+            .setContentText(promotedBodyText)
+            .setStyle(progressStyle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(!shouldAlert)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(!isOvertime)
+            .setWhen(dueAtMs)
+            .setShowWhen(true)
+            .setSortKey(if (isOvertime) "0" else "1")
+            .setCategory(category)
+            .setShortCriticalText(capsuleText)
+            .setContentIntent(contentPi)
+        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        builder.addExtras(extras)
+        addPromotedTimerActions(builder, occ, task, model, isOvertime, privacyMode)
+
+        ReminderNotifier.applyPlatformPrivacy(
+            context = context,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = if (isOvertime) PresentationKind.TIMER_OVERTIME else PresentationKind.TIMER_RUNNING,
+            timeEpochMs = dueAtMs,
+            isTimer = true,
+            chronoBaseMs = dueAtMs,
+            chronoCountDown = !isOvertime,
+            channelId = channelId,
+            smallIconRes = iconRes,
+            largeIcon = publicCircleIcon,
+        )
+        return builder.build()
+    }
+
+    /**
+     * Full-thickness 8-segment silky glass gradient (`setStyledByProgress(false)` keeps
+     * ALL segments at full ~6.8dp height while staying strictly within AOSP/HyperOS's <= 10 segment
+     * & minimum-width layout threshold so segments never collapse to a single Monet fallback bar),
+     * paired with a hollow glass ring tracker cursor.
+     */
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildSegmentedMinimalTimerProgressStyle(
+        progressPermille: Int,
+        isOvertime: Boolean,
+    ): Notification.ProgressStyle {
+        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val segments = buildGlassGradientSegments(
+            progressPermille = progressPermille,
+            isOvertime = isOvertime,
+            isDark = isDark,
+        )
+        val style = Notification.ProgressStyle()
+        segments.forEach { (len, colorInt) ->
+            style.addProgressSegment(
+                Notification.ProgressStyle.Segment(len).setColor(colorInt),
+            )
+        }
+        return style
+            .setProgress(if (isOvertime) PROGRESS_MAX else progressPermille)
+            .setStyledByProgress(false)
+            .setProgressTrackerIcon(NotificationIconCache.progressTrackerGlassRingIcon(context, isOvertime))
+    }
+
+    private fun addPromotedTimerActions(
+        builder: Notification.Builder,
+        occ: Occurrence,
+        task: Task,
+        model: PresentationModel,
+        isOvertime: Boolean,
+        privacyMode: String,
+    ) {
+        val orderedActions = orderSecondaryThenPrimaryActions(model.actions)
+        val totalButtons = orderedActions.size
+        orderedActions.forEach { act ->
+            val pi = ReminderNotifier.buildPendingIntentForAction(
+                context = context,
+                occurrenceId = occ.id,
+                timezone = task.timezone,
+                kind = act.kind,
+            ) ?: return@forEach
+            val style = when {
+                act.isPrimary && isOvertime -> NotifButtonStyle.PRIMARY_RED
+                act.isPrimary -> NotifButtonStyle.PRIMARY_BLUE
+                else -> NotifButtonStyle.SECONDARY
+            }
+            val displayLabel = NotificationCardRenderer.formatActionLabel(act.label, totalButtons)
+            val styledLabel = ReminderNotifier.stylePromotedActionLabel(context, displayLabel, style)
+            val authRequired = LockscreenPrivacy.requiresAuthentication(privacyMode, act.kind)
+            val actionIconRes = if (act.isPrimary) {
+                R.drawable.ic_action_check
+            } else {
+                R.drawable.ic_action_extend_clock
+            }
+            val actionIcon = Icon.createWithResource(context, actionIconRes)
+            val actionBuilder = Notification.Action.Builder(actionIcon, styledLabel, pi)
+                .setAuthenticationRequired(authRequired)
+            // Render crisp line-art icons beside button text on Android 17+,
+            // and style the primary "完成" button as a solid filled primary pill.
+            if (Build.VERSION.SDK_INT >= 37) {
+                actionBuilder.setStyleHint(Notification.Action.STYLE_ICON_AND_TEXT)
+                if (act.isPrimary) {
+                    actionBuilder.setEmphasisHint(Notification.Action.EMPHASIS_PRIMARY)
+                }
+            }
+            builder.addAction(actionBuilder.build())
+        }
+    }
+
+    private fun formatIslandTitle(
+        rawTitle: String,
+        totalActiveCount: Int,
+    ): String = if (totalActiveCount > 1) "$rawTitle 等${totalActiveCount}个" else rawTitle
+
+    private fun buildCustomTimerNotification(
+        item: OccurrenceWithTask,
+        model: PresentationModel,
+        nowMs: Long,
+        isOvertime: Boolean,
+        shouldAlert: Boolean,
+        privacyMode: String,
+        zone: ZoneId,
+        overtimeDeliveryPlan: DeliveryPlan? = null,
+    ): Notification {
+        val occ = item.occurrence
+        val task = item.task
+        val channelId = resolveTimerChannelId(isOvertime, overtimeDeliveryPlan)
         val category = if (isOvertime) {
             overtimeDeliveryPlan?.category ?: Notification.CATEGORY_ALARM
         } else {
@@ -490,15 +827,40 @@ class TimerNotifier @Inject constructor(
         return builder.build()
     }
 
+    private fun resolveTimerChannelId(
+        isOvertime: Boolean,
+        overtimeDeliveryPlan: DeliveryPlan?,
+    ): String {
+        val suppressChannelSound = isOvertime && (overtimeDeliveryPlan?.suppressChannelSound == true)
+        val rawOvertimeChannel = overtimeDeliveryPlan?.channelId ?: NotificationChannelRegistry.CHANNEL_TIMER_DONE_V2
+        // When DND / Quiet Hours suppresses channel sound on an overtime timer, avoid switching onto
+        // the audible timer_done_v2 channel (which would trigger Android's channel alarm tone on switch).
+        return if (isOvertime) {
+            if (suppressChannelSound && rawOvertimeChannel == NotificationChannelRegistry.CHANNEL_TIMER_DONE_V2) {
+                NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
+            } else {
+                rawOvertimeChannel
+            }
+        } else {
+            NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
+        }
+    }
+
+    private fun orderSecondaryThenPrimaryActions(
+        actions: List<com.todoassistant.domain.presentation.PresentationAction>,
+    ): List<com.todoassistant.domain.presentation.PresentationAction> {
+        val secondary = actions.firstOrNull { !it.isPrimary }
+        val primary = actions.firstOrNull { it.isPrimary }
+        return listOfNotNull(secondary, primary).ifEmpty { actions.take(2) }
+    }
+
     private fun buildTimerCardActions(
         occurrenceId: String,
         timezone: String,
         isOvertime: Boolean,
         actions: List<com.todoassistant.domain.presentation.PresentationAction>,
     ): List<NotifCardAction> {
-        val secondary = actions.firstOrNull { !it.isPrimary }
-        val primary = actions.firstOrNull { it.isPrimary }
-        val ordered = listOfNotNull(secondary, primary).ifEmpty { actions.take(2) }
+        val ordered = orderSecondaryThenPrimaryActions(actions)
         return ordered.mapNotNull { act ->
             val pi = ReminderNotifier.buildPendingIntentForAction(
                 context = context,
@@ -521,7 +883,103 @@ class TimerNotifier @Inject constructor(
 
     companion object {
         private const val PROGRESS_MAX = 1000
+        private const val GRADIENT_SEGMENTS = 8
         private const val MIN_RUNNING_PROGRESS_PERMILLE = 20
+        private const val MIN_PROMOTED_PROGRESS_PERMILLE = 48
+        private const val MIN_SPLIT_SEGMENT_PERMILLE = 40
+        private const val GLASS_SAPPHIRE_COLOR = 0xFF2B42B8.toInt()
+        private const val APPLE_RED_COLOR = 0xFFFF3B30.toInt()
+        const val OVERTIME_CAPSULE_TEXT = "超时"
+
+        private val RUNNING_ELAPSED_GRADIENT = intArrayOf(
+            0xFF38BDF8.toInt(),
+            0xFF1FA6F5.toInt(),
+            0xFF0A8EF2.toInt(),
+            0xFF007AFF.toInt(),
+            0xFF1A69EE.toInt(),
+            0xFF2E58E7.toInt(),
+            0xFF434AE1.toInt(),
+            0xFF5B3FDB.toInt(),
+        )
+        private val RUNNING_REMAINING_LIGHT_GRADIENT = intArrayOf(
+            0xFFD9EFFD.toInt(),
+            0xFFD7ECFE.toInt(),
+            0xFFD6E9FE.toInt(),
+            0xFFD6E5FE.toInt(),
+            0xFFD9E3FD.toInt(),
+            0xFFDDE1FC.toInt(),
+            0xFFE1DFFB.toInt(),
+            0xFFE5DDFB.toInt(),
+        )
+        private val RUNNING_REMAINING_DARK_GRADIENT = intArrayOf(
+            0xFF21374B.toInt(),
+            0xFF213550.toInt(),
+            0xFF223454.toInt(),
+            0xFF243257.toInt(),
+            0xFF263159.toInt(),
+            0xFF2A305B.toInt(),
+            0xFF2E2F5C.toInt(),
+            0xFF332E5E.toInt(),
+        )
+        private val OVERTIME_GRADIENT = intArrayOf(
+            0xFFFF7A70.toInt(),
+            0xFFFF665E.toInt(),
+            0xFFFF524E.toInt(),
+            0xFFFF3F3D.toInt(),
+            0xFFF22F34.toInt(),
+            0xFFE22230.toInt(),
+            0xFFCE182C.toInt(),
+            0xFFB81229.toInt(),
+        )
+
+        /**
+         * Builds full-thickness 8-segment silky gradient segments (at most 9 total when splitting the
+         * active segment under the cursor, strictly >= 40 permille per segment so AOSP/HyperOS
+         * `NotificationProgressDrawable` never underflows into a single fallback bar) summing to 1000.
+         */
+        fun buildGlassGradientSegments(
+            progressPermille: Int,
+            isOvertime: Boolean,
+            isDark: Boolean = false,
+        ): List<Pair<Int, Int>> {
+            val baseStep = PROGRESS_MAX / GRADIENT_SEGMENTS
+            val remainder = PROGRESS_MAX - baseStep * GRADIENT_SEGMENTS
+            if (isOvertime) {
+                return List(GRADIENT_SEGMENTS) { idx ->
+                    val len = baseStep + if (idx == GRADIENT_SEGMENTS - 1) remainder else 0
+                    len to OVERTIME_GRADIENT[idx]
+                }
+            }
+            val p = progressPermille.coerceIn(0, PROGRESS_MAX)
+            val remainingPalette = if (isDark) RUNNING_REMAINING_DARK_GRADIENT else RUNNING_REMAINING_LIGHT_GRADIENT
+            val out = ArrayList<Pair<Int, Int>>(GRADIENT_SEGMENTS + 1)
+            var cursor = 0
+            for (idx in 0 until GRADIENT_SEGMENTS) {
+                val len = baseStep + if (idx == GRADIENT_SEGMENTS - 1) remainder else 0
+                val start = cursor
+                val end = cursor + len
+                cursor = end
+                val elapsedColor = RUNNING_ELAPSED_GRADIENT[idx]
+                val remainColor = remainingPalette[idx]
+                when {
+                    p >= end -> out.add(len to elapsedColor)
+                    p <= start -> out.add(len to remainColor)
+                    else -> {
+                        val elapsedLen = p - start
+                        val remainLen = end - p
+                        when {
+                            elapsedLen < MIN_SPLIT_SEGMENT_PERMILLE -> out.add(len to remainColor)
+                            remainLen < MIN_SPLIT_SEGMENT_PERMILLE -> out.add(len to elapsedColor)
+                            else -> {
+                                out.add(elapsedLen to elapsedColor)
+                                out.add(remainLen to remainColor)
+                            }
+                        }
+                    }
+                }
+            }
+            return out
+        }
 
         /**
          * SP-3 Scheme LA: Compact Super Island status bar capsule text (`"剩25分"` / `"<1分"`).

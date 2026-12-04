@@ -97,7 +97,7 @@ object HyperIslandParamBuilder {
                         model.progress?.let { p ->
                             putJsonObject("progressInfo") {
                                 put("progress", (p.coerceIn(0f, 1f) * 100f).toInt())
-                                put("colorReach", if (scene == HyperIslandScene.TIMER_OVERTIME) "#FFFF3B30" else "#FFFF9500")
+                                put("colorReach", if (scene == HyperIslandScene.TIMER_OVERTIME) "#FFFF3B30" else "#FF007AFF")
                             }
                         }
                         if (model.actions.isNotEmpty()) {
@@ -163,7 +163,7 @@ object HyperIslandParamBuilder {
     }
 
     private fun iconResFor(scene: HyperIslandScene): Int = when (scene) {
-        HyperIslandScene.TIMER_RUNNING -> R.drawable.ic_stat_timer
+        HyperIslandScene.TIMER_RUNNING -> R.drawable.ic_stat_glass_check
         HyperIslandScene.TIMER_OVERTIME, HyperIslandScene.ALARM_RINGING -> R.drawable.ic_stat_alarm
         HyperIslandScene.UPCOMING_SOON -> R.drawable.ic_stat_reminder
     }

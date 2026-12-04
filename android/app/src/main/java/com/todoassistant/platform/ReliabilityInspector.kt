@@ -168,10 +168,17 @@ class ReliabilityInspector @Inject constructor(
         }
 
         val isApi36Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+        val liveDisplayMode = preferencesRepository.getLiveDisplayMode()
+        val liveUpdateCapsuleEnabled = liveDisplayMode != DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+        val liveModeTag = when (liveDisplayMode) {
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY -> "仅超级岛"
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE -> "岛+浮卡"
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST -> "双卡共存"
+            else -> "仅彩色卡"
+        }
         val canPostPromoted = liveUpdateDiagnostics.canPostPromotedNotifications()
         val lastLivePromoted = preferencesRepository.lastLiveUpdatePromotedFlow.first()
         val lastLiveDetail = preferencesRepository.lastLiveUpdateDetailFlow.first()
-        val hyperIslandEnabled = preferencesRepository.hyperIslandEnabledFlow.first()
         val hyperIslandCap = HyperIslandSupport.inspect(context)
         val hyperSupported = hyperIslandCap.protocolVersion >= 3
         val hyperHasFocus = when (miuiFocusOp) {
@@ -179,6 +186,7 @@ class ReliabilityInspector @Inject constructor(
             MiuiOpState.DENIED -> false
             MiuiOpState.UNAVAILABLE -> hyperIslandCap.canShowFocus
         }
+        val effectivePromotedAvailable = isApi36Plus && (canPostPromoted || (isXiaomiFamily && hyperHasFocus))
         val lastTestResult = preferencesRepository.lastTestReminderResultFlow.first()
 
         val alarmCanBypassDnd = alarmChannel?.canBypassDnd == true
@@ -328,23 +336,27 @@ class ReliabilityInspector @Inject constructor(
                 add(dndItem)
             }
 
-            // 8. Live Update (Android 16+)
+            // 8. Live Update (Android 16+ status bar capsule & Super Island driver)
             val liveText = when {
                 !isApi36Plus -> "需 Android 16 及以上系统"
-                !canPostPromoted -> "未开启实时活动权限"
-                lastLivePromoted == true -> "已晋升为状态栏实时活动"
-                lastLivePromoted == false -> "已授权（最近一次未晋升：${lastLiveDetail ?: "系统限制"}）"
-                else -> "已授权，启动计时后自动展示"
+                !liveUpdateCapsuleEnabled -> "仅彩色卡（未开启上岛）"
+                lastLivePromoted == true && canPostPromoted -> "已生效 · $liveModeTag"
+                lastLivePromoted == true -> "超级岛已生效 · $liveModeTag"
+                canPostPromoted -> "已就绪 · $liveModeTag"
+                isXiaomiFamily && hyperHasFocus -> "超级岛已放行 · $liveModeTag"
+                !canPostPromoted -> "未开启实时动态权限"
+                lastLivePromoted == false -> "最近一次未晋升（${lastLiveDetail ?: "系统限制"}）"
+                else -> "已就绪 · $liveModeTag"
             }
             add(
                 ReliabilityCheckItem(
                     id = ReliabilityCheckId.LIVE_UPDATE,
-                    title = "实时活动（Live Update）",
-                    description = "计时与强提醒在状态栏与锁屏常驻胶囊；HyperOS 需同步在通知设置中开启「实时动态」。",
+                    title = "状态栏胶囊与实时活动",
+                    description = "计时与强提醒在状态栏胶囊、超级岛、息屏与锁屏置顶展示；可在「外观与锁屏隐私」中切换。",
                     statusText = liveText,
                     status = when {
-                        !isApi36Plus -> ReliabilityStatus.INFO
-                        canPostPromoted -> ReliabilityStatus.READY
+                        !isApi36Plus || !liveUpdateCapsuleEnabled -> ReliabilityStatus.INFO
+                        effectivePromotedAvailable -> ReliabilityStatus.READY
                         else -> ReliabilityStatus.WARNING
                     },
                     tier = ReliabilityTier.OPTIONAL,
@@ -352,28 +364,35 @@ class ReliabilityInspector @Inject constructor(
                 ),
             )
 
-            // 9. HyperOS Super Island
-            val islandText = when {
-                !hyperSupported -> "系统不支持（已用标准实时活动）"
-                !hyperIslandEnabled -> "标准实时活动（默认）"
-                !hyperHasFocus -> "需系统授权焦点通知"
-                else -> "已启用（协议 v${hyperIslandCap.protocolVersion}）"
+            // 9. HyperOS Super Island (driven natively via Android 16 Live Updates on HyperOS 3/4)
+            if (isXiaomiFamily) {
+                val islandText = when {
+                    !hyperSupported -> "系统不支持超级岛协议"
+                    !isApi36Plus -> "需 Android 16+ 实时活动支持"
+                    !liveUpdateCapsuleEnabled -> "已切换自定义卡片（未上岛）"
+                    hyperHasFocus || canPostPromoted -> "已接入（实时活动 · 协议 v${hyperIslandCap.protocolVersion}）"
+                    else -> "需在通知设置开启焦点通知 / 实时动态"
+                }
+                add(
+                    ReliabilityCheckItem(
+                        id = ReliabilityCheckId.HYPER_ISLAND,
+                        title = "小米超级岛",
+                        description = "HyperOS 3/4 已原生对接 Android 16 实时活动，无需私有白名单即可在顶部超级岛与息屏显示计时和强提醒。",
+                        statusText = islandText,
+                        status = when {
+                            !hyperSupported || !isApi36Plus || !liveUpdateCapsuleEnabled -> ReliabilityStatus.INFO
+                            hyperHasFocus || canPostPromoted -> ReliabilityStatus.READY
+                            else -> ReliabilityStatus.WARNING
+                        },
+                        tier = ReliabilityTier.OPTIONAL,
+                        actionLabel = if (hyperSupported && isApi36Plus && liveUpdateCapsuleEnabled && !hyperHasFocus && !canPostPromoted) {
+                            "通知设置"
+                        } else {
+                            null
+                        },
+                    ),
+                )
             }
-            add(
-                ReliabilityCheckItem(
-                    id = ReliabilityCheckId.HYPER_ISLAND,
-                    title = "小米超级岛（实验）",
-                    description = "默认使用 Android 16 原生实时活动即可覆盖状态栏与息屏显示；如需实验特性可在开发者选项中开启。",
-                    statusText = islandText,
-                    status = if (hyperSupported && hyperHasFocus && hyperIslandEnabled) {
-                        ReliabilityStatus.READY
-                    } else {
-                        ReliabilityStatus.INFO
-                    },
-                    tier = ReliabilityTier.OPTIONAL,
-                    actionLabel = if (hyperSupported && !hyperHasFocus && hyperIslandEnabled) "通知设置" else null,
-                ),
-            )
 
             // 10. DND bypass on alarm_v2 (SP-2 single-switch page)
             add(

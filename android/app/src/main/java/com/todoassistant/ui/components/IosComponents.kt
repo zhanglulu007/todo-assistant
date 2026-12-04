@@ -355,7 +355,7 @@ fun <T> IosSegmentedControl(
     val hasValidSelection = rawSelectedIndex >= 0
     val selectedIndex = rawSelectedIndex.coerceAtLeast(0)
     val barHeight = if (fontScale >= 1.3f) 46.dp else 40.dp
-    val segmentStyle = if (options.size >= 4 && fontScale >= 1.25f) {
+    val segmentStyle = if (options.size >= 4) {
         MaterialTheme.typography.labelMedium
     } else {
         MaterialTheme.typography.labelLarge

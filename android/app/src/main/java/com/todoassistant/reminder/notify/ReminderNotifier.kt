@@ -6,8 +6,17 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import com.todoassistant.MainActivity
 import com.todoassistant.R
@@ -781,6 +790,107 @@ class ReminderNotifier @Inject constructor(
             }
         }
 
+        fun applyPlatformPrivacy(
+            context: Context,
+            builder: Notification.Builder,
+            privacyMode: String,
+            kind: PresentationKind? = null,
+            timeEpochMs: Long? = null,
+            count: Int = 1,
+            isTimer: Boolean,
+            chronoBaseMs: Long?,
+            chronoCountDown: Boolean = true,
+            channelId: String? = null,
+            smallIconRes: Int? = null,
+            largeIcon: Icon? = null,
+        ) {
+            builder.setVisibility(LockscreenPrivacy.platformVisibility(privacyMode))
+            if (privacyMode == DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE) {
+                val redacted = LockscreenPrivacy.redactedForKind(
+                    kind = kind ?: if (isTimer) PresentationKind.TIMER_RUNNING else PresentationKind.DELIVERED,
+                    timeEpochMs = chronoBaseMs ?: timeEpochMs,
+                    count = count,
+                )
+                val pubChannel = channelId ?: if (isTimer) {
+                    NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
+                } else {
+                    NotificationChannelRegistry.CHANNEL_REMINDER_V2
+                }
+                val pubIcon = smallIconRes ?: when {
+                    isTimer -> R.drawable.ic_stat_timer
+                    kind == PresentationKind.ALARM_RINGING -> R.drawable.ic_stat_alarm
+                    kind == PresentationKind.NAGGING || kind == PresentationKind.MISSED -> R.drawable.ic_stat_confirm
+                    else -> R.drawable.ic_stat_reminder
+                }
+                val pub = Notification.Builder(context, pubChannel)
+                    .setSmallIcon(pubIcon)
+                    .setContentTitle(redacted.title)
+                    .setContentText(redacted.text)
+                    .apply {
+                        if (largeIcon != null) {
+                            setLargeIcon(largeIcon)
+                        }
+                        if (isTimer && chronoBaseMs != null) {
+                            setUsesChronometer(true)
+                            setChronometerCountDown(chronoCountDown)
+                            setWhen(chronoBaseMs)
+                            setShowWhen(true)
+                        }
+                    }
+                    .build()
+                builder.setPublicVersion(pub)
+            } else {
+                builder.setPublicVersion(null)
+            }
+        }
+
+        /**
+         * Requests Android 16+ Live Update promotion safely across API 36.0, 36.1, and 37+.
+         * Sets `"android.requestPromotedOngoing"` in extras for API 36.0 compatibility and also
+         * invokes `setRequestPromotedOngoing(true)` on API 36.1+.
+         */
+        fun applyPromotedOngoingRequest(
+            builder: Notification.Builder,
+            extras: Bundle,
+        ) {
+            extras.putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING_KEY, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+            ) {
+                builder.setRequestPromotedOngoing(true)
+            }
+        }
+
+        private const val EXTRA_REQUEST_PROMOTED_ONGOING_KEY = "android.requestPromotedOngoing"
+
+        /**
+         * Styles action button labels on Android 16+ Promoted Live Update cards with bold typography
+         * and semantic accent tint (blue/red for primary CTA; system-adaptive bold for secondary).
+         */
+        fun stylePromotedActionLabel(
+            context: Context,
+            label: String,
+            style: NotifButtonStyle,
+        ): CharSequence {
+            if (label.isEmpty()) return label
+            return SpannableString(label).apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                val colorRes = when (style) {
+                    NotifButtonStyle.PRIMARY_BLUE -> R.color.notif_accent_blue
+                    NotifButtonStyle.PRIMARY_RED -> R.color.notif_accent_red
+                    NotifButtonStyle.SECONDARY -> null
+                }
+                if (colorRes != null) {
+                    setSpan(
+                        ForegroundColorSpan(ContextCompat.getColor(context, colorRes)),
+                        0,
+                        length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+            }
+        }
+
         fun addActions(
             context: Context,
             builder: NotificationCompat.Builder,
@@ -928,6 +1038,30 @@ class ReminderNotifier @Inject constructor(
             return PendingIntent.getActivity(
                 context,
                 2_000_000 + (NotificationIds.stableHashPositive(codeKey) % 250_000),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        /**
+         * Scheme A: Launches the top-anchored translucent colorful floating card overlay directly
+         * from HyperOS Super Island / Live Update notification clicks without jumping into MainActivity.
+         */
+        fun buildIslandOverlayIntent(
+            context: Context,
+            occurrenceId: String,
+        ): PendingIntent {
+            val intent = Intent(
+                context,
+                com.todoassistant.ui.island.IslandOverlayActivity::class.java,
+            ).apply {
+                data = Uri.parse("todoassistant://island-overlay/${Uri.encode(occurrenceId)}")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AlarmConstants.EXTRA_OCCURRENCE_ID, occurrenceId)
+            }
+            return PendingIntent.getActivity(
+                context,
+                5_100_000 + (NotificationIds.stableHashPositive("island:$occurrenceId") % 250_000),
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )

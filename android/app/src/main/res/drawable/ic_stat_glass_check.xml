@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- 05 琉璃叠卡分层透明版：保留半透明磨砂层叠质感，让超级岛弹窗左图标与通知栏图标高度一致 -->
+    <!-- 后层微斜半透磨砂卡片 -->
+    <group
+        android:pivotX="12.5"
+        android:pivotY="10.8"
+        android:rotation="9">
+        <path
+            android:fillColor="#33FFFFFF"
+            android:pathData="M8.8,3.6 h7.2 a3.0,3.0 0 0,1 3.0,3.0 v7.6 a3.0,3.0 0 0,1 -3.0,3.0 h-7.2 a3.0,3.0 0 0,1 -3.0,-3.0 v-7.6 a3.0,3.0 0 0,1 3.0,-3.0 z"
+            android:strokeWidth="0.9"
+            android:strokeColor="#59FFFFFF" />
+    </group>
+
+    <!-- 前层半透磨砂玻璃主卡片（带亮白描边） -->
+    <path
+        android:fillColor="#47FFFFFF"
+        android:pathData="M7.1,6.3 h8.8 a3.3,3.3 0 0,1 3.3,3.3 v8.8 a3.3,3.3 0 0,1 -3.3,3.3 h-8.8 a3.3,3.3 0 0,1 -3.3,-3.3 v-8.8 a3.3,3.3 0 0,1 3.3,-3.3 z"
+        android:strokeWidth="1.25"
+        android:strokeColor="#CCFFFFFF" />
+
+    <!-- 中央不透明纯白锐利对勾 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M8.3,14.1 L10.7,16.6 L15.6,11.1"
+        android:strokeWidth="2.35"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

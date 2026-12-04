@@ -1,11 +1,13 @@
 package com.todoassistant.reminder
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,6 +21,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.todoassistant.R
 import com.todoassistant.data.ApplicationScope
@@ -152,6 +155,7 @@ class AlarmRingerService : Service() {
                 synchronized(queueLock) { queue.clear() }
                 publishState()
                 stopAudioAndVibration()
+                cancelAlarmCapsuleCompanion()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -205,6 +209,7 @@ class AlarmRingerService : Service() {
         timeoutJob?.cancel()
         rampJob?.cancel()
         stopAudioAndVibration()
+        cancelAlarmCapsuleCompanion()
         synchronized(queueLock) { queue.clear() }
         foregroundStarted = false
         publishState()
@@ -338,6 +343,7 @@ class AlarmRingerService : Service() {
         if (nextHead == null) {
             timeoutJob?.cancel()
             stopAudioAndVibration()
+            cancelAlarmCapsuleCompanion()
             stopForeground(STOP_FOREGROUND_REMOVE)
             foregroundStarted = false
             stopSelf()
@@ -512,6 +518,59 @@ class AlarmRingerService : Service() {
         runCatching { vibratorManager?.defaultVibrator?.cancel() }
     }
 
+    private fun cancelAlarmCapsuleCompanion() {
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NotificationIds.ALARM_LIVE_CAPSULE)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun postAlarmCapsuleCompanion(
+        title: String,
+        subtitle: String,
+        firedAtMs: Long,
+        privacyMode: String,
+        fullScreenPi: PendingIntent,
+    ) {
+        val redMinimalIcon = NotificationIconCache.redAlarmCircleIcon(this)
+        val extras = Bundle()
+        // Silent high-importance channel keeps Super Island + AOD active without ever double-ringing.
+        val builder = Notification.Builder(this, NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setLargeIcon(redMinimalIcon)
+            .setColor(0xFFFF3B30.toInt())
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setStyle(Notification.BigTextStyle().bigText("强提醒 · $subtitle"))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(false)
+            .setWhen(firedAtMs)
+            .setShowWhen(true)
+            .setSortKey("0")
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setShortCriticalText(ALARM_CAPSULE_TEXT)
+            .setContentIntent(fullScreenPi)
+        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        builder.addExtras(extras)
+        ReminderNotifier.applyPlatformPrivacy(
+            context = this,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = com.todoassistant.domain.presentation.PresentationKind.ALARM_RINGING,
+            timeEpochMs = firedAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2,
+            smallIconRes = R.drawable.ic_stat_alarm,
+            largeIcon = redMinimalIcon,
+        )
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(NotificationIds.ALARM_LIVE_CAPSULE, builder.build())
+        }
+    }
+
     private fun startForegroundCompat(notification: Notification) {
         runCatching {
             startForeground(
@@ -546,6 +605,41 @@ class AlarmRingerService : Service() {
             timezone = ZoneId.systemDefault().id,
             kind = com.todoassistant.domain.presentation.PresentationActionKind.SNOOZE_10M,
         )
+        val liveMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            preferencesRepository.cachedLiveDisplayMode
+        } else {
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            (liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE ||
+                liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY)
+        ) {
+            cancelAlarmCapsuleCompanion()
+            return buildPromotedMinimalAlarmNotification(
+                title = title,
+                subtitle = subtitle,
+                firedAtMs = firedAtMs,
+                onlyAlertOnce = onlyAlertOnce,
+                useFullScreen = useFullScreen,
+                privacyMode = privacyMode,
+                fullScreenPi = fullScreenPi,
+                snoozePi = snoozePi,
+                donePi = donePi,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST
+        ) {
+            postAlarmCapsuleCompanion(
+                title = title,
+                subtitle = subtitle,
+                firedAtMs = firedAtMs,
+                privacyMode = privacyMode,
+                fullScreenPi = fullScreenPi,
+            )
+        } else {
+            cancelAlarmCapsuleCompanion()
+        }
         val actions = buildList {
             if (snoozePi != null) add(com.todoassistant.reminder.notify.NotifCardAction("+10分", snoozePi, com.todoassistant.reminder.notify.NotifButtonStyle.SECONDARY))
             if (donePi != null) add(com.todoassistant.reminder.notify.NotifCardAction("完成", donePi, com.todoassistant.reminder.notify.NotifButtonStyle.PRIMARY_RED))
@@ -595,6 +689,92 @@ class AlarmRingerService : Service() {
         return builder.build()
     }
 
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildPromotedMinimalAlarmNotification(
+        title: String,
+        subtitle: String,
+        firedAtMs: Long,
+        onlyAlertOnce: Boolean,
+        useFullScreen: Boolean,
+        privacyMode: String,
+        fullScreenPi: PendingIntent,
+        snoozePi: PendingIntent?,
+        donePi: PendingIntent?,
+    ): Notification {
+        val redIcon = NotificationIconCache.redAlarmCircleIcon(this)
+        val extras = Bundle()
+        val builder = Notification.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setLargeIcon(redIcon)
+            .setColor(ReminderNotifier.accentColorInt(PresentationAccent.DANGER))
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setStyle(Notification.BigTextStyle().bigText("强提醒 · $subtitle"))
+            .setUsesChronometer(true)
+            .setChronometerCountDown(false)
+            .setWhen(firedAtMs)
+            .setShowWhen(true)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(onlyAlertOnce)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setShortCriticalText(ALARM_CAPSULE_TEXT)
+            .setContentIntent(fullScreenPi)
+        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        builder.addExtras(extras)
+        if (useFullScreen) {
+            builder.setFullScreenIntent(fullScreenPi, true)
+        }
+        if (snoozePi != null) {
+            val label = ReminderNotifier.stylePromotedActionLabel(
+                this,
+                "+10 分钟",
+                com.todoassistant.reminder.notify.NotifButtonStyle.SECONDARY,
+            )
+            builder.addAction(
+                Notification.Action.Builder(null as Icon?, label, snoozePi)
+                    .setAuthenticationRequired(
+                        LockscreenPrivacy.requiresAuthentication(
+                            privacyMode,
+                            com.todoassistant.domain.presentation.PresentationActionKind.SNOOZE_10M,
+                        ),
+                    )
+                    .build(),
+            )
+        }
+        if (donePi != null) {
+            val label = ReminderNotifier.stylePromotedActionLabel(
+                this,
+                "完成",
+                com.todoassistant.reminder.notify.NotifButtonStyle.PRIMARY_RED,
+            )
+            builder.addAction(
+                Notification.Action.Builder(null as Icon?, label, donePi)
+                    .setAuthenticationRequired(
+                        LockscreenPrivacy.requiresAuthentication(
+                            privacyMode,
+                            com.todoassistant.domain.presentation.PresentationActionKind.DONE,
+                        ),
+                    )
+                    .build(),
+            )
+        }
+        ReminderNotifier.applyPlatformPrivacy(
+            context = this,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = com.todoassistant.domain.presentation.PresentationKind.ALARM_RINGING,
+            timeEpochMs = firedAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_ALARM_V2,
+            smallIconRes = R.drawable.ic_stat_alarm,
+            largeIcon = redIcon,
+        )
+        return builder.build()
+    }
+
     private suspend fun buildFullForegroundNotification(
         item: AlarmRingItem,
         extraCount: Int,
@@ -604,6 +784,11 @@ class AlarmRingerService : Service() {
         onlyAlertOnce: Boolean,
     ): Notification {
         val privacyMode = preferencesRepository.getLockscreenPrivacyMode()
+        val liveMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            preferencesRepository.getLiveDisplayMode()
+        } else {
+            DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+        }
         val zone = ZoneId.systemDefault()
         val title = if (extraCount > 0) "${item.title}（+$extraCount）" else item.title
         val nagSummary = ReminderPresentation.formatNagCountSummary(occurrence, task)
@@ -613,6 +798,39 @@ class AlarmRingerService : Service() {
             ?: item.subtitle
         val bodyText = if (item.notes.isNotBlank()) "强提醒 · $scheduledPart · ${item.notes}" else "强提醒 · $scheduledPart"
         val fullScreenPi = buildFullScreenPendingIntent(item.occurrenceId, item.firedAtMs)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            (liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE ||
+                liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY)
+        ) {
+            cancelAlarmCapsuleCompanion()
+            return buildPromotedFullAlarmNotification(
+                item = item,
+                occurrence = occurrence,
+                task = task,
+                model = model,
+                title = title,
+                scheduledPart = scheduledPart,
+                badgeText = badgeText,
+                notes = item.notes,
+                onlyAlertOnce = onlyAlertOnce,
+                privacyMode = privacyMode,
+                fullScreenPi = fullScreenPi,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST
+        ) {
+            postAlarmCapsuleCompanion(
+                title = title,
+                subtitle = "$scheduledPart · $badgeText",
+                firedAtMs = item.firedAtMs,
+                privacyMode = privacyMode,
+                fullScreenPi = fullScreenPi,
+            )
+        } else {
+            cancelAlarmCapsuleCompanion()
+        }
 
         val cardActions = model.actions.take(3).mapNotNull { act ->
             val pi = ReminderNotifier.buildPendingIntentForAction(
@@ -675,6 +893,88 @@ class AlarmRingerService : Service() {
             channelId = NotificationChannelRegistry.CHANNEL_ALARM_V2,
             smallIconRes = R.drawable.ic_stat_alarm,
             largeIconBitmap = null,
+        )
+        return builder.build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildPromotedFullAlarmNotification(
+        item: AlarmRingItem,
+        occurrence: Occurrence,
+        task: Task,
+        model: PresentationModel,
+        title: String,
+        scheduledPart: String,
+        badgeText: String,
+        notes: String,
+        onlyAlertOnce: Boolean,
+        privacyMode: String,
+        fullScreenPi: PendingIntent,
+    ): Notification {
+        val redIcon = NotificationIconCache.redAlarmCircleIcon(this)
+        val summaryLine = "$scheduledPart · $badgeText"
+        val bigText = if (notes.isNotBlank()) "$summaryLine\n$notes" else summaryLine
+        val extras = Bundle()
+        val builder = Notification.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setLargeIcon(redIcon)
+            .setColor(ReminderNotifier.accentColorInt(PresentationAccent.DANGER))
+            .setContentTitle(title)
+            .setContentText(summaryLine)
+            .setStyle(Notification.BigTextStyle().bigText(bigText))
+            .setUsesChronometer(true)
+            .setChronometerCountDown(false)
+            .setWhen(item.firedAtMs)
+            .setShowWhen(true)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(onlyAlertOnce)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setShortCriticalText(ALARM_CAPSULE_TEXT)
+            .setContentIntent(fullScreenPi)
+        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        builder.addExtras(extras)
+        if (item.useFullScreen) {
+            builder.setFullScreenIntent(fullScreenPi, true)
+        }
+
+        val secondary = model.actions.filterNot { it.isPrimary }
+        val primary = model.actions.filter { it.isPrimary }
+        val ordered = (secondary + primary).take(2)
+        val total = ordered.size
+        ordered.forEach { act ->
+            val pi = ReminderNotifier.buildPendingIntentForAction(
+                context = this,
+                occurrenceId = occurrence.id,
+                timezone = task.timezone,
+                kind = act.kind,
+            ) ?: return@forEach
+            val style = if (act.isPrimary) {
+                com.todoassistant.reminder.notify.NotifButtonStyle.PRIMARY_RED
+            } else {
+                com.todoassistant.reminder.notify.NotifButtonStyle.SECONDARY
+            }
+            val displayLabel = com.todoassistant.reminder.notify.NotificationCardRenderer.formatActionLabel(act.label, total)
+            val styledLabel = ReminderNotifier.stylePromotedActionLabel(this, displayLabel, style)
+            builder.addAction(
+                Notification.Action.Builder(null as Icon?, styledLabel, pi)
+                    .setAuthenticationRequired(LockscreenPrivacy.requiresAuthentication(privacyMode, act.kind))
+                    .build(),
+            )
+        }
+
+        ReminderNotifier.applyPlatformPrivacy(
+            context = this,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = model.kind,
+            timeEpochMs = item.scheduledAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_ALARM_V2,
+            smallIconRes = R.drawable.ic_stat_alarm,
+            largeIcon = redIcon,
         )
         return builder.build()
     }

@@ -55,6 +55,10 @@ class LiveUpdateDiagnostics @Inject constructor(
         }
 
         val canPost = canPostPromotedNotifications()
+        val miuiFocusAllowed = MiuiAppOpsInspector.checkOp(
+            context,
+            MiuiAppOpsInspector.OP_FOCUS_NOTIFICATION,
+        ) == MiuiOpState.ALLOWED
         val hasChars = runCatching { builtNotification.hasPromotableCharacteristics() }.getOrDefault(false)
         // P2-1: NotificationManagerService enqueues notify() asynchronously; retry briefly before concluding.
         var activePosted: Notification? = null
@@ -69,15 +73,15 @@ class LiveUpdateDiagnostics @Inject constructor(
             ((activePosted.flags and Notification.FLAG_PROMOTED_ONGOING) != 0)
 
         val detail = when {
-            !canPost -> "系统未允许本应用发送实时更新，请前往通知设置开启"
-            !hasChars -> "通知特征未满足实时更新要求（请检查 ongoing/标题/非分组）"
-            promotedFlagActive -> "实时更新已晋升（状态栏胶囊与锁屏置顶可用）"
-            else -> "已请求实时更新，但系统未晋升（可能被系统策略限制或已达并发上限）"
+            promotedFlagActive -> "实时活动已晋升（状态栏胶囊、超级岛与锁屏置顶已生效）"
+            !hasChars -> "当前使用自定义通知卡片（自定义布局不支持状态栏胶囊与超级岛）"
+            !canPost && !miuiFocusAllowed -> "系统未允许实时活动，请前往通知设置开启「实时动态」"
+            else -> "已请求实时活动，但系统未晋升（可能已达并发上限或被策略限制）"
         }
 
         Log.i(
             AlarmConstants.LIVE_TIMER_LOG_TAG,
-            "LIVE_UPDATE_CHECK notifId=$notificationId canPost=$canPost hasChars=$hasChars promotedFlag=$promotedFlagActive detail=\"$detail\"",
+            "LIVE_UPDATE_CHECK notifId=$notificationId canPost=$canPost miuiFocus=$miuiFocusAllowed hasChars=$hasChars promotedFlag=$promotedFlagActive detail=\"$detail\"",
         )
         runCatching {
             preferencesRepository.recordLiveUpdateCheck(promotedFlagActive, detail)

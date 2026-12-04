@@ -80,6 +80,18 @@ class SettingsViewModel @Inject constructor(
         initialValue = preferencesRepository.cachedLockscreenPrivacyMode,
     )
 
+    val liveDisplayMode: StateFlow<String> = preferencesRepository.liveDisplayModeFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = preferencesRepository.cachedLiveDisplayMode,
+    )
+
+    val liveUpdateCapsuleEnabled: StateFlow<Boolean> = preferencesRepository.liveUpdateCapsuleEnabledFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = preferencesRepository.cachedLiveUpdateCapsuleEnabled,
+    )
+
     val hyperIslandEnabled: StateFlow<Boolean> = preferencesRepository.hyperIslandEnabledFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -274,6 +286,31 @@ class SettingsViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun setLiveDisplayMode(mode: String) {
+        viewModelScope.launch {
+            preferencesRepository.setLiveDisplayMode(mode)
+            runCatching { timerLiveUpdateController.syncLiveTimerState() }
+            refreshReliability()
+            val label = when (DevicePreferencesRepository.normalizeLiveDisplayMode(mode)) {
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY -> "已切换为仅超级岛（点击直达应用详情）"
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE -> "已切换为超级岛 + 顶部悬浮卡"
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST -> "已切换为超级岛与通知栏卡片双卡共存"
+                else -> "已切换为仅自定义彩色卡片"
+            }
+            uiEventBus.showMessage(label)
+        }
+    }
+
+    fun setLiveUpdateCapsuleEnabled(enabled: Boolean) {
+        setLiveDisplayMode(
+            if (enabled) {
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE
+            } else {
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+            },
+        )
     }
 
     fun setHyperIslandEnabled(enabled: Boolean) {

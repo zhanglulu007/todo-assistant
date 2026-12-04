@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 极简线性完成对勾图标（适配 HyperOS 净白按钮单色着色） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M4.8,12.6 L9.8,17.6 L19.4,7.4"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

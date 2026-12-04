@@ -98,6 +98,19 @@ class DevicePreferencesRepository @Inject constructor(
             fastPrefs.getBoolean(FAST_KEY_CONFIRM_NO_ALARM_CLOCK, false)
         }.getOrDefault(false)
 
+    val cachedLiveDisplayMode: String
+        get() = normalizeLiveDisplayMode(
+            runCatching { fastPrefs.getString(FAST_KEY_LIVE_DISPLAY_MODE, null) }.getOrNull()
+                ?: if (runCatching { fastPrefs.getBoolean(FAST_KEY_LIVE_UPDATE_CAPSULE, true) }.getOrDefault(true)) {
+                    LIVE_DISPLAY_MODE_NATIVE
+                } else {
+                    LIVE_DISPLAY_MODE_CUSTOM
+                },
+        )
+
+    val cachedLiveUpdateCapsuleEnabled: Boolean
+        get() = cachedLiveDisplayMode != LIVE_DISPLAY_MODE_CUSTOM
+
     suspend fun warmupCaches() {
         runCatching {
             val prefs = dataStore.data.first()
@@ -111,6 +124,12 @@ class DevicePreferencesRepository @Inject constructor(
             editor.putString(FAST_KEY_LOCKSCREEN_PRIVACY, normalizeLockscreenPrivacy(prefs[KEY_LOCKSCREEN_PRIVACY_MODE]))
             prefs[KEY_TIMER_DEFAULT_ACK_MODE]?.let { editor.putString(FAST_KEY_TIMER_DEFAULT_ACK, it) }
             editor.putBoolean(FAST_KEY_CONFIRM_NO_ALARM_CLOCK, prefs[KEY_CONFIRM_NO_ALARM_CLOCK] ?: false)
+            val resolvedLiveMode = resolveLiveDisplayMode(
+                rawMode = prefs[KEY_LIVE_DISPLAY_MODE],
+                legacyCapsuleEnabled = prefs[KEY_LIVE_UPDATE_CAPSULE_ENABLED],
+            )
+            editor.putString(FAST_KEY_LIVE_DISPLAY_MODE, resolvedLiveMode)
+            editor.putBoolean(FAST_KEY_LIVE_UPDATE_CAPSULE, resolvedLiveMode != LIVE_DISPLAY_MODE_CUSTOM)
             editor.apply()
         }
     }
@@ -178,6 +197,37 @@ class DevicePreferencesRepository @Inject constructor(
         dataStore.edit { prefs ->
             prefs[KEY_LOCKSCREEN_PRIVACY_MODE] = normalized
         }
+    }
+
+    val liveDisplayModeFlow: Flow<String> = dataStore.data.map { prefs ->
+        resolveLiveDisplayMode(
+            rawMode = prefs[KEY_LIVE_DISPLAY_MODE],
+            legacyCapsuleEnabled = prefs[KEY_LIVE_UPDATE_CAPSULE_ENABLED],
+        )
+    }
+
+    suspend fun getLiveDisplayMode(): String = liveDisplayModeFlow.first()
+
+    suspend fun setLiveDisplayMode(mode: String) {
+        val normalized = normalizeLiveDisplayMode(mode)
+        runCatching {
+            fastPrefs.edit()
+                .putString(FAST_KEY_LIVE_DISPLAY_MODE, normalized)
+                .putBoolean(FAST_KEY_LIVE_UPDATE_CAPSULE, normalized != LIVE_DISPLAY_MODE_CUSTOM)
+                .apply()
+        }
+        dataStore.edit { prefs ->
+            prefs[KEY_LIVE_DISPLAY_MODE] = normalized
+            prefs[KEY_LIVE_UPDATE_CAPSULE_ENABLED] = normalized != LIVE_DISPLAY_MODE_CUSTOM
+        }
+    }
+
+    val liveUpdateCapsuleEnabledFlow: Flow<Boolean> = liveDisplayModeFlow.map { it != LIVE_DISPLAY_MODE_CUSTOM }
+
+    suspend fun isLiveUpdateCapsuleEnabled(): Boolean = getLiveDisplayMode() != LIVE_DISPLAY_MODE_CUSTOM
+
+    suspend fun setLiveUpdateCapsuleEnabled(enabled: Boolean) {
+        setLiveDisplayMode(if (enabled) LIVE_DISPLAY_MODE_NATIVE else LIVE_DISPLAY_MODE_CUSTOM)
     }
 
     val hyperIslandEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
@@ -836,8 +886,15 @@ class DevicePreferencesRepository @Inject constructor(
         private const val FAST_KEY_DEFAULT_CALENDAR_MODE = "default_calendar_mode"
         private const val FAST_KEY_QUICK_ADD_PRESET = "quick_add_preset"
         private const val FAST_KEY_LOCKSCREEN_PRIVACY = "lockscreen_privacy"
+        const val LIVE_DISPLAY_MODE_ISLAND_ONLY = "island_only"
+        const val LIVE_DISPLAY_MODE_COEXIST = "coexist"
+        const val LIVE_DISPLAY_MODE_NATIVE = "native"
+        const val LIVE_DISPLAY_MODE_CUSTOM = "custom"
+
         private const val FAST_KEY_TIMER_DEFAULT_ACK = "timer_default_ack"
         private const val FAST_KEY_CONFIRM_NO_ALARM_CLOCK = "confirm_no_alarm_clock"
+        private const val FAST_KEY_LIVE_UPDATE_CAPSULE = "live_update_capsule"
+        private const val FAST_KEY_LIVE_DISPLAY_MODE = "live_display_mode"
         private const val KEY_TIMER_WIDGET_PREFIX = "timer_widget_template_ids_json_"
 
         fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
@@ -850,6 +907,19 @@ class DevicePreferencesRepository @Inject constructor(
             LOCKSCREEN_PRIVACY_PRIVATE -> LOCKSCREEN_PRIVACY_PRIVATE
             LOCKSCREEN_PRIVACY_SECRET -> LOCKSCREEN_PRIVACY_SECRET
             else -> LOCKSCREEN_PRIVACY_PUBLIC
+        }
+
+        fun normalizeLiveDisplayMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            LIVE_DISPLAY_MODE_ISLAND_ONLY -> LIVE_DISPLAY_MODE_ISLAND_ONLY
+            LIVE_DISPLAY_MODE_COEXIST -> LIVE_DISPLAY_MODE_COEXIST
+            LIVE_DISPLAY_MODE_CUSTOM -> LIVE_DISPLAY_MODE_CUSTOM
+            else -> LIVE_DISPLAY_MODE_NATIVE
+        }
+
+        fun resolveLiveDisplayMode(rawMode: String?, legacyCapsuleEnabled: Boolean?): String = when {
+            !rawMode.isNullOrBlank() -> normalizeLiveDisplayMode(rawMode)
+            legacyCapsuleEnabled == false -> LIVE_DISPLAY_MODE_CUSTOM
+            else -> LIVE_DISPLAY_MODE_NATIVE
         }
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -880,6 +950,8 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_ONBOARDING_VERSION = intPreferencesKey("onboarding_version")
         private val KEY_V2_CHANNELS_NOTICE_PENDING = booleanPreferencesKey("v2_channels_notice_pending")
         private val KEY_LOCKSCREEN_PRIVACY_MODE = stringPreferencesKey("lockscreen_privacy_mode")
+        private val KEY_LIVE_UPDATE_CAPSULE_ENABLED = booleanPreferencesKey("live_update_capsule_enabled")
+        private val KEY_LIVE_DISPLAY_MODE = stringPreferencesKey("live_display_mode")
         private val KEY_HYPER_ISLAND_ENABLED = booleanPreferencesKey("hyper_island_enabled")
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val KEY_ALARM_RING_TIMEOUT_SECONDS = intPreferencesKey("alarm_ring_timeout_seconds")
