@@ -31,9 +31,16 @@ object AlarmConstants {
     const val ACTION_OCCURRENCE_SKIP = "com.todoassistant.action.OCCURRENCE_SKIP"
     const val ACTION_OCCURRENCE_ACKNOWLEDGE = "com.todoassistant.action.OCCURRENCE_ACKNOWLEDGE"
     const val ACTION_OCCURRENCE_DISMISSED = "com.todoassistant.action.OCCURRENCE_DISMISSED"
+    const val ACTION_NOTIFIED_DIGEST_DISMISS_ALL = "com.todoassistant.action.NOTIFIED_DIGEST_DISMISS_ALL"
+    const val ACTION_DND_DIGEST_DISMISS = "com.todoassistant.action.DND_DIGEST_DISMISS"
     const val ACTION_TIMER_EXTEND_5M = "com.todoassistant.action.TIMER_EXTEND_5M"
     const val ACTION_TIMER_EXTEND_10M = "com.todoassistant.action.TIMER_EXTEND_10M"
     const val ACTION_TIMER_PROGRESS_TICK = "com.todoassistant.action.TIMER_PROGRESS_TICK"
+    const val ACTION_WIDGET_START_TIMER = "com.todoassistant.action.WIDGET_START_TIMER"
+    const val ACTION_WIDGET_START_ADHOC_TIMER = "com.todoassistant.action.WIDGET_START_ADHOC_TIMER"
+
+    const val EXTRA_TASK_ID = "extra_task_id"
+    const val EXTRA_MINUTES = "extra_minutes"
 
     // Missed Summary & Test Reminder actions
     const val ACTION_MISSED_SUMMARY_FIRE = "com.todoassistant.action.MISSED_SUMMARY_FIRE"
@@ -60,6 +67,10 @@ object AlarmConstants {
     const val EXTRA_SUBTITLE = "extra_subtitle"
     const val EXTRA_NOTES = "extra_notes"
     const val EXTRA_TIMEZONE = "extra_timezone"
+    const val EXTRA_SILENT_ONLY = "extra_silent_only"
+    const val EXTRA_VIBRATE_WHEN_SILENT = "extra_vibrate_when_silent"
+    const val EXTRA_USE_FULL_SCREEN = "extra_use_full_screen"
+    const val EXTRA_SUBTEXT_BADGE = "extra_subtext_badge"
 
     const val DEFAULT_SNOOZE_MINUTES = 10L
 }

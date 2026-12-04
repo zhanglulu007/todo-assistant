@@ -326,7 +326,8 @@ public sealed partial class MainWindow : Window
         {
             TodayViewData data = await _repository.GetTodayViewAsync().ConfigureAwait(false);
             int overdueCount = data.Overdue.Count;
-            int activeTimerCount = data.ActiveTimers.Count;
+            int activeTimerCount = data.ActiveTimers.Count
+                + data.Overdue.Count(x => x.Task.TriggerType == TodoAssistant.Core.Models.TriggerType.Timer);
 
             _diagnostics.RunOnUi(() =>
             {
@@ -336,6 +337,9 @@ public sealed partial class MainWindow : Window
                 ActiveTimerBadge.Value = activeTimerCount;
                 ActiveTimerBadge.Visibility = activeTimerCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             });
+
+            TrayIconService trayIcon = App.Services.GetRequiredService<TrayIconService>();
+            trayIcon.UpdateAttentionCounts(overdueCount, activeTimerCount);
         }
         catch
         {

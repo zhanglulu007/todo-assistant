@@ -118,8 +118,57 @@ data class QuickAddNlPreview(
     val lunarDay: Int? = null,
     val lunarIsLeap: Boolean = false,
     val ackMode: AckMode? = null,
+    val ackModeExplicit: Boolean = false,
     val summaryLabel: String,
 )
+
+/**
+ * Pure state-resolution helpers for QuickAddSheet (unit-tested in `QuickAddSheetStateTest` for T-A3 / Q2-01..Q2-09).
+ */
+internal object QuickAddStateLogic {
+    fun isTruncatedTitle(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.endsWith("…") || trimmed.endsWith("...")
+    }
+
+    fun resolveAckModeOnDefaultsEmission(
+        currentAckMode: AckMode,
+        newDefaultAckMode: AckMode,
+        ackModeManuallyChosen: Boolean,
+        nlPreview: QuickAddNlPreview?,
+    ): AckMode = if (!ackModeManuallyChosen && nlPreview?.ackModeExplicit != true) {
+        newDefaultAckMode
+    } else {
+        currentAckMode
+    }
+
+    fun resolveAckModeOnNlPreview(
+        currentAckMode: AckMode,
+        ackModeManuallyChosen: Boolean,
+        nlPreview: QuickAddNlPreview?,
+        defaultAckMode: AckMode = currentAckMode,
+    ): AckMode = when {
+        ackModeManuallyChosen -> currentAckMode
+        nlPreview?.ackModeExplicit == true && nlPreview.ackMode != null -> nlPreview.ackMode
+        else -> defaultAckMode
+    }
+
+    fun resolveSubmitAckMode(
+        selectedAckMode: AckMode,
+        isTimerMode: Boolean,
+        ackModeManuallyChosen: Boolean,
+        timerDefaultAckMode: AckMode,
+        onDemandExplicitAckMode: AckMode? = null,
+    ): AckMode = if (isTimerMode) {
+        if (ackModeManuallyChosen) selectedAckMode else timerDefaultAckMode
+    } else if (!ackModeManuallyChosen && onDemandExplicitAckMode != null) {
+        // Fast-submit (< 300ms debounce) with explicit keyword (e.g. "强提醒") in text
+        onDemandExplicitAckMode
+    } else {
+        // Q2-01: The visible selectedAckMode on screen is the single source of truth on save!
+        selectedAckMode
+    }
+}
 
 /**
  * Serializable handoff payload when user taps "更多选项 ›" to open full `TaskEditorScreen`.
@@ -162,6 +211,8 @@ fun QuickAddSheetBody(
     initialDate: LocalDate? = null,
     defaultPreset: QuickAddPresetKind = QuickAddPresetKind.ONE_HOUR,
     defaultSettings: DefaultReminderSettings = DefaultReminderSettings(),
+    isShareSource: Boolean = false,
+    timerDefaultAckMode: AckMode = AckMode.CONFIRM,
     onDismiss: () -> Unit,
     onSubmit: (QuickAddResult) -> Unit,
     onOpenFullEditor: ((QuickAddDraftPayload) -> Unit)? = null,
@@ -181,12 +232,13 @@ fun QuickAddSheetBody(
     var notes by remember(initialNotes) { mutableStateOf(initialNotes) }
     var showNotesField by remember(initialNotes) { mutableStateOf(initialNotes.isNotBlank()) }
 
-    // Timer mode state
+    // Timer mode state (Q2-04: +/- 1 min tap, +/- 5 min long-press, bounds feedback)
     var timerMinutes by remember { mutableIntStateOf(15) }
     var timerMinutesText by remember { mutableStateOf("15") }
+    var timerBoundsWarning by remember { mutableStateOf<String?>(null) }
 
-    // Task mode schedule state
-    var selectedPreset by remember(defaultPreset, initialDate) {
+    // Task mode schedule state (Q2-07: NEVER key remember() on defaultPreset/defaultSettings!)
+    var selectedPreset by remember(initialDate) {
         mutableStateOf(
             if (initialDate != null && initialDate != LocalDate.now(zone)) {
                 QuickAddPresetKind.CUSTOM
@@ -210,32 +262,67 @@ fun QuickAddSheetBody(
         )
     }
     var userManuallyPickedPreset by remember { mutableStateOf(false) }
+    var shareNlApplied by remember { mutableStateOf(false) }
     var nlPreviewDismissed by remember { mutableStateOf(false) }
     var nlPreview by remember { mutableStateOf<QuickAddNlPreview?>(null) }
-    var selectedAckMode by remember(defaultSettings) { mutableStateOf(defaultSettings.defaultAckMode) }
+    var selectedAckMode by remember {
+        mutableStateOf(
+            if (isTimerMode) timerDefaultAckMode else defaultSettings.defaultAckMode,
+        )
+    }
     var ackModeManuallyChosen by remember { mutableStateOf(false) }
     var showCustomDateSheet by remember { mutableStateOf(false) }
 
     val tonightLabel = remember(nowMs) { ReminderStateMachine.tonightSnoozeLabel(nowMs, zone.id) }
+
+    // Q2-07: Sync async DataStore emissions ONLY while user hasn't manually overridden!
+    LaunchedEffect(defaultPreset, initialDate) {
+        if (!userManuallyPickedPreset && (initialDate == null || initialDate == LocalDate.now(zone))) {
+            selectedPreset = defaultPreset
+        }
+    }
+    LaunchedEffect(defaultSettings.defaultAckMode, timerDefaultAckMode, isTimerMode) {
+        val targetDefault = if (isTimerMode) timerDefaultAckMode else defaultSettings.defaultAckMode
+        selectedAckMode = QuickAddStateLogic.resolveAckModeOnDefaultsEmission(
+            currentAckMode = selectedAckMode,
+            newDefaultAckMode = targetDefault,
+            ackModeManuallyChosen = ackModeManuallyChosen,
+            nlPreview = if (isTimerMode) null else nlPreview,
+        )
+    }
 
     LaunchedEffect(Unit) {
         delay(80L)
         runCatching { focusRequester.requestFocus() }
     }
 
-    // Q-01: 300ms debounced OfflineNaturalLanguageParser live preview
-    LaunchedEffect(titleField.text, isTimerMode) {
+    // Q-01 / Q2-01 / Q2-08: 300ms debounced OfflineNaturalLanguageParser live preview
+    LaunchedEffect(titleField.text, isTimerMode, isShareSource) {
         val raw = titleField.text.trim()
-        if (isTimerMode || raw.length < 2) {
-            nlPreview = null
+        // Invalidate previous preview immediately on text edit so fast-submit never saves stale time!
+        nlPreview = null
+        if (isTimerMode || raw.length < 2 || QuickAddStateLogic.isTruncatedTitle(raw)) {
+            if (!isShareSource && !isTimerMode) {
+                selectedAckMode = QuickAddStateLogic.resolveAckModeOnNlPreview(
+                    currentAckMode = selectedAckMode,
+                    ackModeManuallyChosen = ackModeManuallyChosen,
+                    nlPreview = null,
+                    defaultAckMode = defaultSettings.defaultAckMode,
+                )
+            }
             return@LaunchedEffect
         }
         delay(300L)
         val parsed = runOfflineQuickParse(raw, System.currentTimeMillis(), zone, defaultSettings)
         nlPreview = parsed
         nlPreviewDismissed = false
-        if (parsed != null && !ackModeManuallyChosen && parsed.ackMode != null) {
-            selectedAckMode = parsed.ackMode
+        if (!isShareSource) {
+            selectedAckMode = QuickAddStateLogic.resolveAckModeOnNlPreview(
+                currentAckMode = selectedAckMode,
+                ackModeManuallyChosen = ackModeManuallyChosen,
+                nlPreview = parsed,
+                defaultAckMode = defaultSettings.defaultAckMode,
+            )
         }
     }
 
@@ -244,30 +331,53 @@ fun QuickAddSheetBody(
         if (isTimerMode) {
             val safeMins = (timerMinutesText.toIntOrNull() ?: timerMinutes).coerceIn(1, 1440)
             val label = rawTitle.ifBlank { "${safeMins} 分钟倒计时" }
+            val resolvedTimerAck = QuickAddStateLogic.resolveSubmitAckMode(
+                selectedAckMode = selectedAckMode,
+                isTimerMode = true,
+                ackModeManuallyChosen = ackModeManuallyChosen,
+                timerDefaultAckMode = timerDefaultAckMode,
+            )
             return QuickAddResult.StartAdhocTimer(
                 title = label,
                 minutes = safeMins,
-                ackMode = if (ackModeManuallyChosen) selectedAckMode else AckMode.CONFIRM,
+                ackMode = resolvedTimerAck,
             )
         }
 
         if (rawTitle.isEmpty()) return null
         val submitNowMs = System.currentTimeMillis()
 
-        // Q-01: If user pressed Enter/Save before 300ms debounce fired, run synchronous parse right now!
-        val effectiveNl = if (!userManuallyPickedPreset && !nlPreviewDismissed) {
+        // Q2-08: Share source keeps Inbox preset unless user explicitly clicked the suggestion chip
+        val allowNlApply = !userManuallyPickedPreset &&
+            !nlPreviewDismissed &&
+            !QuickAddStateLogic.isTruncatedTitle(rawTitle) &&
+            (!isShareSource || shareNlApplied)
+
+        val effectiveNl = if (allowNlApply) {
             nlPreview ?: runOfflineQuickParse(rawTitle, submitNowMs, zone, defaultSettings)
         } else {
             null
         }
 
         if (effectiveNl != null) {
-            val finalAck = if (ackModeManuallyChosen) selectedAckMode else (effectiveNl.ackMode ?: selectedAckMode)
+            // Q2-01: Visible selectedAckMode is source of truth; also honor explicit keyword on <300ms fast-submit.
+            val onDemandExplicit = if (nlPreview == null && !isShareSource && effectiveNl.ackModeExplicit) {
+                effectiveNl.ackMode
+            } else {
+                null
+            }
+            val finalAck = QuickAddStateLogic.resolveSubmitAckMode(
+                selectedAckMode = selectedAckMode,
+                isTimerMode = false,
+                ackModeManuallyChosen = ackModeManuallyChosen,
+                timerDefaultAckMode = timerDefaultAckMode,
+                onDemandExplicitAckMode = onDemandExplicit,
+            )
             if (effectiveNl.triggerType == TriggerType.TIMER && effectiveNl.timerMinutes != null) {
                 return QuickAddResult.StartAdhocTimer(
                     title = effectiveNl.cleanedTitle.ifBlank { "${effectiveNl.timerMinutes} 分钟倒计时" },
                     minutes = effectiveNl.timerMinutes,
-                    ackMode = finalAck,
+                    ackMode = if (ackModeManuallyChosen || effectiveNl.ackModeExplicit) finalAck else timerDefaultAckMode,
                 )
             }
             val resolvedDue = if (effectiveNl.triggerType == TriggerType.INTERVAL && effectiveNl.dueAtMs == null) {
@@ -363,7 +473,7 @@ fun QuickAddSheetBody(
             .imePadding()
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(top = 6.dp, bottom = 14.dp),
+            .padding(top = 6.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(
@@ -373,49 +483,21 @@ fun QuickAddSheetBody(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-        // Header Row
+        // Header Row (Q2-03: Standard 2-segment control "待办 | 临时计时")
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = if (isTimerMode) "临时倒计时" else "快速添加",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                )
-                Surface(
-                    onClick = {
-                        haptics.segmentTick()
-                        isTimerMode = !isTimerMode
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isTimerMode) colors.warningContainer else colors.inputFill,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Timer,
-                            contentDescription = null,
-                            tint = if (isTimerMode) colors.onWarningContainer else colors.textSecondary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = if (isTimerMode) "切回待办" else "临时计时",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isTimerMode) colors.onWarningContainer else colors.textSecondary,
-                        )
-                    }
-                }
-            }
+            IosSegmentedControl(
+                options = listOf(false, true),
+                selectedOption = isTimerMode,
+                onSelect = { timerSelected ->
+                    isTimerMode = timerSelected
+                },
+                labelProvider = { if (it) "临时计时" else "待办" },
+                modifier = Modifier.weight(1f),
+            )
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
             }
@@ -449,33 +531,70 @@ fun QuickAddSheetBody(
         )
 
         if (isTimerMode) {
-            // Timer Mode Controls (Q-03: temporary ad-hoc countdown)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("时长（结束后自动清理）", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                IosNumericStepper(
-                    textValue = timerMinutesText,
-                    onTextChange = { raw ->
-                        timerMinutesText = raw
-                        raw.toIntOrNull()?.let { if (it in 1..1440) timerMinutes = it }
-                    },
-                    onDecrement = {
-                        timerMinutes = (timerMinutes - 5).coerceAtLeast(1)
-                        timerMinutesText = timerMinutes.toString()
-                    },
-                    onIncrement = {
-                        timerMinutes = (timerMinutes + 5).coerceAtMost(1440)
-                        timerMinutesText = timerMinutes.toString()
-                    },
-                    unitLabel = "分钟",
-                )
+            // Timer Mode Controls (Q2-04: +/-1 tap, +/-5 long press, bounds feedback)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("时长（长按 ±5 分）", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    IosNumericStepper(
+                        textValue = timerMinutesText,
+                        onTextChange = { raw ->
+                            timerMinutesText = raw
+                            val parsed = raw.toIntOrNull()
+                            when {
+                                raw.isBlank() -> timerBoundsWarning = null
+                                parsed == null -> timerBoundsWarning = "请输入 1–1440 分钟"
+                                parsed < 1 -> {
+                                    timerMinutes = 1
+                                    timerBoundsWarning = "最小时长为 1 分钟"
+                                }
+                                parsed > 1440 -> {
+                                    timerMinutes = 1440
+                                    timerBoundsWarning = "最大支持 1440 分钟（24 小时）"
+                                }
+                                else -> {
+                                    timerMinutes = parsed
+                                    timerBoundsWarning = null
+                                }
+                            }
+                        },
+                        onDecrement = {
+                            timerMinutes = (timerMinutes - 1).coerceAtLeast(1)
+                            timerMinutesText = timerMinutes.toString()
+                            timerBoundsWarning = null
+                        },
+                        onIncrement = {
+                            timerMinutes = (timerMinutes + 1).coerceAtMost(1440)
+                            timerMinutesText = timerMinutes.toString()
+                            timerBoundsWarning = null
+                        },
+                        onLongDecrement = {
+                            timerMinutes = (timerMinutes - 5).coerceAtLeast(1)
+                            timerMinutesText = timerMinutes.toString()
+                            timerBoundsWarning = null
+                        },
+                        onLongIncrement = {
+                            timerMinutes = (timerMinutes + 5).coerceAtMost(1440)
+                            timerMinutesText = timerMinutes.toString()
+                            timerBoundsWarning = null
+                        },
+                        unitLabel = "分钟",
+                    )
+                }
+                if (timerBoundsWarning != null) {
+                    Text(
+                        text = timerBoundsWarning!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.danger,
+                    )
+                }
             }
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TIMER_QUICK_CHIPS.forEach { mins ->
                     val sel = timerMinutes == mins
@@ -484,21 +603,22 @@ fun QuickAddSheetBody(
                             haptics.segmentTick()
                             timerMinutes = mins
                             timerMinutesText = mins.toString()
+                            timerBoundsWarning = null
                         },
                         shape = RoundedCornerShape(10.dp),
                         color = if (sel) colors.warning else colors.inputFill,
                     ) {
                         Text(
-                            text = "${mins} 分钟",
+                            text = "${mins}分",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (sel) colors.onWarning else colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                         )
                     }
                 }
             }
         } else {
-            // Live Offline Natural Language Preview Bar (Q-01)
+            // Live Offline Natural Language Preview Bar (Q-01 / Q2-08 share suggestion chip)
             val preview = nlPreview
             AnimatedVisibility(
                 visible = preview != null && !nlPreviewDismissed,
@@ -506,10 +626,11 @@ fun QuickAddSheetBody(
                 exit = shrinkVertically(TodoMotion.smoothTween(140)) + fadeOut(),
             ) {
                 if (preview != null) {
+                    val isShareSuggestionPending = isShareSource && !shareNlApplied
                     val overridden = userManuallyPickedPreset
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (overridden) colors.inputFill else colors.aiAccentContainer,
+                        color = if (overridden || isShareSuggestionPending) colors.inputFill else colors.aiAccentContainer,
                         border = BorderStroke(
                             0.5.dp,
                             if (overridden) colors.hairline else colors.aiAccent.copy(alpha = 0.25f),
@@ -520,7 +641,14 @@ fun QuickAddSheetBody(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (overridden) {
+                                    if (isShareSuggestionPending) {
+                                        haptics.segmentTick()
+                                        shareNlApplied = true
+                                        userManuallyPickedPreset = false
+                                        if (preview.ackModeExplicit && preview.ackMode != null && !ackModeManuallyChosen) {
+                                            selectedAckMode = preview.ackMode
+                                        }
+                                    } else if (overridden) {
                                         haptics.segmentTick()
                                         userManuallyPickedPreset = false
                                     }
@@ -536,7 +664,11 @@ fun QuickAddSheetBody(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "${preview.summaryLabel} · 「${preview.cleanedTitle}」",
+                                text = if (isShareSuggestionPending) {
+                                    "📅 识别到：${preview.summaryLabel} · 点击应用"
+                                } else {
+                                    "${preview.summaryLabel} · 「${preview.cleanedTitle}」"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (overridden) colors.textTertiary else colors.onAiAccentContainer,
                                 textDecoration = if (overridden) TextDecoration.LineThrough else TextDecoration.None,
@@ -560,26 +692,39 @@ fun QuickAddSheetBody(
                 }
             }
 
-            // Preset Time Chips (Q-05 dynamic tonight/tomorrow label)
-            val nlActive = preview != null && !nlPreviewDismissed && !userManuallyPickedPreset
+            // Preset Time Chips (Q-05 dynamic tonight/tomorrow label, Q2-03 tighter spacing)
+            val nlActive = preview != null && !nlPreviewDismissed && !userManuallyPickedPreset && (!isShareSource || shareNlApplied)
+            val tonightRolledToTomorrow = tonightLabel.startsWith("明早")
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 QuickPresetChip("1 小时后", !nlActive && selectedPreset == QuickAddPresetKind.ONE_HOUR) {
                     haptics.segmentTick()
                     userManuallyPickedPreset = true
                     selectedPreset = QuickAddPresetKind.ONE_HOUR
                 }
-                QuickPresetChip(tonightLabel, !nlActive && selectedPreset == QuickAddPresetKind.TONIGHT) {
+                QuickPresetChip(
+                    label = tonightLabel,
+                    selected = !nlActive && (
+                        selectedPreset == QuickAddPresetKind.TONIGHT ||
+                            (tonightRolledToTomorrow && selectedPreset == QuickAddPresetKind.TOMORROW_MORNING)
+                        ),
+                ) {
                     haptics.segmentTick()
                     userManuallyPickedPreset = true
-                    selectedPreset = QuickAddPresetKind.TONIGHT
+                    selectedPreset = if (tonightRolledToTomorrow) {
+                        QuickAddPresetKind.TOMORROW_MORNING
+                    } else {
+                        QuickAddPresetKind.TONIGHT
+                    }
                 }
-                QuickPresetChip("明天 09:00", !nlActive && selectedPreset == QuickAddPresetKind.TOMORROW_MORNING) {
-                    haptics.segmentTick()
-                    userManuallyPickedPreset = true
-                    selectedPreset = QuickAddPresetKind.TOMORROW_MORNING
+                if (!tonightRolledToTomorrow) {
+                    QuickPresetChip("明天 09:00", !nlActive && selectedPreset == QuickAddPresetKind.TOMORROW_MORNING) {
+                        haptics.segmentTick()
+                        userManuallyPickedPreset = true
+                        selectedPreset = QuickAddPresetKind.TOMORROW_MORNING
+                    }
                 }
                 QuickPresetChip("周末", !nlActive && selectedPreset == QuickAddPresetKind.WEEKEND) {
                     haptics.segmentTick()
@@ -603,7 +748,7 @@ fun QuickAddSheetBody(
 
         // Alert Mode Selector (hidden only when purely Inbox)
         val effectiveIsInbox = !isTimerMode &&
-            (nlPreview == null || nlPreviewDismissed || userManuallyPickedPreset) &&
+            (nlPreview == null || nlPreviewDismissed || userManuallyPickedPreset || (isShareSource && !shareNlApplied)) &&
             selectedPreset == QuickAddPresetKind.INBOX
         AnimatedVisibility(
             visible = !effectiveIsInbox,
@@ -804,11 +949,11 @@ internal fun runOfflineQuickParse(
         else -> TriggerType.INBOX
     }
 
-    // Only surface NL preview if the parser extracted an explicit schedule, timer, or alert modifier
+    // Only surface NL preview if the parser extracted an explicit schedule, timer, or explicit alert modifier
     val extractedSignal = triggerType != TriggerType.INBOX ||
         dueMs != null ||
         op.timerMinutes != null ||
-        op.ackMode != null && op.ackMode != defaults.defaultAckMode
+        op.ackModeExplicit
     if (!extractedSignal) return null
 
     val summary = when (triggerType) {
@@ -821,7 +966,7 @@ internal fun runOfflineQuickParse(
         TriggerType.ONCE -> dueMs?.let { TodoFormatting.formatEpochDateTime(it, zone) } ?: "单次提醒"
         TriggerType.INBOX -> "收件箱"
     }
-    val ackSuffix = op.ackMode?.takeIf { it != AckMode.NOTIFY }?.let { " · ${it.labelZh}" }.orEmpty()
+    val ackSuffix = if (op.ackModeExplicit && op.ackMode != null) " · ${op.ackMode.labelZh}" else ""
 
     return QuickAddNlPreview(
         cleanedTitle = op.title?.trim()?.ifBlank { null } ?: op.taskTitleHint?.trim()?.ifBlank { null } ?: rawInput,
@@ -835,7 +980,8 @@ internal fun runOfflineQuickParse(
         lunarMonth = op.lunarMonth,
         lunarDay = op.lunarDay,
         lunarIsLeap = op.lunarIsLeap,
-        ackMode = op.ackMode,
+        ackMode = if (op.ackModeExplicit) op.ackMode else null,
+        ackModeExplicit = op.ackModeExplicit,
         summaryLabel = summary + ackSuffix,
     )
 }

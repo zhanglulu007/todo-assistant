@@ -6,26 +6,31 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
 import com.todoassistant.data.ApplicationScope
-import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.AttentionCounter
+import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.ui.quickadd.QuickAddActivity
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.ZoneId
 import javax.inject.Inject
 
 /**
- * v1.1 Quick Settings Tile for Quick Add (`01-系统集成界面设计.md` §9).
- * - Always `STATE_INACTIVE`; subtitle shows today's pending count ("今日 N 项待办").
+ * v1.2 Quick Settings Tile for Quick Add (`T-C3` / W2-05 / W2-13 / D17):
+ * - Always `STATE_INACTIVE`; subtitle powered by unified [AttentionCounter].
+ * - Redacts subtitle when locked according to 3-tier [LockscreenPrivacy].
  * - Uses `unlockAndRun` when invoked on the lockscreen before launching [QuickAddActivity].
  */
 @AndroidEntryPoint
 class QuickAddTileService : TileService() {
 
     @Inject
-    lateinit var todoRepository: TodoRepository
+    lateinit var attentionCounter: AttentionCounter
+
+    @Inject
+    lateinit var preferencesRepository: DevicePreferencesRepository
 
     @Inject
     @ApplicationScope
@@ -42,16 +47,22 @@ class QuickAddTileService : TileService() {
         }
         appScope.launch {
             runCatching {
-                val snap = todoRepository.getTodayWidgetSnapshot(
-                    nowMs = System.currentTimeMillis(),
-                    zoneId = ZoneId.systemDefault(),
+                val counts = attentionCounter.countNow()
+                val rawLabel = when {
+                    counts.needsAttention > 0 -> "待处理 ${counts.needsAttention} · 今日 ${counts.todayActionableTotal}"
+                    counts.todayActionableTotal > 0 -> "今日 ${counts.todayActionableTotal} 项待办"
+                    else -> "快速记录"
+                }
+                val safeSubtitle = LockscreenPrivacy.redactTileSubtitle(
+                    privacyMode = preferencesRepository.cachedLockscreenPrivacyMode,
+                    isLocked = isLocked,
+                    fullSubtitle = rawLabel,
+                    redactedSubtitle = "快速记录",
                 )
-                val count = snap.overdueCount + snap.todayPendingCount
-                val label = if (count > 0) "今日 $count 项待办" else "快速记录"
                 withContext(Dispatchers.Main) {
                     qsTile?.apply {
                         state = Tile.STATE_INACTIVE
-                        subtitle = label
+                        subtitle = safeSubtitle
                         updateTile()
                     }
                 }

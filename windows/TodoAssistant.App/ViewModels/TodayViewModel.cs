@@ -147,9 +147,19 @@ public sealed partial class TodayViewModel : ObservableObject
         }
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool crossedOvertime = false;
         foreach (ActiveTimerDisplayItem timer in ActiveTimers)
         {
+            bool wasOverdue = timer.IsOverdue;
             timer.UpdateTick(nowMs);
+            if (!wasOverdue && timer.IsOverdue)
+            {
+                crossedOvertime = true;
+            }
+        }
+        if (crossedOvertime)
+        {
+            _ = LoadAsync();
         }
     }
 

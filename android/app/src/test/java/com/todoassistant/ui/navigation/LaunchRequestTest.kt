@@ -45,8 +45,28 @@ class LaunchRequestTest {
             LaunchRequest.parseUriString("todoassistant://settings/reliability"),
         )
         assertEquals(
+            LaunchRequest.OpenDndSettings,
+            LaunchRequest.parseUriString("todoassistant://settings/dnd"),
+        )
+        assertEquals(
             LaunchRequest.OpenEditorWithDraft("""{"title":"买牛奶"}"""),
             LaunchRequest.parseUriString("todoassistant://editor?draft=%7B%22title%22%3A%22%E4%B9%B0%E7%89%9B%E5%A5%B6%22%7D"),
+        )
+    }
+
+    @Test
+    fun `parses digest clear query params on occurrence and tab deep links`() {
+        assertEquals(
+            LaunchRequest.OpenOccurrence("occ-99", clearDigest = "notified_digest"),
+            LaunchRequest.parseUriString("todoassistant://occurrence/occ-99?clear=notified_digest"),
+        )
+        assertEquals(
+            LaunchRequest.OpenTab("today", segment = null, clearDigest = "dnd_digest"),
+            LaunchRequest.parseUriString("todoassistant://tab/today?clear=dnd_digest"),
+        )
+        assertEquals(
+            LaunchRequest.OpenTab("today", segment = null, clearDigest = "notified_digest"),
+            LaunchRequest.parseUriString("todoassistant://tab/today?clear=notified_digest"),
         )
     }
 

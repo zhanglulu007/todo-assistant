@@ -494,8 +494,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
         ShowStatus(value
-            ? $"已开启免打扰时段（{FormatMinutes(_settings.QuietHoursStartMinutes)} – {FormatMinutes(_settings.QuietHoursEndMinutes)}）。"
-            : "已关闭免打扰时段。");
+            ? $"已开启夜间静默时段（{FormatMinutes(_settings.QuietHoursStartMinutes)} – {FormatMinutes(_settings.QuietHoursEndMinutes)}）。"
+            : "已关闭夜间静默时段。");
     }
 
     partial void OnQuietHoursStartTimeChanged(TimeSpan value)
@@ -506,7 +506,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settings.QuietHoursStartMinutes = minutes;
         _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
-        ShowStatus($"已保存免打扰开始时间：{FormatMinutes(minutes)}。");
+        ShowStatus($"已保存夜间静默开始时间：{FormatMinutes(minutes)}。");
     }
 
     partial void OnQuietHoursEndTimeChanged(TimeSpan value)
@@ -517,7 +517,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settings.QuietHoursEndMinutes = minutes;
         _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
-        ShowStatus($"已保存免打扰结束时间：{FormatMinutes(minutes)}。");
+        ShowStatus($"已保存夜间静默结束时间：{FormatMinutes(minutes)}。");
     }
 
     partial void OnQuietHoursAllowAlarmBypassChanged(bool value)
@@ -527,8 +527,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
         ShowStatus(value
-            ? "已允许强提醒穿透免打扰时段。"
-            : "免打扰时段内将静默包括强提醒在内的所有通知。");
+            ? "已允许强提醒穿透夜间静默时段。"
+            : "夜间静默时段内将静默包括强提醒在内的所有通知。");
     }
 
     partial void OnMissedSummaryEnabledChanged(bool value)
@@ -831,11 +831,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         string end = FormatMinutes(_settings.QuietHoursEndMinutes);
         if (!_settings.QuietHoursEnabled)
         {
-            QuietHoursWindowSummary = $"当前未开启免打扰（预设时段：{start} – {end}）";
+            QuietHoursWindowSummary = $"当前未开启夜间静默（预设时段：{start} – {end}）";
         }
         else if (_settings.QuietHoursStartMinutes == _settings.QuietHoursEndMinutes)
         {
-            QuietHoursWindowSummary = "开始与结束时间相同，免打扰时段不会生效，请设置不同时间。";
+            QuietHoursWindowSummary = "开始与结束时间相同，夜间静默时段不会生效，请设置不同时间。";
         }
         else
         {

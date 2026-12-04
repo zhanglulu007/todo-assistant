@@ -11,6 +11,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.VibrationAttributes
@@ -25,11 +27,12 @@ import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.Occurrence
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.domain.presentation.PresentationAccent
 import com.todoassistant.domain.presentation.PresentationModel
 import com.todoassistant.domain.presentation.ReminderPresentation
-import com.todoassistant.platform.hyperos.HyperIslandParamBuilder
-import com.todoassistant.platform.hyperos.HyperIslandScene
+import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.reminder.notify.NotificationChannelRegistry
+import com.todoassistant.reminder.notify.NotificationIconCache
 import com.todoassistant.reminder.notify.NotificationIds
 import com.todoassistant.reminder.notify.ReminderNotifier
 import com.todoassistant.widget.WidgetUpdater
@@ -59,6 +62,10 @@ data class AlarmRingItem(
     val isTimer: Boolean,
     val nagIntervalMinutes: Int,
     val ringTimeoutSeconds: Int,
+    val silentOnly: Boolean = false,
+    val vibrateWhenSilent: Boolean = false,
+    val useFullScreen: Boolean = true,
+    val subTextBadge: String? = null,
 )
 
 data class AlarmRingerState(
@@ -70,14 +77,17 @@ data class AlarmRingerState(
 }
 
 /**
- * T-B2 / 01 §3.3: Sole audio & vibration producer for `ackMode == ALARM` reminders.
+ * T-B1 / SP-1 (Scheme A2, Decision D10):
+ * Sole audio & vibration producer for `ackMode == ALARM` reminders.
  *
- * - Runs as `specialUse` foreground service (`alarm_ringing`) with silent `alarm_v2` channel
- *   and `fullScreenIntent` -> [FullScreenAlarmActivity] (eliminating sound overlap N-01).
- * - MediaPlayer looping with `USAGE_ALARM`, AudioFocus, 15s volume ramp (30% -> 100%), looping vibration.
- * - Maintains a queue when multiple alarms ring simultaneously (N-03).
- * - Stops ringing & advances/exits immediately upon `todoRepository.occurrenceResolvedFlow` (N-02).
- * - Auto-snoozes by `nagIntervalMinutes` after `ringTimeoutSeconds` (default 60s) so the nag chain continues.
+ * - Reuses existing `alarm_v2` channel in-place (NEVER deletes/recreates `alarm_v3`).
+ * - REMOVES `.setSilent(true)` (which caused HyperOS 4.0 to bury & collapse the card at rank 3+ with airtimeCount=0).
+ * - Requests Android 16+ `Notification.EXTRA_REQUEST_PROMOTED_ONGOING = true` + `setShortCriticalText("强提醒")`
+ *   + 72dp red circular alarm `largeIcon` so the strong alarm pins to rank #1 with expanded action pills,
+ *   appears on status bar Super Island `[强提醒]`, AOD, and lockscreen focus slot.
+ * - Acquires `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` on `USAGE_ALARM` BEFORE `startForeground()`, and delays
+ *   MediaPlayer ramp by 600ms when `ringerMode == RINGER_MODE_NORMAL` to prevent overlapping system channel chime.
+ * - Uses in-app selected alarm ringtone URI (`S2-02`) before falling back to system `TYPE_ALARM`.
  */
 @AndroidEntryPoint
 class AlarmRingerService : Service() {
@@ -106,6 +116,7 @@ class AlarmRingerService : Service() {
     private val queueLock = Any()
     private val queue = ArrayList<AlarmRingItem>()
     private var isMuted = false
+    private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -148,19 +159,36 @@ class AlarmRingerService : Service() {
             ACTION_RING -> {
                 val occId = intent.getStringExtra(AlarmConstants.EXTRA_OCCURRENCE_ID).orEmpty()
                 val firedAtMs = intent.getLongExtra(AlarmConstants.EXTRA_FIRED_AT, System.currentTimeMillis())
+                val silentOnly = intent.getBooleanExtra(AlarmConstants.EXTRA_SILENT_ONLY, false)
+                val vibrateWhenSilent = intent.getBooleanExtra(AlarmConstants.EXTRA_VIBRATE_WHEN_SILENT, false)
+                val useFullScreen = intent.getBooleanExtra(AlarmConstants.EXTRA_USE_FULL_SCREEN, true)
+                val subTextBadge = intent.getStringExtra(AlarmConstants.EXTRA_SUBTEXT_BADGE)?.ifBlank { null }
                 if (occId.isBlank()) {
                     if (synchronized(queueLock) { queue.isEmpty() }) stopSelf()
                     return START_NOT_STICKY
                 }
-                // Immediately satisfy startForeground contract with a placeholder if not yet started,
-                // then hydrate full item from DB.
-                val quickTitle = intent.getStringExtra(AlarmConstants.EXTRA_TITLE).orEmpty().ifBlank { "强提醒" }
-                val quickSub = intent.getStringExtra(AlarmConstants.EXTRA_SUBTITLE).orEmpty().ifBlank { "强提醒到点" }
-                val placeholder = buildMinimalForegroundNotification(occId, quickTitle, quickSub, firedAtMs)
-                startForegroundCompat(placeholder)
+                // SP-1 / T-B1: Acquire exclusive alarm audio focus BEFORE posting foreground notification
+                // so any existing alarm_v2 system sound is suppressed cleanly without calling setSilent(true).
+                if (!silentOnly) {
+                    requestExclusiveAlarmAudioFocus()
+                }
+                if (!foregroundStarted) {
+                    val quickTitle = intent.getStringExtra(AlarmConstants.EXTRA_TITLE).orEmpty().ifBlank { "强提醒" }
+                    val quickSub = intent.getStringExtra(AlarmConstants.EXTRA_SUBTITLE).orEmpty().ifBlank { "强提醒到点" }
+                    val placeholder = buildMinimalForegroundNotification(
+                        occurrenceId = occId,
+                        title = quickTitle,
+                        subtitle = quickSub,
+                        firedAtMs = firedAtMs,
+                        onlyAlertOnce = silentOnly,
+                        useFullScreen = useFullScreen,
+                    )
+                    startForegroundCompat(placeholder)
+                    foregroundStarted = true
+                }
 
                 appScope.launch {
-                    enqueueFromRepository(occId, firedAtMs)
+                    enqueueFromRepository(occId, firedAtMs, silentOnly, vibrateWhenSilent, useFullScreen, subTextBadge)
                 }
                 return START_NOT_STICKY
             }
@@ -178,11 +206,19 @@ class AlarmRingerService : Service() {
         rampJob?.cancel()
         stopAudioAndVibration()
         synchronized(queueLock) { queue.clear() }
+        foregroundStarted = false
         publishState()
         super.onDestroy()
     }
 
-    private suspend fun enqueueFromRepository(occurrenceId: String, firedAtMs: Long) {
+    private suspend fun enqueueFromRepository(
+        occurrenceId: String,
+        firedAtMs: Long,
+        silentOnly: Boolean,
+        vibrateWhenSilent: Boolean = false,
+        useFullScreen: Boolean = true,
+        subTextBadge: String? = null,
+    ) {
         val itemWithTask = todoRepository.getOccurrenceWithTask(occurrenceId)
         if (itemWithTask == null ||
             itemWithTask.occurrence.deleted ||
@@ -214,6 +250,10 @@ class AlarmRingerService : Service() {
             isTimer = task.triggerType == TriggerType.TIMER,
             nagIntervalMinutes = task.nagPolicy.safeIntervalMinutes,
             ringTimeoutSeconds = timeoutSec,
+            silentOnly = silentOnly,
+            vibrateWhenSilent = vibrateWhenSilent,
+            useFullScreen = useFullScreen,
+            subTextBadge = subTextBadge,
         )
 
         val isNewHead: Boolean
@@ -234,24 +274,46 @@ class AlarmRingerService : Service() {
             return
         }
         val extraCount = synchronized(queueLock) { (queue.size - 1).coerceAtLeast(0) }
+        // Always bind the foreground notification & actions to the active queue head (not a newly queued 2nd item).
+        val headData = if (activeHead.occurrenceId == occurrenceId) {
+            Triple(occ, task, model)
+        } else {
+            val headWithTask = todoRepository.getOccurrenceWithTask(activeHead.occurrenceId)
+            if (headWithTask != null) {
+                Triple(
+                    headWithTask.occurrence,
+                    headWithTask.task,
+                    ReminderPresentation.of(headWithTask.occurrence, headWithTask.task, activeHead.firedAtMs, zone),
+                )
+            } else {
+                Triple(occ, task, model)
+            }
+        }
         val notif = buildFullForegroundNotification(
             item = activeHead,
             extraCount = extraCount,
-            occurrence = occ,
-            task = task,
-            model = model,
+            occurrence = headData.first,
+            task = headData.second,
+            model = headData.third,
+            // Placeholder already posted; always set onlyAlertOnce = true on updates/queue redraws!
+            onlyAlertOnce = true,
         )
         startForegroundCompat(notif)
 
         if (isNewHead) {
-            isMuted = false
+            isMuted = activeHead.silentOnly
             publishState()
-            startRingingAndVibration()
+            when {
+                !activeHead.silentOnly -> startRingingAndVibration()
+                activeHead.vibrateWhenSilent -> startVibrationOnly()
+                else -> stopAudioAndVibration()
+            }
             armRingTimeout(activeHead)
         }
         Log.i(
             AlarmConstants.PROD_LOG_TAG,
-            "ALARM_RINGER_ACTIVE occId=${activeHead.occurrenceId} queueSize=${extraCount + 1} timeoutSec=${activeHead.ringTimeoutSeconds}",
+            "ALARM_RINGER_ACTIVE occId=${activeHead.occurrenceId} queueSize=${extraCount + 1} " +
+                "timeoutSec=${activeHead.ringTimeoutSeconds} silentOnly=${activeHead.silentOnly}",
         )
     }
 
@@ -277,6 +339,7 @@ class AlarmRingerService : Service() {
             timeoutJob?.cancel()
             stopAudioAndVibration()
             stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
             stopSelf()
             return
         }
@@ -284,9 +347,12 @@ class AlarmRingerService : Service() {
         if (wasHead) {
             timeoutJob?.cancel()
             stopAudioAndVibration()
-            isMuted = false
+            isMuted = nextHead.silentOnly
             publishState()
-            startRingingAndVibration()
+            when {
+                !nextHead.silentOnly -> startRingingAndVibration()
+                nextHead.vibrateWhenSilent -> startVibrationOnly()
+            }
             armRingTimeout(nextHead)
             appScope.launch {
                 val refreshed = todoRepository.getOccurrenceWithTask(nextHead.occurrenceId)
@@ -298,7 +364,14 @@ class AlarmRingerService : Service() {
                         ZoneId.systemDefault(),
                     )
                     val extra = synchronized(queueLock) { (queue.size - 1).coerceAtLeast(0) }
-                    val notif = buildFullForegroundNotification(nextHead, extra, refreshed.occurrence, refreshed.task, model)
+                    val notif = buildFullForegroundNotification(
+                        item = nextHead,
+                        extraCount = extra,
+                        occurrence = refreshed.occurrence,
+                        task = refreshed.task,
+                        model = model,
+                        onlyAlertOnce = true,
+                    )
                     startForegroundCompat(notif)
                 }
             }
@@ -313,7 +386,6 @@ class AlarmRingerService : Service() {
                 AlarmConstants.PROD_LOG_TAG,
                 "ALARM_RING_TIMEOUT occId=${item.occurrenceId} autoSnoozeMin=${item.nagIntervalMinutes}",
             )
-            // 01 §3.3: Auto-snooze by nag interval so the nag chain continues unbroken.
             runCatching {
                 todoRepository.snoozeMinutes(item.occurrenceId, item.nagIntervalMinutes)
                 widgetUpdater.updateAllWidgets()
@@ -329,8 +401,37 @@ class AlarmRingerService : Service() {
         Log.i(AlarmConstants.PROD_LOG_TAG, "ALARM_RINGER_MUTED")
     }
 
+    private fun requestExclusiveAlarmAudioFocus() {
+        runCatching {
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            audioFocusRequest?.let { prev -> audioManager?.abandonAudioFocusRequest(prev) }
+            val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(audioAttrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener {}
+                .build()
+            audioManager?.requestAudioFocus(focusReq)
+            audioFocusRequest = focusReq
+        }
+    }
+
+    private fun startVibrationOnly() {
+        stopAudioAndVibration()
+        runCatching {
+            val effect = VibrationEffect.createWaveform(longArrayOf(0L, 450L, 350L, 450L), 0)
+            val attrs = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_ALARM)
+                .build()
+            vibratorManager?.defaultVibrator?.vibrate(effect, attrs)
+        }
+    }
+
     private fun startRingingAndVibration() {
         stopAudioAndVibration()
+        requestExclusiveAlarmAudioFocus()
 
         // Vibration loop with USAGE_ALARM
         runCatching {
@@ -341,35 +442,41 @@ class AlarmRingerService : Service() {
             vibratorManager?.defaultVibrator?.vibrate(effect, attrs)
         }
 
-        // Request AudioFocus and start looping MediaPlayer with 15s volume ramp (30% -> 100%)
-        runCatching {
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(audioAttrs)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener {}
-                .build()
-            audioManager?.requestAudioFocus(focusReq)
-            audioFocusRequest = focusReq
+        val ringerMode = com.todoassistant.platform.dnd.SystemDndMonitor.readActualRingerMode(
+            applicationContext,
+            audioManager,
+        )
+        val startDelayMs = if (ringerMode == AudioManager.RINGER_MODE_NORMAL) NORMAL_RINGER_START_DELAY_MS else 0L
 
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            if (uri != null) {
-                val player = MediaPlayer().apply {
-                    setAudioAttributes(audioAttrs)
-                    setDataSource(applicationContext, uri)
-                    isLooping = true
-                    prepare()
-                    setVolume(RAMP_START_VOLUME, RAMP_START_VOLUME)
-                    start()
-                }
-                mediaPlayer = player
+        rampJob?.cancel()
+        rampJob = appScope.launch {
+            if (startDelayMs > 0L) {
+                delay(startDelayMs)
+            }
+            if (!isActive || isMuted) return@launch
 
-                rampJob?.cancel()
-                rampJob = appScope.launch {
+            runCatching {
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val customUriStr = preferencesRepository.getAlarmRingtoneUri()
+                val uri = customUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+                if (uri != null) {
+                    val player = MediaPlayer().apply {
+                        setAudioAttributes(audioAttrs)
+                        setDataSource(applicationContext, uri)
+                        isLooping = true
+                        prepare()
+                        setVolume(RAMP_START_VOLUME, RAMP_START_VOLUME)
+                        start()
+                    }
+                    mediaPlayer = player
+
                     val steps = 30
                     val stepDelayMs = VOLUME_RAMP_MS / steps
                     for (step in 1..steps) {
@@ -380,9 +487,10 @@ class AlarmRingerService : Service() {
                         runCatching { mediaPlayer?.setVolume(vol, vol) }
                     }
                 }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                Log.e(AlarmConstants.PROD_LOG_TAG, "ALARM_MEDIA_PLAYER_ERROR err=${err.message}", err)
             }
-        }.onFailure { err ->
-            Log.e(AlarmConstants.PROD_LOG_TAG, "ALARM_MEDIA_PLAYER_ERROR err=${err.message}", err)
         }
     }
 
@@ -421,21 +529,70 @@ class AlarmRingerService : Service() {
         title: String,
         subtitle: String,
         firedAtMs: Long,
+        onlyAlertOnce: Boolean,
+        useFullScreen: Boolean = true,
     ): Notification {
         val fullScreenPi = buildFullScreenPendingIntent(occurrenceId, firedAtMs)
-        return NotificationCompat.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
+        val privacyMode = preferencesRepository.cachedLockscreenPrivacyMode
+        val donePi = ReminderNotifier.buildPendingIntentForAction(
+            context = this,
+            occurrenceId = occurrenceId,
+            timezone = ZoneId.systemDefault().id,
+            kind = com.todoassistant.domain.presentation.PresentationActionKind.DONE,
+        )
+        val snoozePi = ReminderNotifier.buildPendingIntentForAction(
+            context = this,
+            occurrenceId = occurrenceId,
+            timezone = ZoneId.systemDefault().id,
+            kind = com.todoassistant.domain.presentation.PresentationActionKind.SNOOZE_10M,
+        )
+        val actions = buildList {
+            if (snoozePi != null) add(com.todoassistant.reminder.notify.NotifCardAction("+10分", snoozePi, com.todoassistant.reminder.notify.NotifButtonStyle.SECONDARY))
+            if (donePi != null) add(com.todoassistant.reminder.notify.NotifCardAction("完成", donePi, com.todoassistant.reminder.notify.NotifButtonStyle.PRIMARY_RED))
+        }
+        val cards = com.todoassistant.reminder.notify.NotificationCardRenderer.buildReminderCard(
+            context = this,
+            theme = com.todoassistant.reminder.notify.NotifCardTheme.RED,
+            iconRes = R.drawable.ic_stat_alarm,
+            headerText = "强提醒",
+            badgeText = "响铃中",
+            title = title,
+            body = subtitle,
+            actions = actions,
+        )
+        // SP-1 / N2-01: NEVER call setSilent(true) on alarm_v2.
+        val builder = NotificationCompat.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setColor(ReminderNotifier.accentColorInt(com.todoassistant.domain.presentation.PresentationAccent.DANGER))
-            .setContentTitle("强提醒：$title")
+            .setColor(ReminderNotifier.accentColorInt(PresentationAccent.DANGER))
+            .setContentTitle(title)
             .setContentText(subtitle)
+            .setSubText("强提醒")
+            .setWhen(firedAtMs)
+            .setShowWhen(true)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setSilent(true) // P1-1: AlarmRingerService plays audio/vibration itself; prevent HyperOS alarm_v2 double sound!
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
-            .build()
+        com.todoassistant.reminder.notify.NotificationCardRenderer.applyCustomCard(builder, cards, enableHeadsUp = true)
+        if (useFullScreen) {
+            builder.setFullScreenIntent(fullScreenPi, true)
+        }
+        ReminderNotifier.applyPrivacy(
+            context = this,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = com.todoassistant.domain.presentation.PresentationKind.ALARM_RINGING,
+            timeEpochMs = firedAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_ALARM_V2,
+            smallIconRes = R.drawable.ic_stat_alarm,
+            largeIconBitmap = null,
+        )
+        return builder.build()
     }
 
     private suspend fun buildFullForegroundNotification(
@@ -444,49 +601,81 @@ class AlarmRingerService : Service() {
         occurrence: Occurrence,
         task: Task,
         model: PresentationModel,
+        onlyAlertOnce: Boolean,
     ): Notification {
         val privacyMode = preferencesRepository.getLockscreenPrivacyMode()
-        val hyperIslandEnabled = preferencesRepository.isHyperIslandEnabled()
-        val title = if (extraCount > 0) {
-            "强提醒：${item.title}（还有 $extraCount 个）"
-        } else {
-            "强提醒：${item.title}"
-        }
+        val zone = ZoneId.systemDefault()
+        val title = if (extraCount > 0) "${item.title}（+$extraCount）" else item.title
+        val nagSummary = ReminderPresentation.formatNagCountSummary(occurrence, task)
+        val badge = item.subTextBadge ?: if (item.silentOnly) "勿扰静默" else null
+        val badgeText = if (badge != null) "$nagSummary · $badge" else nagSummary
+        val scheduledPart = occurrence.scheduledAtMs?.let { "计划 ${ReminderPresentation.formatTime(it, zone)}" }
+            ?: item.subtitle
+        val bodyText = if (item.notes.isNotBlank()) "强提醒 · $scheduledPart · ${item.notes}" else "强提醒 · $scheduledPart"
         val fullScreenPi = buildFullScreenPendingIntent(item.occurrenceId, item.firedAtMs)
 
-        val extras = Bundle()
-        HyperIslandParamBuilder.attachIfSupported(
+        val cardActions = model.actions.take(3).mapNotNull { act ->
+            val pi = ReminderNotifier.buildPendingIntentForAction(
+                context = this,
+                occurrenceId = occurrence.id,
+                timezone = task.timezone,
+                kind = act.kind,
+            ) ?: return@mapNotNull null
+            com.todoassistant.reminder.notify.NotifCardAction(
+                label = act.label.replace(" ", ""),
+                pendingIntent = pi,
+                style = if (act.isPrimary) {
+                    com.todoassistant.reminder.notify.NotifButtonStyle.PRIMARY_RED
+                } else {
+                    com.todoassistant.reminder.notify.NotifButtonStyle.SECONDARY
+                },
+            )
+        }
+        val cards = com.todoassistant.reminder.notify.NotificationCardRenderer.buildReminderCard(
             context = this,
-            extras = extras,
-            model = model,
-            scene = HyperIslandScene.ALARM_RINGING,
-            userEnabled = hyperIslandEnabled,
-            enableFloat = true,
+            theme = com.todoassistant.reminder.notify.NotifCardTheme.RED,
+            iconRes = R.drawable.ic_stat_alarm,
+            headerText = "强提醒",
+            badgeText = badgeText,
+            title = title,
+            body = bodyText,
+            actions = cardActions,
         )
 
+        // Rich custom alarm shade & heads-up card (never setSilent(true) on alarm_v2).
         val builder = NotificationCompat.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setColor(ReminderNotifier.accentColorInt(com.todoassistant.domain.presentation.PresentationAccent.DANGER))
+            .setColor(ReminderNotifier.accentColorInt(PresentationAccent.DANGER))
             .setContentTitle(title)
-            .setContentText(item.subtitle)
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    if (item.notes.isNotBlank()) "${item.subtitle}\n${item.notes}" else item.subtitle,
-                ),
-            )
+            .setContentText(scheduledPart)
+            .setSubText("强提醒 · $badgeText")
             .setWhen(item.firedAtMs)
             .setShowWhen(true)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setSilent(true) // P1-1: Suppress system channel sound/vibration so MediaPlayer + Vibrator never overlap on HyperOS 4.0.
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
-            .addExtras(extras)
+        com.todoassistant.reminder.notify.NotificationCardRenderer.applyCustomCard(builder, cards, enableHeadsUp = true)
 
-        ReminderNotifier.applyPrivacy(this, builder, privacyMode, isTimer = false, chronoBaseMs = null)
-        ReminderNotifier.addActions(this, builder, occurrence, task, model.actions)
+        if (item.useFullScreen) {
+            builder.setFullScreenIntent(fullScreenPi, true)
+        }
+
+        ReminderNotifier.applyPrivacy(
+            context = this,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = model.kind,
+            timeEpochMs = item.scheduledAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_ALARM_V2,
+            smallIconRes = R.drawable.ic_stat_alarm,
+            largeIconBitmap = null,
+        )
         return builder.build()
     }
 
@@ -514,9 +703,11 @@ class AlarmRingerService : Service() {
         const val ACTION_MUTE = "com.todoassistant.action.ALARM_RINGER_MUTE"
         const val ACTION_DISMISS_OCCURRENCE = "com.todoassistant.action.ALARM_RINGER_DISMISS_OCC"
         const val ACTION_STOP_ALL = "com.todoassistant.action.ALARM_RINGER_STOP_ALL"
+        const val ALARM_CAPSULE_TEXT = "强提醒"
 
         private const val RAMP_START_VOLUME = 0.30f
         private const val VOLUME_RAMP_MS = 15_000L
+        private const val NORMAL_RINGER_START_DELAY_MS = 600L
 
         private val _state = MutableStateFlow(AlarmRingerState())
         val state: StateFlow<AlarmRingerState> = _state.asStateFlow()
@@ -527,6 +718,10 @@ class AlarmRingerService : Service() {
             title: String,
             subtitle: String,
             firedAtMs: Long,
+            silentOnly: Boolean = false,
+            vibrateWhenSilent: Boolean = false,
+            useFullScreen: Boolean = true,
+            subTextBadge: String? = null,
         ) {
             val intent = Intent(context, AlarmRingerService::class.java).apply {
                 action = ACTION_RING
@@ -534,6 +729,12 @@ class AlarmRingerService : Service() {
                 putExtra(AlarmConstants.EXTRA_TITLE, title)
                 putExtra(AlarmConstants.EXTRA_SUBTITLE, subtitle)
                 putExtra(AlarmConstants.EXTRA_FIRED_AT, firedAtMs)
+                putExtra(AlarmConstants.EXTRA_SILENT_ONLY, silentOnly)
+                putExtra(AlarmConstants.EXTRA_VIBRATE_WHEN_SILENT, vibrateWhenSilent)
+                putExtra(AlarmConstants.EXTRA_USE_FULL_SCREEN, useFullScreen)
+                if (!subTextBadge.isNullOrBlank()) {
+                    putExtra(AlarmConstants.EXTRA_SUBTEXT_BADGE, subTextBadge)
+                }
             }
             runCatching {
                 context.startForegroundService(intent)

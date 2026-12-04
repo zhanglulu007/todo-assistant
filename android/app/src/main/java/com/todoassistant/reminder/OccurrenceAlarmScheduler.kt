@@ -149,13 +149,15 @@ class OccurrenceAlarmScheduler @Inject constructor(
             ),
         )
 
-        // Decision D4: Only primary (initial) ALARM / CONFIRM main triggers use setAlarmClock;
-        // NOTIFY, deadline leads, nag relays, and backups use setExactAndAllowWhileIdle.
+        // Decision D4 + N2-14: Only primary (initial) ALARM / CONFIRM main triggers use setAlarmClock
+        // (unless the user enabled confirmNoAlarmClock to avoid the status-bar alarm icon for CONFIRM).
+        val confirmNoAlarmClock = preferencesRepositoryProvider.get().cachedConfirmNoAlarmClock
         val useAlarmClock = shouldUseAlarmClock(
             ackMode = task.ackMode,
             isEarlyDeadlineLead = isEarlyDeadlineLead,
             isBackup = false,
             nagCount = occurrence.nagCount,
+            confirmNoAlarmClock = confirmNoAlarmClock,
         )
         if (useAlarmClock) {
             setAlarmClockSafe(primaryTriggerAt, primaryIntent, occurrence.id, isBackup = false)
@@ -293,17 +295,18 @@ class OccurrenceAlarmScheduler @Inject constructor(
         private const val CODE_RANGE = 400_000
 
         /**
-         * Pure helper for Decision D4 tiered scheduling (unit-testable).
+         * Pure helper for Decision D4 + N2-14 tiered scheduling (unit-testable).
          */
         fun shouldUseAlarmClock(
             ackMode: AckMode,
             isEarlyDeadlineLead: Boolean,
             isBackup: Boolean,
             nagCount: Int,
+            confirmNoAlarmClock: Boolean = false,
         ): Boolean = !isBackup &&
             !isEarlyDeadlineLead &&
             nagCount == 0 &&
-            (ackMode == AckMode.ALARM || ackMode == AckMode.CONFIRM)
+            (ackMode == AckMode.ALARM || (ackMode == AckMode.CONFIRM && !confirmNoAlarmClock))
 
         fun requestCodeFor(occurrenceId: String, isBackup: Boolean): Int {
             val hash = NotificationIds.stableHashPositive(occurrenceId) % CODE_RANGE

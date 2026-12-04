@@ -46,16 +46,16 @@ class V11RegressionFixesTest {
         val now = 1_700_000_000_000L
         // 14m 42s remaining -> rounds up to 15 minutes
         assertEquals(
-            "剩 15 分钟",
+            "剩15分钟",
             formatStaticWidgetTimerLabel(dueMs = now + 14 * 60_000L + 42_000L, nowMs = now, isCountDown = true, large = true),
         )
         assertEquals(
-            "剩 15分",
+            "剩15分",
             formatStaticWidgetTimerLabel(dueMs = now + 14 * 60_000L + 42_000L, nowMs = now, isCountDown = true, large = false),
         )
         // < 1 minute remaining
         assertEquals(
-            "不足 1 分钟",
+            "不足1分钟",
             formatStaticWidgetTimerLabel(dueMs = now + 45_000L, nowMs = now, isCountDown = true, large = true),
         )
         assertEquals(
@@ -64,7 +64,7 @@ class V11RegressionFixesTest {
         )
         // > 1 hour remaining
         assertEquals(
-            "剩 1 小时 30 分",
+            "剩1小时30分",
             formatStaticWidgetTimerLabel(dueMs = now + 90 * 60_000L, nowMs = now, isCountDown = true, large = true),
         )
         // Overtime 0..59s
@@ -74,7 +74,7 @@ class V11RegressionFixesTest {
         )
         // Overtime 3m 10s
         assertEquals(
-            "已超时 3 分钟",
+            "已超时3分钟",
             formatStaticWidgetTimerLabel(dueMs = now - (3 * 60_000L + 10_000L), nowMs = now, isCountDown = false, large = true),
         )
     }

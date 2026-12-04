@@ -6,13 +6,61 @@ import androidx.compose.ui.graphics.Color
 import androidx.glance.color.ColorProvider
 import androidx.glance.material3.ColorProviders
 import androidx.glance.unit.ColorProvider as GlanceColorProvider
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 
 /**
- * D7 / `01-系统集成界面设计.md` §8.2:
+ * W2-17: Theme-aware widget palette that respects the user's in-app themeMode (`light` / `dark` / `system`).
+ */
+data class WidgetPalette(
+    val surface: GlanceColorProvider,
+    val surfaceMuted: GlanceColorProvider,
+    val surfaceElevated: GlanceColorProvider,
+    val textPrimary: GlanceColorProvider,
+    val textSecondary: GlanceColorProvider,
+    val textTertiary: GlanceColorProvider,
+    val hairline: GlanceColorProvider,
+    val accent: GlanceColorProvider,
+    val accentContainer: GlanceColorProvider,
+    val onAccent: GlanceColorProvider,
+    val danger: GlanceColorProvider,
+    val dangerContainer: GlanceColorProvider,
+    val warning: GlanceColorProvider,
+    val warningContainer: GlanceColorProvider,
+    val success: GlanceColorProvider,
+    val successContainer: GlanceColorProvider,
+)
+
+/**
+ * D7 / W2-17 / `01-系统集成界面设计.md` §8.2:
  * Custom iOS semantic light/dark color tokens for Glance widgets so home screen surfaces match
- * the app's blue/neutral aesthetic instead of inheriting Material You dynamic purple.
+ * the app's blue/neutral aesthetic AND follow the user's explicit in-app Light/Dark preference.
  */
 object TodoGlanceColors {
+    private fun pair(day: Color, night: Color, themeMode: String): GlanceColorProvider = when (themeMode) {
+        DevicePreferencesRepository.THEME_MODE_LIGHT -> ColorProvider(day = day, night = day)
+        DevicePreferencesRepository.THEME_MODE_DARK -> ColorProvider(day = night, night = night)
+        else -> ColorProvider(day = day, night = night)
+    }
+
+    fun paletteFor(themeMode: String): WidgetPalette = WidgetPalette(
+        surface = pair(Color(0xF5FFFFFF), Color(0xF51C1C1E), themeMode),
+        surfaceMuted = pair(Color(0xFFEFEFF4), Color(0xFF2C2C2E), themeMode),
+        surfaceElevated = pair(Color(0xFFFFFFFF), Color(0xFF252528), themeMode),
+        textPrimary = pair(Color(0xFF000000), Color(0xFFFFFFFF), themeMode),
+        textSecondary = pair(Color(0xFF6C6C70), Color(0xFFAEAEB2), themeMode),
+        textTertiary = pair(Color(0xFF8E8E93), Color(0xFF636366), themeMode),
+        hairline = pair(Color(0xFFC6C6C8), Color(0xFF38383A), themeMode),
+        accent = pair(Color(0xFF007AFF), Color(0xFF0A84FF), themeMode),
+        accentContainer = pair(Color(0xFFE5F1FF), Color(0xFF0A2E5C), themeMode),
+        onAccent = pair(Color(0xFFFFFFFF), Color(0xFFFFFFFF), themeMode),
+        danger = pair(Color(0xFFFF3B30), Color(0xFFFF453A), themeMode),
+        dangerContainer = pair(Color(0xFFFFECEA), Color(0xFF471614), themeMode),
+        warning = pair(Color(0xFFFF9500), Color(0xFFFF9F0A), themeMode),
+        warningContainer = pair(Color(0xFFFFF4E5), Color(0xFF472D05), themeMode),
+        success = pair(Color(0xFF34C759), Color(0xFF30D158), themeMode),
+        successContainer = pair(Color(0xFFEAF9EE), Color(0xFF0E3E1C), themeMode),
+    )
+
     val surface: GlanceColorProvider = ColorProvider(
         day = Color(0xF5FFFFFF),
         night = Color(0xF51C1C1E),

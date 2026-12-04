@@ -1,12 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="widget_surface">#F51C1C1E</color>
+    <!-- Home screen widget palette (Dark) -->
+    <color name="widget_surface">#FA1C1C1E</color>
     <color name="widget_surface_muted">#FF2C2C2E</color>
+    <color name="widget_surface_elevated">#FF252528</color>
     <color name="widget_text_primary">#FFFFFFFF</color>
     <color name="widget_text_secondary">#FFAEAEB2</color>
+    <color name="widget_text_tertiary">#FF8E8E93</color>
+    <color name="widget_hairline">#FF38383A</color>
     <color name="widget_accent">#FF0A84FF</color>
+    <color name="widget_accent_soft">#FF0A2E5C</color>
     <color name="widget_warning">#FFFF9F0A</color>
+    <color name="widget_warning_soft">#FF472D05</color>
     <color name="widget_danger">#FFFF453A</color>
+    <color name="widget_danger_soft">#FF471614</color>
     <color name="widget_success">#FF30D158</color>
+    <color name="widget_success_soft">#FF0E3E1C</color>
     <color name="widget_on_accent">#FFFFFFFF</color>
+
+    <!-- Custom notification shade card palette (Dark) -->
+    <color name="notif_text_primary">#FFF5F5F7</color>
+    <color name="notif_text_secondary">#FFAEAEB2</color>
+    <color name="notif_text_tertiary">#FF8E8E93</color>
+    <color name="notif_divider">#33FFFFFF</color>
+    <color name="notif_btn_secondary_bg">#29FFFFFF</color>
+    <color name="notif_btn_secondary_text">#FFF5F5F7</color>
+
+    <color name="notif_accent_blue">#FF0A84FF</color>
+    <color name="notif_accent_blue_soft">#FF0D2F59</color>
+    <color name="notif_accent_blue_text">#FF64B5FF</color>
+
+    <color name="notif_accent_orange">#FFFF9F0A</color>
+    <color name="notif_accent_orange_soft">#FF452B05</color>
+    <color name="notif_accent_orange_text">#FFFFBE55</color>
+    <color name="notif_progress_orange_track">#38FF9F0A</color>
+
+    <color name="notif_accent_red">#FFFF453A</color>
+    <color name="notif_accent_red_soft">#FF4A1816</color>
+    <color name="notif_accent_red_text">#FFFF827A</color>
+    <color name="notif_progress_red_track">#38FF453A</color>
+
+    <color name="notif_accent_indigo">#FF5E5CE6</color>
+    <color name="notif_accent_indigo_soft">#FF232259</color>
+    <color name="notif_accent_indigo_text">#FFA2A0FF</color>
+
+    <color name="notif_accent_green">#FF30D158</color>
+    <color name="notif_accent_green_soft">#FF103E1E</color>
+    <color name="notif_accent_green_text">#FF68E086</color>
+
+    <color name="notif_accent_gray">#FF8E8E93</color>
+    <color name="notif_accent_gray_soft">#FF2C2C2E</color>
+    <color name="notif_accent_gray_text">#FFAEAEB2</color>
 </resources>

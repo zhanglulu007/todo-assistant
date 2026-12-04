@@ -74,14 +74,21 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.todoassistant.data.AttentionCounter
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.local.DndSilencedLogDao
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.data.undo.UndoToken
+import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.DefaultReminderSettings
 import com.todoassistant.domain.TodoJson
 import com.todoassistant.domain.TriggerType
 import com.todoassistant.platform.ReliabilityInspector
+import com.todoassistant.platform.SystemIntegrationCoordinator
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.TimerLiveUpdateController
+import com.todoassistant.reminder.notify.DigestNotifier
+import com.todoassistant.reminder.notify.ReminderNotifier
 import com.todoassistant.ui.ai.AiAssistantScreen
 import com.todoassistant.ui.common.UiEvent
 import com.todoassistant.ui.common.UiEventBus
@@ -101,6 +108,8 @@ import com.todoassistant.ui.settings.SettingsAboutScreen
 import com.todoassistant.ui.settings.SettingsAssistantScreen
 import com.todoassistant.ui.settings.SettingsCalendarScreen
 import com.todoassistant.ui.settings.SettingsDigestScreen
+import com.todoassistant.ui.settings.SettingsDisplayScreen
+import com.todoassistant.ui.settings.SettingsDndStrategyScreen
 import com.todoassistant.ui.settings.SettingsQuietHoursScreen
 import com.todoassistant.ui.settings.SettingsReminderDefaultsScreen
 import com.todoassistant.ui.settings.SettingsSoundScreen
@@ -133,6 +142,7 @@ import javax.inject.Inject
 data class NavBadgeState(
     val overdueCount: Int = 0,
     val activeTimerCount: Int = 0,
+    val overtimeTimerCount: Int = 0,
     val hasReliabilityWarning: Boolean = false,
 )
 
@@ -145,8 +155,14 @@ private data class InAppQuickAddRequest(
 @HiltViewModel
 class RootNavViewModel @Inject constructor(
     private val todoRepository: TodoRepository,
+    private val attentionCounter: AttentionCounter,
     private val preferencesRepository: DevicePreferencesRepository,
     private val reliabilityInspector: ReliabilityInspector,
+    private val systemDndMonitor: SystemDndMonitor,
+    private val dndSilencedLogDao: DndSilencedLogDao,
+    private val reminderNotifier: ReminderNotifier,
+    private val digestNotifier: DigestNotifier,
+    private val systemIntegrationCoordinator: dagger.Lazy<SystemIntegrationCoordinator>,
     private val timerLiveUpdateController: TimerLiveUpdateController,
     private val widgetUpdater: WidgetUpdater,
     val uiEventBus: UiEventBus,
@@ -154,6 +170,9 @@ class RootNavViewModel @Inject constructor(
 
     private val currentDateFlow = MutableStateFlow(LocalDate.now())
     private val reliabilityWarningFlow = MutableStateFlow(false)
+
+    val cachedTimerDefaultAckMode: AckMode
+        get() = preferencesRepository.cachedTimerDefaultAckMode
 
     /** Null while loading from DataStore so returning users never flash Onboarding. */
     val onboardingVersionFlow: StateFlow<Int?> = preferencesRepository.onboardingVersionFlow
@@ -168,14 +187,14 @@ class RootNavViewModel @Inject constructor(
         preferencesRepository.defaultReminderSettingsFlow.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = DefaultReminderSettings(),
+            initialValue = preferencesRepository.cachedDefaultReminderSettings,
         )
 
     val quickAddDefaultPreset: StateFlow<String> =
         preferencesRepository.quickAddDefaultPresetFlow.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = DevicePreferencesRepository.QUICK_ADD_PRESET_IN_1_HOUR,
+            initialValue = preferencesRepository.cachedQuickAddDefaultPreset,
         )
 
     val v2ChannelsNoticePending: StateFlow<Boolean> = preferencesRepository.v2ChannelsNoticePendingFlow.stateIn(
@@ -184,19 +203,16 @@ class RootNavViewModel @Inject constructor(
         initialValue = false,
     )
 
-    val badgeState: StateFlow<NavBadgeState> = currentDateFlow.flatMapLatest { date ->
-        val (startMs, endMs) = TodoRepository.localDayBoundsMs(date, ZoneId.systemDefault())
-        combine(
-            todoRepository.observeTodaySnapshot(startMs, endMs),
-            todoRepository.observeActiveTimers(),
-            reliabilityWarningFlow,
-        ) { snapshot, activeTimers, relWarn ->
-            NavBadgeState(
-                overdueCount = snapshot.overdueOrMissed.size,
-                activeTimerCount = activeTimers.size,
-                hasReliabilityWarning = relWarn,
-            )
-        }
+    val badgeState: StateFlow<NavBadgeState> = combine(
+        attentionCounter.observeCounts(),
+        reliabilityWarningFlow,
+    ) { counts, relWarn ->
+        NavBadgeState(
+            overdueCount = counts.needsAttention,
+            activeTimerCount = counts.activeTimersTotal,
+            overtimeTimerCount = counts.overtimeTimers,
+            hasReliabilityWarning = relWarn,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -212,10 +228,24 @@ class RootNavViewModel @Inject constructor(
         if (currentDateFlow.value != today) {
             currentDateFlow.value = today
         }
+        systemDndMonitor.refreshSnapshot(reason = "app_resume")
         viewModelScope.launch {
             val report = runCatching { reliabilityInspector.inspectAll() }.getOrNull()
             if (report != null) {
                 reliabilityWarningFlow.value = !report.allRequiredReady
+            }
+        }
+    }
+
+    fun consumeDigestClear(clearDigest: String?) {
+        when (clearDigest) {
+            "notified_digest" -> reminderNotifier.dismissNotifiedDigestAll()
+            "dnd_digest" -> {
+                digestNotifier.cancelDndDigest()
+                systemIntegrationCoordinator.get().resetDndDigestLatch()
+                viewModelScope.launch {
+                    runCatching { dndSilencedLogDao.deleteAll() }
+                }
             }
         }
     }
@@ -343,7 +373,9 @@ fun TodoAssistantRoot(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = TopLevelTab.entries.any { it.route == currentRoute }
+    var planInSelectionMode by remember { mutableStateOf(false) }
+    val showBottomBar = TopLevelTab.entries.any { it.route == currentRoute } &&
+        !(currentRoute == TopLevelTab.PLAN.route && planInSelectionMode)
     val badgeState by rootViewModel.badgeState.collectAsStateWithLifecycle()
     val v2ChannelsNotice by rootViewModel.v2ChannelsNoticePending.collectAsStateWithLifecycle()
     val defaultReminderSettings by rootViewModel.defaultReminderSettings.collectAsStateWithLifecycle()
@@ -481,6 +513,7 @@ fun TodoAssistantRoot(
         val req = launchRequest ?: return@LaunchedEffect
         when (req) {
             is LaunchRequest.OpenOccurrence -> {
+                rootViewModel.consumeDigestClear(req.clearDigest)
                 val occDate = rootViewModel.findOccurrenceLocalDate(req.occurrenceId)
                 if (occDate != null) {
                     requestedTodayDate = System.nanoTime() to occDate
@@ -506,6 +539,7 @@ fun TodoAssistantRoot(
             }
 
             is LaunchRequest.OpenTab -> {
+                rootViewModel.consumeDigestClear(req.clearDigest)
                 val target = when (req.tab.lowercase()) {
                     "plan", "all" -> {
                         if (!req.segment.isNullOrBlank()) {
@@ -547,6 +581,13 @@ fun TodoAssistantRoot(
                     launchSingleTop = true
                 }
             }
+
+            LaunchRequest.OpenDndSettings -> {
+                navigateToTab(TopLevelTab.SETTINGS)
+                navController.navigate(SettingsRoutes.DND_STRATEGY) {
+                    launchSingleTop = true
+                }
+            }
         }
         onConsumeLaunchRequest()
     }
@@ -555,7 +596,9 @@ fun TodoAssistantRoot(
         containerColor = colors.canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            val hasFloatingFab = currentRoute == TopLevelTab.TODAY.route || currentRoute == TopLevelTab.PLAN.route
+            val hasFloatingFab = currentRoute == TopLevelTab.TODAY.route ||
+                currentRoute == TopLevelTab.PLAN.route ||
+                currentRoute == TopLevelTab.TIMER.route
             SnackbarHost(hostState = snackbarHostState) { data ->
                 Snackbar(
                     modifier = Modifier.padding(
@@ -619,7 +662,7 @@ fun TodoAssistantRoot(
                                 val showDot = tab == TopLevelTab.SETTINGS && badgeState.hasReliabilityWarning
                                 val badgeColor = when (tab) {
                                     TopLevelTab.TODAY -> colors.danger
-                                    TopLevelTab.TIMER -> colors.warning
+                                    TopLevelTab.TIMER -> if (badgeState.overtimeTimerCount > 0) colors.danger else colors.warning
                                     else -> colors.danger
                                 }
 
@@ -654,7 +697,13 @@ fun TodoAssistantRoot(
                                             ) {
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = tab.label,
+                                                    contentDescription = when {
+                                                        tab == TopLevelTab.TODAY && badgeCount > 0 -> "${tab.label}，${badgeCount} 项待处理"
+                                                        tab == TopLevelTab.TIMER && badgeState.overtimeTimerCount > 0 -> "${tab.label}，${badgeState.overtimeTimerCount} 项已超时"
+                                                        tab == TopLevelTab.TIMER && badgeCount > 0 -> "${tab.label}，${badgeCount} 项进行中"
+                                                        tab == TopLevelTab.SETTINGS && showDot -> "${tab.label}，提醒权限需要检查"
+                                                        else -> tab.label
+                                                    },
                                                 )
                                             }
                                         } else {
@@ -716,6 +765,11 @@ fun TodoAssistantRoot(
                             launchSingleTop = true
                         }
                     },
+                    onOpenDndStrategy = {
+                        navController.navigate(SettingsRoutes.DND_STRATEGY) {
+                            launchSingleTop = true
+                        }
+                    },
                     onOpenPlan = { segment ->
                         requestedPlanSegment = segment
                         navigateToTab(TopLevelTab.PLAN)
@@ -733,6 +787,8 @@ fun TodoAssistantRoot(
                         navController.navigate(taskEditorRoute(taskId = taskId))
                     },
                     initialSegment = requestedPlanSegment,
+                    onConsumeInitialSegment = { requestedPlanSegment = null },
+                    onSelectionModeChange = { planInSelectionMode = it },
                     scrollToTopTrigger = scrollToTopTicks[TopLevelTab.PLAN.route] ?: 0,
                 )
             }
@@ -792,6 +848,11 @@ fun TodoAssistantRoot(
             ) {
                 ReliabilityScreen(
                     onBack = { navController.popBackStack() },
+                    onOpenDndStrategy = {
+                        navController.navigate(SettingsRoutes.DND_STRATEGY) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
             composable(
@@ -811,6 +872,31 @@ fun TodoAssistantRoot(
                 popExitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { it } + fadeOut(TodoMotion.NavFadeTween) },
             ) {
                 SettingsSoundScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = SettingsRoutes.DND_STRATEGY,
+                enterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { it } + fadeIn(TodoMotion.NavFadeTween) },
+                exitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeOut(TodoMotion.NavFadeTween) },
+                popEnterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeIn(TodoMotion.NavFadeTween) },
+                popExitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { it } + fadeOut(TodoMotion.NavFadeTween) },
+            ) {
+                SettingsDndStrategyScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenQuietHours = {
+                        navController.navigate(SettingsRoutes.QUIET_HOURS) {
+                            launchSingleTop = true
+                        }
+                    },
+                )
+            }
+            composable(
+                route = SettingsRoutes.DISPLAY,
+                enterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { it } + fadeIn(TodoMotion.NavFadeTween) },
+                exitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeOut(TodoMotion.NavFadeTween) },
+                popEnterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeIn(TodoMotion.NavFadeTween) },
+                popExitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { it } + fadeOut(TodoMotion.NavFadeTween) },
+            ) {
+                SettingsDisplayScreen(onBack = { navController.popBackStack() })
             }
             composable(
                 route = SettingsRoutes.QUIET_HOURS,
@@ -957,7 +1043,7 @@ fun TodoAssistantRoot(
         ModalBottomSheet(
             onDismissRequest = { inAppQuickAddRequest = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.elevatedSurface,
+            containerColor = colors.canvas,
         ) {
             QuickAddSheetBody(
                 initialMode = qaReq.mode,
@@ -965,6 +1051,7 @@ fun TodoAssistantRoot(
                 initialDate = qaReq.initialDate,
                 defaultPreset = QuickAddPresetKind.fromPrefWire(quickAddDefaultPresetWire),
                 defaultSettings = defaultReminderSettings,
+                timerDefaultAckMode = rootViewModel.cachedTimerDefaultAckMode,
                 onDismiss = { inAppQuickAddRequest = null },
                 onSubmit = { result ->
                     inAppQuickAddRequest = null

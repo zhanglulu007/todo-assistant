@@ -12,9 +12,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -65,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -82,9 +85,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -346,7 +351,9 @@ fun <T> IosSegmentedControl(
     if (options.isEmpty()) return
     val colors = TodoTheme.colors
     val fontScale = LocalDensity.current.fontScale
-    val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
+    val rawSelectedIndex = options.indexOf(selectedOption)
+    val hasValidSelection = rawSelectedIndex >= 0
+    val selectedIndex = rawSelectedIndex.coerceAtLeast(0)
     val barHeight = if (fontScale >= 1.3f) 46.dp else 40.dp
     val segmentStyle = if (options.size >= 4 && fontScale >= 1.25f) {
         MaterialTheme.typography.labelMedium
@@ -370,16 +377,18 @@ fun <T> IosSegmentedControl(
         )
 
         val haptics = rememberTodoHaptics()
-        Surface(
-            modifier = Modifier
-                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
-                .width(segmentWidth)
-                .fillMaxHeight(),
-            shape = RoundedCornerShape(8.5.dp),
-            color = colors.segmentThumb,
-            border = BorderStroke(0.5.dp, colors.hairline),
-            shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-        ) {}
+        if (hasValidSelection) {
+            Surface(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
+                    .width(segmentWidth)
+                    .fillMaxHeight(),
+                shape = RoundedCornerShape(8.5.dp),
+                color = colors.segmentThumb,
+                border = BorderStroke(0.5.dp, colors.hairline),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+            ) {}
+        }
 
         Row(
             modifier = Modifier
@@ -388,7 +397,7 @@ fun <T> IosSegmentedControl(
                 .selectableGroup(),
         ) {
             options.forEach { option ->
-                val selected = option == selectedOption
+                val selected = hasValidSelection && option == selectedOption
                 val textColor by animateColorAsState(
                     targetValue = when {
                         !enabled -> colors.textDisabled
@@ -410,10 +419,9 @@ fun <T> IosSegmentedControl(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {
-                                if (!selected) {
-                                    haptics.segmentTick()
-                                    onSelect(option)
-                                }
+                                // Q2-01: Allow re-selecting current option so manual confirmation registers
+                                haptics.segmentTick()
+                                onSelect(option)
                             },
                         ),
                     contentAlignment = Alignment.Center,
@@ -678,6 +686,7 @@ fun CircularTimerRing(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IosNumericStepper(
     textValue: String,
@@ -688,54 +697,86 @@ fun IosNumericStepper(
     unitLabel: String? = null,
     decrementEnabled: Boolean = true,
     incrementEnabled: Boolean = true,
+    onLongDecrement: (() -> Unit)? = null,
+    onLongIncrement: (() -> Unit)? = null,
     onDone: () -> Unit = {},
 ) {
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    var isFocused by remember { mutableStateOf(false) }
+    var tfv by remember { mutableStateOf(TextFieldValue(textValue, TextRange(textValue.length))) }
+    if (tfv.text != textValue) {
+        tfv = TextFieldValue(textValue, TextRange(textValue.length))
+    }
+
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(colors.inputFill)
-            .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp))
+            .border(
+                width = if (isFocused) 1.2.dp else 0.5.dp,
+                color = if (isFocused) colors.accent else colors.hairline,
+                shape = RoundedCornerShape(12.dp),
+            )
             .padding(horizontal = 4.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .size(36.dp),
-            shape = RoundedCornerShape(9.dp),
-            color = if (decrementEnabled) colors.groupedSurface else Color.Transparent,
-            onClick = {
-                haptics.segmentTick()
-                onDecrement()
-            },
-            enabled = decrementEnabled,
+                .size(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (decrementEnabled) colors.groupedSurface else Color.Transparent)
+                .combinedClickable(
+                    enabled = decrementEnabled,
+                    onClick = {
+                        haptics.segmentTick()
+                        onDecrement()
+                    },
+                    onLongClick = {
+                        haptics.segmentTick()
+                        (onLongDecrement ?: onDecrement)()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Remove,
-                    contentDescription = "减少",
-                    tint = if (decrementEnabled) colors.textPrimary else colors.textDisabled,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Remove,
+                contentDescription = "减少",
+                tint = if (decrementEnabled) colors.textPrimary else colors.textDisabled,
+                modifier = Modifier.size(18.dp),
+            )
         }
 
         Row(
             modifier = Modifier
-                .width(if (unitLabel != null) 76.dp else 54.dp)
-                .padding(horizontal = 4.dp),
+                .width(if (unitLabel != null) 78.dp else 56.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (isFocused) colors.groupedSurface else Color.Transparent)
+                .border(
+                    width = if (isFocused) 1.dp else 0.5.dp,
+                    color = if (isFocused) colors.accent else colors.hairline.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             BasicTextField(
-                value = textValue,
-                onValueChange = { raw ->
-                    onTextChange(raw.filter { it.isDigit() }.take(4))
+                value = tfv,
+                onValueChange = { next ->
+                    val filtered = next.text.filter { it.isDigit() }.take(4)
+                    tfv = next.copy(
+                        text = filtered,
+                        selection = TextRange(
+                            next.selection.start.coerceAtMost(filtered.length),
+                            next.selection.end.coerceAtMost(filtered.length),
+                        ),
+                    )
+                    onTextChange(filtered)
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium.tnumTextStyle().copy(
@@ -750,13 +791,19 @@ fun IosNumericStepper(
                 ),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        // E-11: Dismiss keyboard and clear focus on Done
                         keyboardController?.hide()
                         focusManager.clearFocus()
                         onDone()
                     },
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { fs ->
+                        isFocused = fs.isFocused
+                        if (fs.isFocused) {
+                            tfv = tfv.copy(selection = TextRange(0, tfv.text.length))
+                        }
+                    },
             )
             if (unitLabel != null) {
                 Text(
@@ -767,26 +814,31 @@ fun IosNumericStepper(
             }
         }
 
-        Surface(
+        Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .size(36.dp),
-            shape = RoundedCornerShape(9.dp),
-            color = if (incrementEnabled) colors.groupedSurface else Color.Transparent,
-            onClick = {
-                haptics.segmentTick()
-                onIncrement()
-            },
-            enabled = incrementEnabled,
+                .size(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (incrementEnabled) colors.groupedSurface else Color.Transparent)
+                .combinedClickable(
+                    enabled = incrementEnabled,
+                    onClick = {
+                        haptics.segmentTick()
+                        onIncrement()
+                    },
+                    onLongClick = {
+                        haptics.segmentTick()
+                        (onLongIncrement ?: onIncrement)()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "增加",
-                    tint = if (incrementEnabled) colors.textPrimary else colors.textDisabled,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "增加",
+                tint = if (incrementEnabled) colors.textPrimary else colors.textDisabled,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

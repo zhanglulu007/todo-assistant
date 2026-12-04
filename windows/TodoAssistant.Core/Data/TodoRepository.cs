@@ -958,7 +958,7 @@ public sealed class TodoRepository
                     INNER JOIN tasks t ON t.id = o.task_id
                     WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
                       AND (
-                          (t.trigger_type = 'timer' AND o.state IN ('pending', 'fired', 'snoozed'))
+                          (t.trigger_type = 'timer' AND o.state IN ('pending', 'fired', 'snoozed', 'missed'))
                           OR (t.trigger_type = 'inbox' AND o.state = 'pending')
                           OR (o.state IN ('pending', 'fired', 'snoozed', 'missed')
                               AND (o.scheduled_at_ms <= $todayEnd OR (o.snooze_until_ms IS NOT NULL AND o.snooze_until_ms <= $todayEnd)))
@@ -993,8 +993,14 @@ public sealed class TodoRepository
             {
                 IReadOnlyList<TagItem> tags = tagsMap.TryGetValue(task.Id, out List<TagItem>? tList) ? tList : [];
                 var item = new OccurrenceWithTask(occ, task, tags);
+                AttentionClass attentionClass = AttentionRules.ClassifyWithDayBounds(
+                    occ,
+                    task,
+                    now,
+                    todayStartMs,
+                    todayEndMs + 1L);
 
-                if (occ.State is OccurrenceState.Done or OccurrenceState.Skipped)
+                if (attentionClass == AttentionClass.Done)
                 {
                     todayCompleted.Add(item);
                     continue;
@@ -1002,7 +1008,14 @@ public sealed class TodoRepository
 
                 if (task.TriggerType == TriggerType.Timer)
                 {
-                    activeTimers.Add(item);
+                    if (attentionClass == AttentionClass.NeedsAttention)
+                    {
+                        overdue.Add(item);
+                    }
+                    else if (attentionClass == AttentionClass.TimerRunning)
+                    {
+                        activeTimers.Add(item);
+                    }
                     continue;
                 }
 
@@ -1012,23 +1025,23 @@ public sealed class TodoRepository
                     continue;
                 }
 
-                if (occ.State == OccurrenceState.Missed)
+                switch (attentionClass)
                 {
-                    overdue.Add(item);
-                    continue;
-                }
-
-                long effectiveMs = occ.State == OccurrenceState.Snoozed && occ.SnoozeUntilMs.HasValue
-                    ? occ.SnoozeUntilMs.Value
-                    : occ.ScheduledAtMs ?? todayStartMs;
-
-                if (effectiveMs < todayStartMs)
-                {
-                    overdue.Add(item);
-                }
-                else if (effectiveMs <= todayEndMs)
-                {
-                    todayActive.Add(item);
+                    case AttentionClass.NeedsAttention:
+                        overdue.Add(item);
+                        break;
+                    case AttentionClass.TodayPending:
+                        todayActive.Add(item);
+                        break;
+                    case AttentionClass.Notified:
+                    {
+                        long effectiveMs = occ.SnoozeUntilMs ?? occ.ScheduledAtMs ?? todayStartMs;
+                        if (effectiveMs >= todayStartMs && effectiveMs <= todayEndMs)
+                        {
+                            todayActive.Add(item);
+                        }
+                        break;
+                    }
                 }
             }
 
@@ -1133,8 +1146,8 @@ public sealed class TodoRepository
                         t.hlc, t.deleted, t.local_seq
                     FROM occurrences o
                     INNER JOIN tasks t ON t.id = o.task_id
-                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.trigger_type = 'timer'
-                      AND o.state IN ('pending', 'fired', 'snoozed')
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0 AND t.trigger_type = 'timer'
+                      AND o.state IN ('pending', 'fired', 'snoozed', 'missed')
                     ORDER BY COALESCE(o.snooze_until_ms, o.scheduled_at_ms) ASC;
                     """;
                 await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1215,7 +1228,8 @@ public sealed class TodoRepository
             ? TimeZoneInfo.Local
             : TimeZoneHelper.ResolveTimeZone(timezone);
         DateOnly localToday = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(now, tz).DateTime);
-        (long startOfTodayMs, _) = TimeZoneHelper.GetLocalDayBoundsMs(localToday, tz);
+        (long startOfTodayMs, long endOfTodayInclusiveMs) = TimeZoneHelper.GetLocalDayBoundsMs(localToday, tz);
+        long endOfTodayExclusiveMs = endOfTodayInclusiveMs + 1L;
 
         return await _database.ExecuteReadAsync(async conn =>
         {
@@ -1235,20 +1249,20 @@ public sealed class TodoRepository
                     FROM occurrences o
                     INNER JOIN tasks t ON t.id = o.task_id
                     WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
-                      AND (
-                          o.state = 'missed'
-                          OR (o.state = 'fired' AND o.scheduled_at_ms IS NOT NULL AND o.scheduled_at_ms <= $now)
-                          OR (o.state = 'pending' AND o.scheduled_at_ms IS NOT NULL AND o.scheduled_at_ms < $startOfToday)
-                      )
+                      AND o.state NOT IN ('done', 'skipped')
                     ORDER BY COALESCE(o.scheduled_at_ms, 0) ASC, o.id ASC;
                     """;
-                cmd.Parameters.AddWithValue("$now", now);
-                cmd.Parameters.AddWithValue("$startOfToday", startOfTodayMs);
 
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                    Occurrence occ = ReadOccurrence(reader, 0);
+                    TaskItem task = ReadTask(reader, 14);
+                    if (AttentionRules.ClassifyWithDayBounds(occ, task, now, startOfTodayMs, endOfTodayExclusiveMs)
+                        == AttentionClass.NeedsAttention)
+                    {
+                        rows.Add((occ, task));
+                    }
                 }
             }
 

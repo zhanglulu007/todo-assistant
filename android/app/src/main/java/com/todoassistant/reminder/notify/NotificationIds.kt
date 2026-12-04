@@ -6,12 +6,17 @@ package com.todoassistant.reminder.notify
  */
 object NotificationIds {
     const val GROUP_REMINDERS = "todo_reminders"
+    const val GROUP_ATTENTION = "todo_attention"
 
     const val DAILY_DIGEST = 900_001
     const val CATCHUP_DIGEST = 900_002
-    const val GROUP_SUMMARY = 900_010
+    const val DND_DIGEST = 900_003
+    /** v1.2 T-B4: Single replaceable notification card for all NOTIFY / LEAD / quiet informational alerts. */
+    const val NOTIFIED_DIGEST = 900_010
+    const val GROUP_SUMMARY = 900_011
     const val RELIABILITY_STATUS = 900_020
     const val ALARM_RINGER_FGS = 900_030
+    const val TIMER_LIVE_FGS = 900_035
     const val TEST_REMINDER = 900_040
 
     fun occurrenceNotificationId(occurrenceId: String): Int =

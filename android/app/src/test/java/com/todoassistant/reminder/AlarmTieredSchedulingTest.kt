@@ -108,4 +108,54 @@ class AlarmTieredSchedulingTest {
         assertNotNull(next)
         assertEquals(start + 30_000L, next)
     }
+
+    @Test
+    fun `confirmNoAlarmClock downgrades CONFIRM while keeping ALARM on setAlarmClock (N2-14)`() {
+        assertFalse(
+            OccurrenceAlarmScheduler.shouldUseAlarmClock(
+                ackMode = AckMode.CONFIRM,
+                isEarlyDeadlineLead = false,
+                isBackup = false,
+                nagCount = 0,
+                confirmNoAlarmClock = true,
+            ),
+        )
+        assertTrue(
+            OccurrenceAlarmScheduler.shouldUseAlarmClock(
+                ackMode = AckMode.ALARM,
+                isEarlyDeadlineLead = false,
+                isBackup = false,
+                nagCount = 0,
+                confirmNoAlarmClock = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeNextMinuteTransitionMs applies overtime backoff cap (N2-12)`() {
+        val due = 10_000_000L
+        // 0..30 min overtime -> every 1 min
+        val at5m = TimerProgressScheduler.computeNextMinuteTransitionMs(
+            dueAtMs = due,
+            nowMs = due + 5 * 60_000L + 10_000L,
+            isOvertime = true,
+        )
+        assertEquals(due + 6 * 60_000L + 500L, at5m)
+
+        // 30m..2h overtime -> every 5 min
+        val at35m = TimerProgressScheduler.computeNextMinuteTransitionMs(
+            dueAtMs = due,
+            nowMs = due + 36 * 60_000L,
+            isOvertime = true,
+        )
+        assertEquals(due + 40 * 60_000L + 500L, at35m)
+
+        // >= 2h overtime -> stop background ticks (returns null)
+        val at2h = TimerProgressScheduler.computeNextMinuteTransitionMs(
+            dueAtMs = due,
+            nowMs = due + 120 * 60_000L,
+            isOvertime = true,
+        )
+        assertNull(at2h)
+    }
 }

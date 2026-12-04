@@ -1,7 +1,12 @@
 package com.todoassistant.ui.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -53,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +110,7 @@ fun SettingsReminderDefaultsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by viewModel.defaultReminderSettings.collectAsStateWithLifecycle()
+    val timerDefaultAck by viewModel.timerDefaultAckMode.collectAsStateWithLifecycle()
     val quickAddPreset by viewModel.quickAddDefaultPreset.collectAsStateWithLifecycle()
     val defaultLeads by viewModel.defaultLeadReminders.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
@@ -142,7 +149,10 @@ fun SettingsReminderDefaultsScreen(
                             )
                             if (settings.defaultAckMode != AckMode.NOTIFY) {
                                 Text("默认催办间隔", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     listOf(5, 10, 15, 30).forEach { mins ->
                                         ChoicePill("每 $mins 分", settings.defaultNagIntervalMinutes == mins) {
                                             haptics.segmentTick()
@@ -151,15 +161,110 @@ fun SettingsReminderDefaultsScreen(
                                     }
                                 }
                                 Text("默认最多催办次数", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(3, 6, 10).forEach { cnt ->
+                                var showCustomDefaultNagDialog by remember { mutableStateOf(false) }
+                                val nagCountPresets = listOf(3, 6, 10)
+                                val isCustomNagCount = settings.defaultNagMaxCount > 0 && settings.defaultNagMaxCount !in nagCountPresets
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    nagCountPresets.forEach { cnt ->
                                         ChoicePill("$cnt 次", settings.defaultNagMaxCount == cnt) {
                                             haptics.segmentTick()
                                             viewModel.setDefaultNagMaxCount(cnt)
                                         }
                                     }
+                                    ChoicePill("不限次数", settings.defaultNagMaxCount == 0) {
+                                        haptics.segmentTick()
+                                        viewModel.setDefaultNagMaxCount(0)
+                                    }
+                                    ChoicePill(
+                                        label = if (isCustomNagCount) "自定义（${settings.defaultNagMaxCount} 次）" else "自定义…",
+                                        selected = isCustomNagCount,
+                                    ) {
+                                        haptics.segmentTick()
+                                        showCustomDefaultNagDialog = true
+                                    }
+                                }
+                                if (showCustomDefaultNagDialog) {
+                                    var customVal by remember(settings.defaultNagMaxCount) {
+                                        mutableIntStateOf(if (settings.defaultNagMaxCount > 0) settings.defaultNagMaxCount else 5)
+                                    }
+                                    var customText by remember(settings.defaultNagMaxCount) {
+                                        mutableStateOf(customVal.toString())
+                                    }
+                                    AlertDialog(
+                                        onDismissRequest = { showCustomDefaultNagDialog = false },
+                                        containerColor = colors.elevatedSurface,
+                                        title = { Text("自定义默认催办次数", color = colors.textPrimary) },
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("催办上限（1–30）", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                                com.todoassistant.ui.components.IosNumericStepper(
+                                                    textValue = customText,
+                                                    onTextChange = { raw ->
+                                                        customText = raw.filter { it.isDigit() }.take(2)
+                                                        customText.toIntOrNull()?.let { if (it in 1..30) customVal = it }
+                                                    },
+                                                    onDecrement = {
+                                                        customVal = (customVal - 1).coerceAtLeast(1)
+                                                        customText = customVal.toString()
+                                                    },
+                                                    onIncrement = {
+                                                        customVal = (customVal + 1).coerceAtMost(30)
+                                                        customText = customVal.toString()
+                                                    },
+                                                    unitLabel = "次",
+                                                    decrementEnabled = customVal > 1,
+                                                    incrementEnabled = customVal < 30,
+                                                )
+                                            }
+                                        },
+                                        confirmButton = {
+                                            Button(
+                                                onClick = {
+                                                    val finalCount = (customText.toIntOrNull() ?: customVal).coerceIn(1, 30)
+                                                    viewModel.setDefaultNagMaxCount(finalCount)
+                                                    showCustomDefaultNagDialog = false
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                            ) {
+                                                Text("确定")
+                                            }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { showCustomDefaultNagDialog = false }) {
+                                                Text("取消", color = colors.textSecondary)
+                                            }
+                                        },
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            item(key = "timer_ack") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSectionHeader("临时计时默认提醒方式")
+                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IosSegmentedControl(
+                                options = AckMode.entries,
+                                selectedOption = timerDefaultAck,
+                                onSelect = viewModel::setTimerDefaultAckMode,
+                                labelProvider = { it.labelZh },
+                            )
+                            Text(
+                                text = "在快速添加中创建临时计时时默认采用此提醒级别，不影响已保存的计时模板。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
                         }
                     }
                 }
@@ -222,7 +327,7 @@ fun SettingsReminderDefaultsScreen(
 }
 
 // -----------------------------------------------------------------------------
-// 2. Sound & Vibration + Alarm Ring Timeout
+// 2. Sound & Vibration + Alarm Ring Timeout + In-App Alarm Ringtone Picker (S2-02)
 // -----------------------------------------------------------------------------
 @Composable
 fun SettingsSoundScreen(
@@ -230,13 +335,38 @@ fun SettingsSoundScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val ringTimeoutSec by viewModel.alarmRingTimeoutSeconds.collectAsStateWithLifecycle()
+    val alarmRingtoneUri by viewModel.alarmRingtoneUri.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
     val context = LocalContext.current
+
+    val ringtoneTitle = remember(alarmRingtoneUri, context) {
+        if (alarmRingtoneUri.isNullOrBlank()) {
+            "系统默认闹钟铃声"
+        } else {
+            runCatching {
+                RingtoneManager.getRingtone(context, Uri.parse(alarmRingtoneUri))?.getTitle(context)
+            }.getOrNull()?.ifBlank { null } ?: "自定义闹钟铃声"
+        }
+    }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            viewModel.setAlarmRingtoneUri(picked?.toString())
+        }
+    }
 
     val channelRows = listOf(
         NotificationChannelRegistry.CHANNEL_REMINDER_V2 to "到点提醒（普通）",
         NotificationChannelRegistry.CHANNEL_CONFIRM_V2 to "需确认与催办",
-        NotificationChannelRegistry.CHANNEL_ALARM_V2 to "强提醒（响铃 + 锁屏）",
+        NotificationChannelRegistry.CHANNEL_ALARM_V2 to "强提醒（焦点与锁屏）",
         NotificationChannelRegistry.CHANNEL_DEADLINE_V2 to "截止提前预警",
         NotificationChannelRegistry.CHANNEL_TIMER_DONE_V2 to "计时结束",
         NotificationChannelRegistry.CHANNEL_DIGEST_V2 to "每日待办汇总",
@@ -253,6 +383,50 @@ fun SettingsSoundScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            item(key = "ringtone") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSectionHeader("强提醒专属铃声（应用内）")
+                    IosGroupedCard(contentPadding = PaddingValues(vertical = 2.dp)) {
+                        SettingsNavRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            iconTint = colors.danger,
+                            title = "强提醒铃声",
+                            value = ringtoneTitle,
+                            onClick = {
+                                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择强提醒铃声")
+                                    val existing = alarmRingtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
+                                }
+                                runCatching { ringtonePickerLauncher.launch(intent) }
+                            },
+                        )
+                        if (!alarmRingtoneUri.isNullOrBlank()) {
+                            IosInsetDivider(startIndent = 14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.setAlarmRingtoneUri(null) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Text("恢复系统默认闹钟铃声", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "强提醒由待办助手通过闹钟声道独立播放，修改系统渠道声音不影响响铃。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+
             item(key = "timeout") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IosSectionHeader("强提醒单次响铃时长")
@@ -323,7 +497,7 @@ fun SettingsQuietHoursScreen(
 
     Scaffold(
         containerColor = colors.canvas,
-        topBar = { IosSubPageTopBar("免打扰时段", parentLabel = "设置", onBack = onBack) },
+        topBar = { IosSubPageTopBar("夜间静默时段", parentLabel = "设置", onBack = onBack) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -342,8 +516,8 @@ fun SettingsQuietHoursScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("开启应用内免打扰", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
-                            Text("免打扰时段内通知静默投递，需确认与强提醒延后至结束后催办", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("开启夜间静默时段", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                            Text("时段内普通通知静默入栏，需确认与强提醒将自动延后至静默结束后催办（区别于系统勿扰）", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(checked = policy.enabled, onCheckedChange = viewModel::setQuietHoursEnabled)
                     }
@@ -379,7 +553,7 @@ fun SettingsQuietHoursScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("强提醒（闹钟）穿透免打扰", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                Text("强提醒（闹钟）穿透夜间静默", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
                                 Text("主时段：$mainRangeSummary", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                             }
                             Switch(checked = policy.allowAlarmBypass, onCheckedChange = viewModel::setQuietHoursAllowAlarmBypass)
@@ -392,7 +566,7 @@ fun SettingsQuietHoursScreen(
                 item(key = "extra_windows") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         IosSectionHeader(
-                            title = "额外免打扰时段（如午休）",
+                            title = "额外静默时段（如午休）",
                             trailing = {
                                 TextButton(onClick = { pickerTarget = QuietPickerTarget.EXTRA_START }) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -402,7 +576,7 @@ fun SettingsQuietHoursScreen(
                         )
                         if (policy.extraWindows.isEmpty()) {
                             IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                                Text("暂无额外时段，点击右上角可添加午休等免打扰时间段。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                Text("暂无额外时段，点击右上角可添加午休等静默时间段。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                             }
                         } else {
                             IosGroupedCard(contentPadding = PaddingValues(vertical = 2.dp)) {
@@ -445,8 +619,8 @@ fun SettingsQuietHoursScreen(
             QuietPickerTarget.EXTRA_END -> draftExtraEnd
         }
         val title = when (activeTarget) {
-            QuietPickerTarget.MAIN_START -> "免打扰开始时间"
-            QuietPickerTarget.MAIN_END -> "免打扰结束时间"
+            QuietPickerTarget.MAIN_START -> "夜间静默开始时间"
+            QuietPickerTarget.MAIN_END -> "夜间静默结束时间"
             QuietPickerTarget.EXTRA_START -> "额外时段 · 开始时间"
             QuietPickerTarget.EXTRA_END -> "额外时段 · 结束时间"
         }
@@ -515,7 +689,7 @@ fun SettingsDigestScreen(
                         ) {
                             Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.onWarningContainer, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "你已开启免打扰时段，建议同时开启每日待办汇总，以便次日早晨统一查看静默期间错过的提醒。",
+                                text = "你已开启夜间静默时段，建议同时开启每日待办汇总，以便次日早晨统一查看静默期间错过的提醒。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onWarningContainer,
                             )
@@ -554,6 +728,27 @@ fun SettingsDigestScreen(
                                 style = MaterialTheme.typography.titleMedium.tnumTextStyle(),
                                 color = colors.accent,
                             )
+                        }
+                    }
+                }
+            }
+
+            item(key = "test_digest") {
+                IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("测试每日待办汇总", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                            Text("立即发送一条汇总通知以预览当前未处理事项", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        FilledTonalButton(
+                            onClick = viewModel::triggerTestDigestNow,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("立即发送")
                         }
                     }
                 }
@@ -623,7 +818,11 @@ fun SettingsWidgetsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RadioButton(selected = selectedTileId == tpl.id, onClick = { viewModel.setTileDefaultTimerTemplateId(tpl.id) })
-                                Text("${tpl.title} · ${tpl.timerMinutes ?: 1} 分钟", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                Text(
+                                    text = "${tpl.title} · ${tpl.timerMinutes?.let { "$it 分钟" } ?: "未设置"}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textPrimary,
+                                )
                             }
                         }
                     }
@@ -666,14 +865,113 @@ fun SettingsWidgetsScreen(
             }
 
             item(key = "guide") {
-                IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("如何添加到桌面与控制中心", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                        Text(
-                            text = "• 桌面小部件：在桌面双指捏合 → 添加小部件 → 搜索「待办助手」，支持「今日待办」「一键计时」「快速添加」三种尺寸自适应组件。\n• 快捷磁贴：下拉控制中心 → 编辑 → 添加「添加待办」和「一键计时」，长按磁贴可随时切换默认模板。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
+                val context = LocalContext.current
+                val isXiaomi = remember(context) { com.todoassistant.platform.hyperos.HyperIslandSupport.isXiaomiHyperOs() }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // SP-4 / SP-6 / W2-07: One-tap Control Center tile installation (works on HyperOS 4.0 & AOSP 13+!)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        IosSectionHeader("添加到控制中心（推荐 2×1 宽磁贴）")
+                        IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "点击下方按钮将磁贴直接添加到下拉控制中心；HyperOS 会弹出样式选择，推荐选右侧宽磁贴以显示实时倒计时与今日待办数。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            requestAddQuickTile(
+                                                context = context,
+                                                serviceClass = com.todoassistant.tile.QuickAddTileService::class.java,
+                                                label = "添加待办",
+                                                iconRes = com.todoassistant.R.drawable.ic_tile_quick_add,
+                                                onFeedback = viewModel::showMessage,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("添加待办磁贴", maxLines = 1)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            requestAddQuickTile(
+                                                context = context,
+                                                serviceClass = com.todoassistant.tile.QuickTimerTileService::class.java,
+                                                label = "一键计时",
+                                                iconRes = com.todoassistant.R.drawable.ic_tile_quick_timer,
+                                                onFeedback = viewModel::showMessage,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("一键计时磁贴", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Desktop Widgets guide (SP-4: Hide broken requestPinAppWidget on Xiaomi/HyperOS; show on non-Xiaomi)
+                    IosSectionHeader("桌面小部件添加方式")
+                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isXiaomi) {
+                                Text(
+                                    text = "小米 / HyperOS 桌面添加 3 步引导",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "1. 返回手机桌面，双指捏合屏幕进入编辑模式\n2. 点击底部「添加小部件」，下滑至「安卓小部件」并搜索「待办助手」\n3. 选择「今日待办 / 一键计时 / 快速添加」拖到桌面（长按可自由调整尺寸）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            } else {
+                                Text(
+                                    text = "点击下方按钮将小部件一键固定到桌面，或在桌面长按空白处添加「待办助手」小部件。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            requestPinDesktopWidget(
+                                                context = context,
+                                                providerClass = com.todoassistant.widget.TodayTasksWidgetReceiver::class.java,
+                                                onFeedback = viewModel::showMessage,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("固定今日待办")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            requestPinDesktopWidget(
+                                                context = context,
+                                                providerClass = com.todoassistant.widget.TimerShortcutsWidgetReceiver::class.java,
+                                                onFeedback = viewModel::showMessage,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("固定一键计时")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -965,25 +1263,73 @@ fun SettingsCalendarScreen(
 }
 
 // -----------------------------------------------------------------------------
-// 8. AI Assistant Settings (S-07 explicit Save, S-08 non-persisting Test)
+// 8. AI Assistant Settings (S2-05 single Save, S2-06 decoupled draft + dirty back confirm)
 // -----------------------------------------------------------------------------
 @Composable
 fun SettingsAssistantScreen(
     onBack: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
-    val config by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val loadedConfig by viewModel.aiConfigLoaded.collectAsStateWithLifecycle()
+    val config = loadedConfig ?: com.todoassistant.domain.ai.AiConfig()
     val isTesting by viewModel.aiTestingConnection.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
 
-    var baseUrl by remember(config.llmBaseUrl) { mutableStateOf(config.llmBaseUrl) }
-    var model by remember(config.llmModel) { mutableStateOf(config.llmModel) }
+    // S2-06: One-shot hydration strictly after the real DataStore emission arrives (never from synthetic defaults).
+    var hydrated by remember { mutableStateOf(false) }
+    var baseUrl by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
     var llmKeyDraft by remember { mutableStateOf("") }
     var showLlmKey by remember { mutableStateOf(false) }
 
-    var asrBaseUrl by remember(config.asrBaseUrl) { mutableStateOf(config.asrBaseUrl) }
-    var asrModel by remember(config.asrModel) { mutableStateOf(config.asrModel) }
+    var asrBaseUrl by remember { mutableStateOf("") }
+    var asrModel by remember { mutableStateOf("") }
     var asrKeyDraft by remember { mutableStateOf("") }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showClearLlmKeyConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(loadedConfig) {
+        val real = loadedConfig ?: return@LaunchedEffect
+        if (!hydrated) {
+            baseUrl = real.llmBaseUrl
+            model = real.llmModel
+            asrBaseUrl = real.asrBaseUrl
+            asrModel = real.asrModel
+            hydrated = true
+        }
+    }
+
+    val hasUnsavedChanges = hydrated && (
+        baseUrl.trim() != config.llmBaseUrl.trim() ||
+            model.trim() != config.llmModel.trim() ||
+            llmKeyDraft.isNotBlank() ||
+            (config.asrProvider == AsrProvider.OPENAI_COMPATIBLE && (
+                asrBaseUrl.trim() != config.asrBaseUrl.trim() ||
+                    asrModel.trim() != config.asrModel.trim() ||
+                    asrKeyDraft.isNotBlank()
+                ))
+        )
+
+    fun saveAll() {
+        viewModel.saveAiLlmSettings(baseUrl, model, llmKeyDraft)
+        llmKeyDraft = ""
+        if (config.asrProvider == AsrProvider.OPENAI_COMPATIBLE) {
+            viewModel.saveCustomAsrSettings(asrBaseUrl, asrModel, asrKeyDraft)
+            asrKeyDraft = ""
+        }
+    }
+
+    fun requestBack() {
+        if (hasUnsavedChanges) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = hasUnsavedChanges) {
+        showDiscardDialog = true
+    }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -991,19 +1337,17 @@ fun SettingsAssistantScreen(
             IosSubPageTopBar(
                 title = "智能助手与语音",
                 parentLabel = "设置",
-                onBack = onBack,
+                onBack = ::requestBack,
                 actions = {
                     TextButton(
-                        onClick = {
-                            viewModel.saveAiLlmSettings(baseUrl, model, llmKeyDraft)
-                            llmKeyDraft = ""
-                            if (config.asrProvider == AsrProvider.OPENAI_COMPATIBLE) {
-                                viewModel.saveCustomAsrSettings(asrBaseUrl, asrModel, asrKeyDraft)
-                                asrKeyDraft = ""
-                            }
-                        },
+                        onClick = { saveAll() },
+                        enabled = hasUnsavedChanges,
                     ) {
-                        Text("完成", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "保存",
+                            color = if (hasUnsavedChanges) colors.accent else colors.textDisabled,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 },
             )
@@ -1083,32 +1427,20 @@ fun SettingsAssistantScreen(
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(
-                                    onClick = { viewModel.testAiConnection(baseUrl, model, llmKeyDraft) },
-                                    enabled = !isTesting,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (isTesting) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Text("测试连通性")
-                                    }
-                                }
-                                Button(
-                                    onClick = {
-                                        viewModel.saveAiLlmSettings(baseUrl, model, llmKeyDraft)
-                                        llmKeyDraft = ""
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("保存配置")
+                            OutlinedButton(
+                                onClick = { viewModel.testAiConnection(baseUrl, model, llmKeyDraft) },
+                                enabled = !isTesting,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                if (isTesting) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("测试连通性（不自动保存）")
                                 }
                             }
                             if (config.hasLlmApiKey) {
-                                TextButton(onClick = viewModel::clearLlmApiKey) {
+                                TextButton(onClick = { showClearLlmKeyConfirm = true }) {
                                     Text("清除已保存的 API Key", color = colors.danger)
                                 }
                             }
@@ -1135,11 +1467,18 @@ fun SettingsAssistantScreen(
                                 },
                             )
                             if (config.asrProvider == AsrProvider.OPENAI_COMPATIBLE) {
+                                val softFieldColors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedContainerColor = colors.inputFill,
+                                    focusedContainerColor = colors.inputFill,
+                                    unfocusedBorderColor = Color.Transparent,
+                                )
                                 OutlinedTextField(
                                     value = asrBaseUrl,
                                     onValueChange = { asrBaseUrl = it },
                                     label = { Text("ASR Base URL") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = softFieldColors,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 OutlinedTextField(
@@ -1147,6 +1486,8 @@ fun SettingsAssistantScreen(
                                     onValueChange = { asrModel = it },
                                     label = { Text("ASR 模型（如 whisper-1）") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = softFieldColors,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 OutlinedTextField(
@@ -1155,24 +1496,68 @@ fun SettingsAssistantScreen(
                                     label = { Text(if (config.hasAsrApiKey) "独立 ASR Key（已保存）" else "独立 ASR Key（可选）") },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = softFieldColors,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                Button(
-                                    onClick = {
-                                        viewModel.saveCustomAsrSettings(asrBaseUrl, asrModel, asrKeyDraft)
-                                        asrKeyDraft = ""
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("保存语音服务配置")
-                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showClearLlmKeyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearLlmKeyConfirm = false },
+            containerColor = colors.elevatedSurface,
+            title = { Text("清除已保存的 API Key？", color = colors.textPrimary) },
+            text = { Text("清除后将回退到离线规则解析，直到重新填写并保存密钥。", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLlmKeyConfirm = false
+                        viewModel.clearLlmApiKey()
+                    },
+                ) {
+                    Text("确认清除", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLlmKeyConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = colors.elevatedSurface,
+            title = { Text("放弃未保存的更改？", color = colors.textPrimary) },
+            text = { Text("你修改的模型或语音服务配置尚未保存。", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        saveAll()
+                        onBack()
+                    },
+                ) {
+                    Text("保存并退出", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    },
+                ) {
+                    Text("放弃更改", color = colors.danger)
+                }
+            },
+        )
     }
 }
 
@@ -1305,8 +1690,123 @@ fun SettingsAboutScreen(
     }
 }
 
+// -----------------------------------------------------------------------------
+// 10. Display, 3-Tier Lockscreen Privacy (T-B6 / D17) & Haptics (S2-05)
+// -----------------------------------------------------------------------------
+private enum class DisplayThemeOption(val wire: String, val labelZh: String) {
+    SYSTEM(DevicePreferencesRepository.THEME_MODE_SYSTEM, "跟随系统"),
+    LIGHT(DevicePreferencesRepository.THEME_MODE_LIGHT, "浅色"),
+    DARK(DevicePreferencesRepository.THEME_MODE_DARK, "深色"),
+}
+
+private enum class LockscreenPrivacyOption(val wire: String, val labelZh: String, val descZh: String) {
+    PUBLIC(
+        DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PUBLIC,
+        "显示全部",
+        "锁屏通知完整展示标题、时间与快捷操作按钮（解锁即可操作）。",
+    ),
+    PRIVATE(
+        DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE,
+        "隐藏详情",
+        "锁屏仅显示提醒类型与时间（如「14:30 有 1 条需确认提醒」），隐藏任务标题；完成/推迟需先解锁。",
+    ),
+    SECRET(
+        DevicePreferencesRepository.LOCKSCREEN_PRIVACY_SECRET,
+        "不显示",
+        "普通/需确认通知不在锁屏展示；强提醒仅保留全屏响铃安全提示且折叠备注。",
+    ),
+}
+
 @Composable
-private fun ChoicePill(
+fun SettingsDisplayScreen(
+    onBack: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val lockscreenPrivacy by viewModel.lockscreenPrivacyMode.collectAsStateWithLifecycle()
+    val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val colors = TodoTheme.colors
+    val haptics = rememberTodoHaptics()
+
+    val selectedTheme = DisplayThemeOption.entries.firstOrNull { it.wire == themeMode } ?: DisplayThemeOption.SYSTEM
+    val selectedPrivacy = LockscreenPrivacyOption.entries.firstOrNull { it.wire == lockscreenPrivacy }
+        ?: LockscreenPrivacyOption.PUBLIC
+
+    Scaffold(
+        containerColor = colors.canvas,
+        topBar = { IosSubPageTopBar("外观与锁屏隐私", parentLabel = "设置", onBack = onBack) },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "theme") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSectionHeader("外观主题")
+                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        IosSegmentedControl(
+                            options = DisplayThemeOption.entries,
+                            selectedOption = selectedTheme,
+                            onSelect = { viewModel.setThemeMode(it.wire) },
+                            labelProvider = { it.labelZh },
+                        )
+                    }
+                }
+            }
+
+            item(key = "lockscreen_privacy") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSectionHeader("锁屏通知隐私")
+                    IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IosSegmentedControl(
+                                options = LockscreenPrivacyOption.entries,
+                                selectedOption = selectedPrivacy,
+                                onSelect = {
+                                    haptics.segmentTick()
+                                    viewModel.setLockscreenPrivacyMode(it.wire)
+                                },
+                                labelProvider = { it.labelZh },
+                            )
+                            Text(
+                                text = selectedPrivacy.descZh,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "haptics") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSectionHeader("触感反馈")
+                    IosGroupedCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("开启操作触感反馈", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                                Text("勾选、滚轮滑动、计时与开关操作时提供轻震动反馈", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            }
+                            Switch(checked = hapticsEnabled, onCheckedChange = viewModel::setHapticsEnabled)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChoicePill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1324,5 +1824,59 @@ private fun ChoicePill(
             color = if (selected) colors.onAccent else colors.textPrimary,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         )
+    }
+}
+
+private fun requestAddQuickTile(
+    context: android.content.Context,
+    serviceClass: Class<*>,
+    label: String,
+    iconRes: Int,
+    onFeedback: (String) -> Unit,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        onFeedback("请在控制中心编辑中手动添加「$label」")
+        return
+    }
+    val sbm = context.getSystemService(android.app.StatusBarManager::class.java)
+    if (sbm == null) {
+        onFeedback("当前系统不支持一键添加磁贴")
+        return
+    }
+    runCatching {
+        sbm.requestAddTileService(
+            android.content.ComponentName(context, serviceClass),
+            label,
+            android.graphics.drawable.Icon.createWithResource(context, iconRes),
+            context.mainExecutor,
+        ) { resultCode ->
+            when (resultCode) {
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                    onFeedback("已添加「$label」到控制中心")
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                    onFeedback("「$label」已在控制中心中")
+                else -> Unit
+            }
+        }
+    }.onFailure {
+        onFeedback("无法拉起添加窗口，请在控制中心编辑中手动添加")
+    }
+}
+
+private fun requestPinDesktopWidget(
+    context: android.content.Context,
+    providerClass: Class<*>,
+    onFeedback: (String) -> Unit,
+) {
+    val manager = android.appwidget.AppWidgetManager.getInstance(context)
+    if (!manager.isRequestPinAppWidgetSupported) {
+        onFeedback("当前桌面不支持一键固定，请在桌面长按手动添加")
+        return
+    }
+    val ok = runCatching {
+        manager.requestPinAppWidget(android.content.ComponentName(context, providerClass), null, null)
+    }.getOrDefault(false)
+    if (!ok) {
+        onFeedback("请在桌面长按空白处添加「待办助手」小部件")
     }
 }

@@ -40,7 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +52,7 @@ import androidx.lifecycle.lifecycleScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.Task
+import com.todoassistant.domain.TimerEmojiGuesser
 import com.todoassistant.ui.components.IosGroupedCard
 import com.todoassistant.ui.components.IosInsetDivider
 import com.todoassistant.ui.theme.TodoAssistantTheme
@@ -88,25 +91,36 @@ class TimerWidgetConfigActivity : ComponentActivity() {
 
         setResult(Activity.RESULT_CANCELED)
 
+        // W2-21: Strictly verify appWidgetId exists and belongs to this app before editing config.
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            finish()
+            return
+        }
+        val info = runCatching { AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId) }.getOrNull()
+        if (info?.provider?.packageName != packageName) {
+            finish()
+            return
+        }
+
         setContent {
             val themeMode by preferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
                 initialValue = preferencesRepository.cachedThemeMode,
             )
-            val templates by todoRepository.observeTimerTemplates().collectAsStateWithLifecycle(
-                initialValue = emptyList(),
+            val timerSnapshot by todoRepository.observeTimerWidgetSnapshot().collectAsStateWithLifecycle(
+                initialValue = com.todoassistant.data.TimerWidgetSnapshot(),
             )
-            val savedIds by preferencesRepository.timerWidgetSelectedTemplateIdsFlow.collectAsStateWithLifecycle(
-                initialValue = emptyList(),
-            )
+            val savedIds by preferencesRepository.timerWidgetSelectedTemplateIdsFlow(appWidgetId)
+                .collectAsStateWithLifecycle(initialValue = null)
 
             TodoAssistantTheme(darkTheme = resolveDarkTheme(themeMode)) {
                 TimerWidgetConfigContent(
-                    templates = templates,
+                    templates = timerSnapshot.templates,
+                    templateEmojiMap = timerSnapshot.templateMeta.mapValues { it.value.emoji },
                     initialSelectedIds = savedIds,
                     onCancel = { finish() },
                     onSave = { selectedIds ->
                         lifecycleScope.launch {
-                            preferencesRepository.setTimerWidgetSelectedTemplateIds(selectedIds)
+                            preferencesRepository.setTimerWidgetSelectedTemplateIds(appWidgetId, selectedIds)
                             widgetUpdater.updateAllWidgets()
                             val resultIntent = Intent().apply {
                                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
@@ -124,17 +138,22 @@ class TimerWidgetConfigActivity : ComponentActivity() {
 @Composable
 private fun TimerWidgetConfigContent(
     templates: List<Task>,
-    initialSelectedIds: List<String>,
+    templateEmojiMap: Map<String, String>,
+    initialSelectedIds: List<String>?,
     onCancel: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
     val colors = TodoTheme.colors
     val selectedOrder = remember { mutableStateListOf<String>() }
+    // W2-09: One-shot hydration so clearing all checkboxes NEVER triggers a refill on recomposition.
+    var hydrated by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialSelectedIds, templates) {
-        if (selectedOrder.isEmpty() && initialSelectedIds.isNotEmpty()) {
+        if (!hydrated && initialSelectedIds != null && templates.isNotEmpty()) {
             val valid = templates.map { it.id }.toSet()
+            selectedOrder.clear()
             selectedOrder.addAll(initialSelectedIds.filter { it in valid })
+            hydrated = true
         }
     }
 
@@ -230,13 +249,13 @@ private fun TimerWidgetConfigContent(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = task.title,
+                                                text = "${TimerEmojiGuesser.guess(task.title, templateEmojiMap[task.id])} ${task.title}",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
                                                 color = colors.textPrimary,
                                             )
                                             Text(
-                                                text = "${task.timerMinutes ?: 1} 分钟",
+                                                text = TimerWidget.formatDurationLabel(task.timerMinutes),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.textSecondary,
                                             )
@@ -290,21 +309,14 @@ private fun TimerWidgetConfigContent(
                                     checked = false,
                                     onCheckedChange = { selectedOrder.add(task.id) },
                                 )
-                                Icon(
-                                    imageVector = Icons.Rounded.Timer,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.size(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = task.title,
+                                        text = "${TimerEmojiGuesser.guess(task.title, templateEmojiMap[task.id])} ${task.title}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textPrimary,
                                     )
                                     Text(
-                                        text = "${task.timerMinutes ?: 1} 分钟",
+                                        text = TimerWidget.formatDurationLabel(task.timerMinutes),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                     )

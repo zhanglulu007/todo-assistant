@@ -77,6 +77,20 @@ class DiagnosticsViewModel @Inject constructor(
             initialValue = NetworkMonitorState(),
         )
 
+    val hyperIslandEnabled: StateFlow<Boolean> = preferencesRepository.hyperIslandEnabledFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = false,
+        )
+
+    fun setHyperIslandEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setHyperIslandEnabled(enabled)
+            emitFeedback(if (enabled) "已开启小米超级岛实验通道" else "已关闭小米超级岛实验，使用标准实时活动")
+        }
+    }
+
     private val _permissions = MutableStateFlow<List<PermissionCheckItem>>(emptyList())
     val permissions: StateFlow<List<PermissionCheckItem>> = _permissions.asStateFlow()
 

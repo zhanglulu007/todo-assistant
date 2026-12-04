@@ -177,7 +177,9 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
 
 ---
 
-## 5. Quiet Hours (免打扰时段) & Missed Summary Digest (错过汇总, M3)
+## 5. Quiet Hours (夜间静默时段) & Missed Summary Digest (错过汇总, M3 / v1.2 D18)
+
+> v1.2 决策 D18：为避免与系统「勿扰模式（DND）」混淆，应用内定时推迟催办窗口在用户界面统一称为 **「夜间静默时段」**；底层 JSON/偏好键名（`quietHours*`）保持不变以确保跨端协议零变更。
 
 Both Android and Windows MUST implement identical Quiet Hours and Daily Missed Summary semantics and pass `spec/vectors/dnd_summary_vectors.json`.
 
@@ -234,4 +236,38 @@ Both Android and Windows MUST implement identical Quiet Hours and Daily Missed S
   - Let `localDate` and `todayTargetMs = combine(localDate, summaryTimeMinutes, timezone)`.
   - If `lastDigestDateIso != localDate.toString() && nowMs < todayTargetMs`: return `todayTargetMs`.
   - Otherwise: return `combine(localDate + 1 day, summaryTimeMinutes, timezone)`.
-- **Eligible items**: non-deleted, non-archived occurrences that are `state == missed`, OR (`state == fired` and `scheduledAtMs <= nowMs`), OR (`state == pending` and `scheduledAtMs < startOfTodayMs`). If count > 0, emit ONE summary notification listing top titles and persist `lastDigestDateIso = localDate`.
+- **Eligible items**: non-deleted, non-archived occurrences whose unified `AttentionRules.classify(...) == needs_attention` (see §6). If count > 0, emit ONE summary notification listing top titles and persist `lastDigestDateIso = localDate`.
+
+---
+
+## 6. Unified Attention Classification (v1.2 Decision D11)
+
+Both Android (`AttentionRules.kt`) and Windows (`AttentionRules.cs`) MUST classify every non-deleted, non-archived occurrence using the same pure function `classify(occurrence, task, nowMs, timezone) -> AttentionClass` and pass ALL golden vectors in `spec/vectors/attention_vectors.json`.
+
+`AttentionClass` values:
+- `needs_attention`: items requiring user confirmation or overdue action (counts toward Today "Needs Attention", badges, Daily Missed Summary, and Plan overdue indicators).
+- `timer_running`: active countdown timers whose effective due time `> nowMs`.
+- `today_pending`: non-terminal timed tasks due today (excluding `needs_attention` and `notified`).
+- `notified`: `ackMode == notify` occurrences that have already fired or whose effective time is prior to today `00:00` — **NEVER counted as overdue, badge, or missed digest**.
+- `done`: terminal `done` or `skipped` occurrences.
+- `upcoming`: future occurrences (`>= endOfTodayMs`) and active undated `inbox` occurrences.
+
+Classification order (using `localDate` of `nowMs` in `timezone`, `startOfTodayMs`, `endOfTodayMs`, and `effectiveMs = snoozeUntilMs ?: scheduledAtMs`):
+1. `state in {done, skipped}` → `done`.
+2. `triggerType == timer`:
+   - If `ackMode == notify && state == fired` → `notified`.
+   - If `state in {fired, missed}` or `(effectiveMs != null && effectiveMs <= nowMs)` → `needs_attention` (overtime timer).
+   - Otherwise → `timer_running`.
+3. `triggerType == inbox` → `upcoming`.
+4. `state == missed` → `needs_attention`.
+5. `ackMode == notify`:
+   - If `state == fired` → `notified`.
+   - If `effectiveMs != null && effectiveMs < startOfTodayMs` → `notified`.
+   - If `effectiveMs != null && effectiveMs < endOfTodayMs` → `today_pending`.
+   - Otherwise → `upcoming`.
+6. `ackMode in {confirm, alarm}`:
+   - If `state == fired` → `needs_attention`.
+   - If `state == snoozed && effectiveMs != null && effectiveMs <= nowMs` → `needs_attention`.
+   - If `effectiveMs != null && effectiveMs < startOfTodayMs` → `needs_attention`.
+   - If `effectiveMs != null && effectiveMs < endOfTodayMs` → `today_pending`.
+   - Otherwise → `upcoming`.

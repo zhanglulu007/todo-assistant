@@ -18,6 +18,8 @@ import com.todoassistant.domain.SyncUiState
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.TriggerType
 import com.todoassistant.platform.ReliabilityInspector
+import com.todoassistant.platform.dnd.DndSnapshot
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.common.UiEvent
@@ -68,6 +70,8 @@ data class TodayUiState(
     val tagsByTaskId: Map<String, List<Tag>> = emptyMap(),
     val showReliabilityBanner: Boolean = false,
     val reliabilityMissingCount: Int = 0,
+    val dndSnapshot: DndSnapshot = DndSnapshot(),
+    val dndBannerDismissedToday: Boolean = false,
 ) {
     val isViewingToday: Boolean get() = selectedDate == todayDate
 }
@@ -79,6 +83,7 @@ class TodayViewModel @Inject constructor(
     private val holidayCalendarProvider: HolidayCalendarProvider,
     private val preferencesRepository: DevicePreferencesRepository,
     private val reliabilityInspector: ReliabilityInspector,
+    private val systemDndMonitor: SystemDndMonitor,
     private val syncEngine: SyncEngine,
     private val timerLiveUpdateController: TimerLiveUpdateController,
     private val widgetUpdater: WidgetUpdater,
@@ -129,6 +134,14 @@ class TodayViewModel @Inject constructor(
         (missing > 0 && !suppressedByDismiss) to missing
     }
 
+    private val dndBannerFlow = combine(
+        systemDndMonitor.snapshot,
+        preferencesRepository.dndBannerDismissedDateIsoFlow,
+        todayDateFlow,
+    ) { dnd, dismissedIso, today ->
+        dnd to (dismissedIso == today.toString())
+    }
+
     val uiState: StateFlow<TodayUiState> = combine(
         todayDateFlow,
         selectedDateFlow,
@@ -136,12 +149,18 @@ class TodayViewModel @Inject constructor(
         selectedDateFlow.flatMapLatest { date ->
             todoRepository.observeDaySnapshot(date, ZoneId.systemDefault())
         },
-        combine(weekDatesFlow, todoRepository.observeTaskTagsMap(), bannerFlow) { weekPair, tags, banner ->
-            Triple(weekPair, tags, banner)
+        combine(
+            weekDatesFlow,
+            todoRepository.observeTaskTagsMap(),
+            bannerFlow,
+            dndBannerFlow,
+        ) { weekPair, tags, banner, dndPair ->
+            TodayAuxBundle(weekPair, tags, banner, dndPair)
         },
-    ) { today, selected, nowMs, snapshot, (weekPair, tagsByTaskId, bannerPair) ->
-        val (weekDates, dotCounts) = weekPair
-        val (showBanner, missingCount) = bannerPair
+    ) { today, selected, nowMs, snapshot, aux ->
+        val (weekDates, dotCounts) = aux.weekPair
+        val (showBanner, missingCount) = aux.bannerPair
+        val (dndSnap, dndDismissed) = aux.dndPair
         TodayUiState(
             isLoaded = true,
             todayDate = today,
@@ -154,9 +173,11 @@ class TodayViewModel @Inject constructor(
             dateDotCounts = dotCounts,
             snapshot = snapshot,
             attentionEntries = mergeRecurringAttentionItems(snapshot.overdueOrMissed),
-            tagsByTaskId = tagsByTaskId,
+            tagsByTaskId = aux.tagsByTaskId,
             showReliabilityBanner = showBanner,
             reliabilityMissingCount = missingCount,
+            dndSnapshot = dndSnap,
+            dndBannerDismissedToday = dndDismissed,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -235,6 +256,19 @@ class TodayViewModel @Inject constructor(
             preferencesRepository.setReliabilityBannerDismissedAtMs(System.currentTimeMillis())
         }
     }
+
+    fun dismissDndBannerToday() {
+        viewModelScope.launch {
+            preferencesRepository.setDndBannerDismissedDateIso(LocalDate.now().toString())
+        }
+    }
+
+    private data class TodayAuxBundle(
+        val weekPair: Pair<List<LocalDate>, Map<LocalDate, Int>>,
+        val tagsByTaskId: Map<String, List<Tag>>,
+        val bannerPair: Pair<Boolean, Int>,
+        val dndPair: Pair<DndSnapshot, Boolean>,
+    )
 
     fun openDetail(occurrenceId: String) {
         uiEventBus.emit(UiEvent.OpenOccurrenceDetail(occurrenceId))
@@ -341,8 +375,10 @@ class TodayViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (item.task.triggerType == TriggerType.INBOX) {
-                    todoRepository.scheduleInboxTask(item.task.id, targetEpochMs)
-                    uiEventBus.showMessage("已安排「${item.task.title}」至 $label")
+                    val res = todoRepository.scheduleInboxTaskWithUndo(item.task.id, targetEpochMs)
+                    if (res != null) {
+                        uiEventBus.showMessage("已安排「${item.task.title}」至 $label", undoToken = res.second)
+                    }
                 } else {
                     val res = todoRepository.snoozeWithUndo(item.occurrence.id, targetEpochMs)
                     timerLiveUpdateController.syncLiveTimerState()

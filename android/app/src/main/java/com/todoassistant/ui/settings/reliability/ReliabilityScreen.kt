@@ -57,12 +57,16 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.domain.AckMode
 import com.todoassistant.platform.ReliabilityCheckId
 import com.todoassistant.platform.ReliabilityCheckItem
 import com.todoassistant.platform.ReliabilityInspector
 import com.todoassistant.platform.ReliabilityReport
 import com.todoassistant.platform.ReliabilityStatus
 import com.todoassistant.platform.ReliabilityTier
+import com.todoassistant.reminder.delivery.AlertLevel
+import com.todoassistant.reminder.delivery.DeliveryPlanner
+import com.todoassistant.reminder.delivery.DeliveryTriggerKind
 import com.todoassistant.ui.common.UiEventBus
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.IosBadgePill
@@ -144,6 +148,7 @@ class ReliabilityViewModel @Inject constructor(
 fun ReliabilityScreen(
     onBack: () -> Unit,
     parentLabel: String = "设置",
+    onOpenDndStrategy: (() -> Unit)? = null,
     viewModel: ReliabilityViewModel = hiltViewModel(),
 ) {
     val report by viewModel.report.collectAsStateWithLifecycle()
@@ -177,11 +182,16 @@ fun ReliabilityScreen(
         }
     }
 
-    val requiredAndRecommended = remember(report.items) {
-        report.items.filter { it.tier != ReliabilityTier.OPTIONAL }
+    val pinDndToTop = report.dndSnapshot.active || report.dndSnapshot.isAlarmStreamMuted
+    val requiredAndRecommended = remember(report.items, pinDndToTop) {
+        report.items.filter { item ->
+            item.tier != ReliabilityTier.OPTIONAL || (pinDndToTop && item.id == ReliabilityCheckId.SYSTEM_DND)
+        }
     }
-    val optionalItems = remember(report.items) {
-        report.items.filter { it.tier == ReliabilityTier.OPTIONAL }
+    val optionalItems = remember(report.items, pinDndToTop) {
+        report.items.filter { item ->
+            item.tier == ReliabilityTier.OPTIONAL && !(pinDndToTop && item.id == ReliabilityCheckId.SYSTEM_DND)
+        }
     }
 
     Scaffold(
@@ -211,51 +221,10 @@ fun ReliabilityScreen(
                 ReliabilityScoreCard(report = report)
             }
 
-            // 2. Core & Recommended Checks
-            item(key = "hdr_core") {
-                IosSectionHeader(title = "核心保障（必需与推荐）")
-            }
-            items(requiredAndRecommended, key = { "chk_${it.id.name}" }) { item ->
-                ReliabilityCheckRowCard(
-                    item = item,
-                    onAction = {
-                        haptics.contextClick()
-                        if (item.id == ReliabilityCheckId.NOTIFICATIONS && !viewModel.isNotificationGranted()) {
-                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            runCatching { context.startActivity(viewModel.createActionIntent(item.id)) }
-                        }
-                    },
-                    onManualConfirm = { checked ->
-                        haptics.confirm()
-                        viewModel.setManualConfirmed(item.id, checked)
-                    },
-                )
-            }
-
-            // 3. Optional System Features
-            item(key = "hdr_optional") {
-                IosSectionHeader(
-                    title = "进阶与系统能力",
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            items(optionalItems, key = { "opt_${it.id.name}" }) { item ->
-                ReliabilityCheckRowCard(
-                    item = item,
-                    onAction = {
-                        haptics.contextClick()
-                        runCatching { context.startActivity(viewModel.createActionIntent(item.id)) }
-                    },
-                    onManualConfirm = {},
-                )
-            }
-
-            // 4. Footer 10s Test Reminder Card
+            // 2. Promoted 10s Test Reminder Card (S2-05: accessible without scrolling past 10+ items)
             item(key = "test_reminder") {
                 IosGroupedCard(
                     contentPadding = PaddingValues(16.dp),
-                    modifier = Modifier.padding(top = 6.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -276,9 +245,49 @@ fun ReliabilityScreen(
                             )
                         }
                         Text(
-                            text = "点击后将在 10 秒后通过精确闹钟发送一条测试通知；若停留在当前页，部分系统会在顶部状态栏静默展示，可下拉通知栏或息屏观察。",
+                            text = "按当前勿扰与音量演练提醒：10 秒后通过精确闹钟发测试通知，可锁屏或切桌面观察。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
+                        )
+                        val rehearsalPreview = remember(report.dndSnapshot, report.dndStrategySettings) {
+                            val now = System.currentTimeMillis()
+                            val pNotify = DeliveryPlanner.plan(
+                                kind = DeliveryTriggerKind.NORMAL_NOTIFY,
+                                ackMode = AckMode.NOTIFY,
+                                appQuietHoursSuppressed = false,
+                                dnd = report.dndSnapshot,
+                                settings = report.dndStrategySettings,
+                                nowMs = now,
+                            )
+                            val pConfirm = DeliveryPlanner.plan(
+                                kind = DeliveryTriggerKind.CONFIRM_MAIN,
+                                ackMode = AckMode.CONFIRM,
+                                appQuietHoursSuppressed = false,
+                                dnd = report.dndSnapshot,
+                                settings = report.dndStrategySettings,
+                                nowMs = now,
+                            )
+                            val pAlarm = DeliveryPlanner.plan(
+                                kind = DeliveryTriggerKind.ALARM_MAIN,
+                                ackMode = AckMode.ALARM,
+                                appQuietHoursSuppressed = false,
+                                dnd = report.dndSnapshot,
+                                settings = report.dndStrategySettings,
+                                nowMs = now,
+                            )
+                            fun describe(level: AlertLevel, isAlarm: Boolean): String = when (level) {
+                                AlertLevel.SOUND_AND_VIBRATE -> if (isAlarm) "响铃+置顶" else "有声弹出"
+                                AlertLevel.VIBRATE_PULSE_ONLY -> "轻振常驻"
+                                AlertLevel.SILENT -> if (isAlarm) "静音降级" else "静默入栏"
+                            }
+                            "当前分支：仅通知(${describe(pNotify.alertLevel, false)}) · " +
+                                "需确认(${describe(pConfirm.alertLevel, false)}) · " +
+                                "强提醒(${describe(pAlarm.alertLevel, true)})"
+                        }
+                        Text(
+                            text = rehearsalPreview,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
                         )
                         val formattedLastTest = remember(report.lastTestResult) {
                             formatLastTestResult(report.lastTestResult)
@@ -344,6 +353,61 @@ fun ReliabilityScreen(
                         }
                     }
                 }
+            }
+
+            // 3. Core & Recommended Checks
+            item(key = "hdr_core") {
+                IosSectionHeader(title = "核心保障（必需与推荐）")
+            }
+            items(requiredAndRecommended, key = { "chk_${it.id.name}" }) { item ->
+                ReliabilityCheckRowCard(
+                    item = item,
+                    onAction = {
+                        haptics.contextClick()
+                        when {
+                            item.id == ReliabilityCheckId.NOTIFICATIONS && !viewModel.isNotificationGranted() -> {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            item.id == ReliabilityCheckId.SYSTEM_DND &&
+                                item.actionLabel == "勿扰策略" &&
+                                onOpenDndStrategy != null -> {
+                                onOpenDndStrategy()
+                            }
+                            else -> {
+                                runCatching { context.startActivity(viewModel.createActionIntent(item.id)) }
+                            }
+                        }
+                    },
+                    onManualConfirm = { checked ->
+                        haptics.confirm()
+                        viewModel.setManualConfirmed(item.id, checked)
+                    },
+                )
+            }
+
+            // 4. Optional System Features
+            item(key = "hdr_optional") {
+                IosSectionHeader(
+                    title = "进阶与系统能力",
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(optionalItems, key = { "opt_${it.id.name}" }) { item ->
+                ReliabilityCheckRowCard(
+                    item = item,
+                    onAction = {
+                        haptics.contextClick()
+                        if ((item.id == ReliabilityCheckId.SYSTEM_DND || item.id == ReliabilityCheckId.ALARM_BYPASS_DND) &&
+                            item.actionLabel == "勿扰策略" &&
+                            onOpenDndStrategy != null
+                        ) {
+                            onOpenDndStrategy()
+                        } else {
+                            runCatching { context.startActivity(viewModel.createActionIntent(item.id)) }
+                        }
+                    },
+                    onManualConfirm = {},
+                )
             }
 
             item { Spacer(modifier = Modifier.height(24.dp)) }

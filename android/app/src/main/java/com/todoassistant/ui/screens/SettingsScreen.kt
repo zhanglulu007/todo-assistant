@@ -27,14 +27,12 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Summarize
-import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
@@ -80,8 +78,10 @@ object SettingsRoutes {
     const val RELIABILITY = "settings/reliability"
     const val REMINDER_DEFAULTS = "settings/defaults"
     const val SOUND = "settings/sound"
+    const val DND_STRATEGY = "settings/dnd"
     const val QUIET_HOURS = "settings/quiet_hours"
     const val DIGEST = "settings/digest"
+    const val DISPLAY = "settings/display"
     const val WIDGETS = "settings/widgets"
     const val SYNC = "settings/sync"
     const val CALENDAR = "settings/calendar"
@@ -109,8 +109,7 @@ fun SettingsScreen(
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val lockscreenPrivacy by viewModel.lockscreenPrivacyMode.collectAsStateWithLifecycle()
-    val hyperIslandEnabled by viewModel.hyperIslandEnabled.collectAsStateWithLifecycle()
-    val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val dndSettings by viewModel.dndStrategySettings.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.defaultReminderSettings.collectAsStateWithLifecycle()
     val quietHoursPolicy by viewModel.quietHoursPolicy.collectAsStateWithLifecycle()
     val missedSummaryPolicy by viewModel.missedSummaryPolicy.collectAsStateWithLifecycle()
@@ -246,8 +245,16 @@ fun SettingsScreen(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
                             iconTint = colors.danger,
                             title = "提醒声音与振动",
-                            value = "渠道与响铃",
+                            value = "铃声与渠道",
                             onClick = { onNavigateSubPage(SettingsRoutes.SOUND) },
+                        )
+                        IosInsetDivider(startIndent = 48.dp)
+                        SettingsNavRow(
+                            icon = Icons.Rounded.DoNotDisturbOn,
+                            iconTint = colors.aiAccent,
+                            title = "系统勿扰策略",
+                            value = dndSettings.strategy.labelZh,
+                            onClick = { onNavigateSubPage(SettingsRoutes.DND_STRATEGY) },
                         )
                         IosInsetDivider(startIndent = 48.dp)
                         val quietValue = if (quietHoursPolicy.enabled) {
@@ -257,8 +264,8 @@ fun SettingsScreen(
                         }
                         SettingsNavRow(
                             icon = Icons.Rounded.Bedtime,
-                            iconTint = colors.aiAccent,
-                            title = "免打扰时段",
+                            iconTint = colors.accent,
+                            title = "夜间静默时段",
                             value = quietValue,
                             onClick = { onNavigateSubPage(SettingsRoutes.QUIET_HOURS) },
                         )
@@ -279,90 +286,34 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Display & Experience Group
-            item(key = "group_display") {
+            // 3. Display & Widgets Group (S2-05: compact single-screen overview)
+            item(key = "group_display_widgets") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "显示与交互")
-                    IosGroupedCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
-                                Text("外观主题", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
-                            }
-                            val selectedTheme = ThemeModeOption.entries.firstOrNull { it.wire == themeMode } ?: ThemeModeOption.SYSTEM
-                            IosSegmentedControl(
-                                options = ThemeModeOption.entries,
-                                selectedOption = selectedTheme,
-                                onSelect = { viewModel.setThemeMode(it.wire) },
-                                labelProvider = { it.labelZh },
-                            )
-                        }
-                        IosInsetDivider(startIndent = 48.dp)
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Lock,
-                            iconTint = colors.textSecondary,
-                            title = "锁屏隐藏通知详情",
-                            subtitle = "锁屏时仅显示「有 1 条待办提醒」，解锁后查看标题",
-                            checked = lockscreenPrivacy == DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE,
-                            onCheckedChange = { hide ->
-                                haptics.segmentTick()
-                                viewModel.setLockscreenPrivacyMode(
-                                    if (hide) DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE
-                                    else DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PUBLIC,
-                                )
-                            },
-                        )
-                        IosInsetDivider(startIndent = 48.dp)
-                        val context = LocalContext.current
-                        val hyperCap = remember(context) { HyperIslandSupport.inspect(context) }
-                        val hyperSupported = hyperCap.protocolVersion >= 3
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.NotificationsNone,
-                            iconTint = colors.warning,
-                            title = "在超级岛显示计时（实验）",
-                            subtitle = if (hyperSupported) {
-                                "HyperOS 超级岛不可用时自动使用标准实时活动"
-                            } else {
-                                "当前设备不支持 HyperOS 超级岛，已使用标准实时活动"
-                            },
-                            checked = hyperSupported && hyperIslandEnabled,
-                            enabled = hyperSupported,
-                            onCheckedChange = {
-                                haptics.segmentTick()
-                                viewModel.setHyperIslandEnabled(it)
-                            },
-                        )
-                        IosInsetDivider(startIndent = 48.dp)
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Vibration,
-                            iconTint = colors.success,
-                            title = "触感反馈",
-                            subtitle = "勾选、滑动、计时与开关操作时提供轻震动反馈",
-                            checked = hapticsEnabled,
-                            onCheckedChange = { viewModel.setHapticsEnabled(it) },
-                        )
-                    }
-                }
-            }
-
-            // 4. Widgets & Tiles
-            item(key = "group_widgets") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IosSectionHeader(title = "桌面与快捷入口")
+                    IosSectionHeader(title = "显示与桌面")
                     IosGroupedCard(contentPadding = PaddingValues(vertical = 2.dp)) {
+                        val themeLabel = when (themeMode) {
+                            DevicePreferencesRepository.THEME_MODE_LIGHT -> "浅色"
+                            DevicePreferencesRepository.THEME_MODE_DARK -> "深色"
+                            else -> "系统"
+                        }
+                        val privacyLabel = when (lockscreenPrivacy) {
+                            DevicePreferencesRepository.LOCKSCREEN_PRIVACY_SECRET -> "隐藏"
+                            DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE -> "脱敏"
+                            else -> "完整"
+                        }
+                        SettingsNavRow(
+                            icon = Icons.Rounded.Palette,
+                            iconTint = colors.accent,
+                            title = "外观与锁屏隐私",
+                            value = "$themeLabel · $privacyLabel",
+                            onClick = { onNavigateSubPage(SettingsRoutes.DISPLAY) },
+                        )
+                        IosInsetDivider(startIndent = 48.dp)
                         SettingsNavRow(
                             icon = Icons.Rounded.Widgets,
-                            iconTint = colors.accent,
+                            iconTint = colors.warning,
                             title = "小部件与磁贴",
-                            value = "模板与显示项",
+                            value = "模板与引导",
                             onClick = { onNavigateSubPage(SettingsRoutes.WIDGETS) },
                         )
                     }
@@ -405,11 +356,11 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IosSectionHeader(title = "智能助手")
                     IosGroupedCard(contentPadding = PaddingValues(vertical = 2.dp)) {
-                        val aiValue = if (aiConfig.isOnlineLlmReady) aiConfig.llmModel else "离线规则"
+                        val aiValue = if (aiConfig.isOnlineLlmReady) aiConfig.friendlyLlmModelLabel else "离线规则"
                         SettingsNavRow(
                             icon = Icons.Rounded.AutoAwesome,
                             iconTint = colors.aiAccent,
-                            title = "模型与语音识别",
+                            title = "模型与语音",
                             value = aiValue,
                             onClick = { onNavigateSubPage(SettingsRoutes.ASSISTANT) },
                         )

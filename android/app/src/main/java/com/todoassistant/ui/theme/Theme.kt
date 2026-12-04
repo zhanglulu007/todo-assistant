@@ -124,6 +124,7 @@ fun TodoAssistantTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     hapticsEnabled: Boolean = true,
+    lightStatusBarIcons: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -146,7 +147,8 @@ fun TodoAssistantTheme(
             val window = context.findActivity()?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !darkTheme
+                // Q2-02: Translucent dark-scrim activities pass lightStatusBarIcons = true to keep white status icons.
+                controller.isAppearanceLightStatusBars = !(lightStatusBarIcons ?: darkTheme)
                 controller.isAppearanceLightNavigationBars = !darkTheme
             }
         }

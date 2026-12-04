@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.domain.Task
+import com.todoassistant.domain.TimerEmojiGuesser
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.AckModeBadge
 import com.todoassistant.ui.components.ActiveTimerCard
@@ -107,6 +108,7 @@ fun TimerScreen(
 
     var showTemplateSheet by remember { mutableStateOf(false) }
     var editingTemplate by remember { mutableStateOf<Task?>(null) }
+    var templatePendingDelete by remember { mutableStateOf<Task?>(null) }
     var showCustomAdhocDialog by remember { mutableStateOf(false) }
     // P1-7: Remember the pre-click (topId, count) pair so we wait until Room actually inserts the
     // newly prepended ActiveTimerCard AND LazyVerticalGrid finishes its layout pass before scrolling.
@@ -163,31 +165,29 @@ fun TimerScreen(
                         color = colors.textSecondary,
                     )
                 },
-                actions = {
-                    // 02 §7.1: Header "+" button replaces FAB
-                    Surface(
-                        onClick = {
-                            haptics.contextClick()
-                            editingTemplate = null
-                            showTemplateSheet = true
-                        },
-                        shape = CircleShape,
-                        color = colors.accent,
-                        contentColor = colors.onAccent,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(34.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "新建计时模板",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                },
             )
+        },
+        floatingActionButton = {
+            // U2-08: Unified bottom-right FAB matching Today & Plan
+            Surface(
+                onClick = {
+                    haptics.contextClick()
+                    editingTemplate = null
+                    showTemplateSheet = true
+                },
+                shape = RoundedCornerShape(16.dp),
+                color = colors.accent,
+                contentColor = colors.onAccent,
+                shadowElevation = 4.dp,
+                modifier = Modifier.size(56.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "新建计时模板",
+                    )
+                }
+            }
         },
     ) { innerPadding ->
         LazyVerticalGrid(
@@ -196,7 +196,7 @@ fun TimerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 36.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 104.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -349,7 +349,7 @@ fun TimerScreen(
                     val isTileDefault = uiState.tileDefaultTemplateId == template.id
                     TimerTemplateCard(
                         task = template,
-                        emoji = meta?.emoji ?: "⏱",
+                        emoji = TimerEmojiGuesser.guess(template.title, meta?.emoji),
                         isRunning = isRunning,
                         isTileDefault = isTileDefault,
                         canMoveLeft = idx > 0,
@@ -380,7 +380,7 @@ fun TimerScreen(
                         onMoveNext = { viewModel.moveTemplateOrder(template.id, 1) },
                         onDelete = {
                             haptics.reject()
-                            viewModel.deleteTemplate(template)
+                            templatePendingDelete = template
                         },
                         modifier = Modifier.animateItem(),
                     )
@@ -496,6 +496,32 @@ fun TimerScreen(
                 viewModel.startQuickAdhocCountdown(mins, label)
             },
             onDismiss = { showCustomAdhocDialog = false },
+        )
+    }
+
+    // U2-14: Confirm before deleting a saved timer template (also Undo-backed!)
+    val delTpl = templatePendingDelete
+    if (delTpl != null) {
+        AlertDialog(
+            onDismissRequest = { templatePendingDelete = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text("删除计时模板「${delTpl.title}」？", color = colors.textPrimary) },
+            text = { Text("删除后将从快捷列表移除，可在底部提示栏点击撤销恢复。", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        templatePendingDelete = null
+                        viewModel.deleteTemplate(delTpl)
+                    },
+                ) {
+                    Text("删除", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { templatePendingDelete = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
         )
     }
 }
@@ -655,7 +681,7 @@ private fun TimerTemplateCard(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${task.timerMinutes ?: 1} 分钟",
+                    text = task.timerMinutes?.takeIf { it > 0 }?.let { "$it 分钟" } ?: "未设置",
                     style = MaterialTheme.typography.titleSmall.tnumTextStyle(),
                     color = if (isRunning) colors.onWarningContainer else colors.accent,
                     maxLines = 1,

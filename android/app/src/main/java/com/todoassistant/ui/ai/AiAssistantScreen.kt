@@ -306,7 +306,7 @@ fun AiAssistantScreen(
                     Box {
                         val modeLabel = when {
                             aiConfig.preferOfflineParser -> "离线规则引擎"
-                            onlineActive -> "${resolveProviderDisplayName(aiConfig.llmBaseUrl)} · ${aiConfig.llmModel}"
+                            onlineActive -> aiConfig.friendlyLlmModelLabel
                             else -> "离线规则（未配置密钥）"
                         }
                         Surface(
@@ -356,7 +356,7 @@ fun AiAssistantScreen(
                                             style = MaterialTheme.typography.bodyMedium,
                                         )
                                         Text(
-                                            text = aiConfig.llmModel,
+                                            text = aiConfig.friendlyLlmModelLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textTertiary,
                                         )
@@ -621,32 +621,29 @@ fun AiAssistantScreen(
                             )
                         }
 
-                        // Footer Hint & Optional System Speech fallback
+                        // Footer Hint & Explicit System Speech fallback (S2-01)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (!viewModel.shouldUseSystemSpeech(aiConfig)) {
-                                Surface(
+                                TextButton(
                                     onClick = { launchSystemSpeech() },
                                     enabled = !isRecording && !uiState.isTranscribing,
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = colors.inputFill,
-                                    contentColor = colors.textSecondary,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.RecordVoiceOver,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text("系统语音", style = MaterialTheme.typography.labelMedium)
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.RecordVoiceOver,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "改用系统语音",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
                                 }
                             } else {
                                 Text(
@@ -663,6 +660,9 @@ fun AiAssistantScreen(
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textTertiary,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
                             )
                         }
 
@@ -795,7 +795,7 @@ fun AiAssistantScreen(
                                     text = if (currentPlan.usedOfflineFallback) {
                                         "离线规则解析"
                                     } else {
-                                        "智能规划 · ${currentPlan.modelUsed ?: aiConfig.llmModel}"
+                                        "智能规划 · ${com.todoassistant.domain.ai.AiConfig.formatFriendlyModelName(currentPlan.modelUsed ?: aiConfig.llmModel)}"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.onAiAccentContainer,
@@ -1304,7 +1304,18 @@ private fun HoldOrTapMicButton(
                     var canceledBySlide = false
 
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val elapsedBefore = System.currentTimeMillis() - downTimeMs
+                        val event = if (!holdStarted) {
+                            val remaining = (260L - elapsedBefore).coerceAtLeast(1L)
+                            withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) {
+                            // Finger held stationary for >= 260ms
+                            holdStarted = latestOnHoldStart()
+                            continue
+                        }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                         val elapsed = System.currentTimeMillis() - downTimeMs
 

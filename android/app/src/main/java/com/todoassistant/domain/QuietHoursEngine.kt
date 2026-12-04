@@ -50,7 +50,7 @@ data class MissedSummaryPolicy(
 }
 
 /**
- * Pure Kotlin deterministic engine for Quiet Hours (免打扰时段) and Daily Missed Summary Digest
+ * Pure Kotlin deterministic engine for Night Quiet Hours (夜间静默时段) and Daily Missed Summary Digest
  * (每日待办汇总) matching `spec/recurrence.md` §5 and `spec/vectors/dnd_summary_vectors.json`.
  */
 object QuietHoursEngine {

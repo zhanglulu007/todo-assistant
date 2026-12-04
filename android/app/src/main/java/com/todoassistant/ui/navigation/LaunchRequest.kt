@@ -12,13 +12,14 @@ import java.nio.charset.StandardCharsets
  * (`02-交互与易用性改造.md` §1.3, U-06, U-14).
  */
 sealed interface LaunchRequest {
-    data class OpenOccurrence(val occurrenceId: String) : LaunchRequest
+    data class OpenOccurrence(val occurrenceId: String, val clearDigest: String? = null) : LaunchRequest
     data class OpenTask(val taskId: String) : LaunchRequest
-    data class OpenTab(val tab: String, val segment: String? = null) : LaunchRequest
+    data class OpenTab(val tab: String, val segment: String? = null, val clearDigest: String? = null) : LaunchRequest
     data class OpenQuickAdd(val mode: String = "task", val text: String? = null) : LaunchRequest
     data class OpenAssistantVoice(val autoStartVoice: Boolean = true) : LaunchRequest
     data class OpenEditorWithDraft(val draftJson: String) : LaunchRequest
     data object OpenReliability : LaunchRequest
+    data object OpenDndSettings : LaunchRequest
 
     companion object {
         fun parseAndConsume(intent: Intent?): LaunchRequest? {
@@ -56,7 +57,8 @@ sealed interface LaunchRequest {
             return when (host) {
                 "occurrence" -> {
                     val occId = segments.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
-                    OpenOccurrence(occId)
+                    val clearDigest = query["clear"]?.takeIf { it.isNotBlank() }
+                    OpenOccurrence(occId, clearDigest = clearDigest)
                 }
 
                 "task" -> {
@@ -68,7 +70,8 @@ sealed interface LaunchRequest {
                     val tab = segments.firstOrNull()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
                     val normalized = if (tab == "all") "plan" else tab
                     val segment = query["segment"]?.takeIf { it.isNotBlank() }
-                    OpenTab(normalized, segment)
+                    val clearDigest = query["clear"]?.takeIf { it.isNotBlank() }
+                    OpenTab(normalized, segment, clearDigest = clearDigest)
                 }
 
                 "quickadd", "quick_add" -> {
@@ -87,8 +90,11 @@ sealed interface LaunchRequest {
                 }
 
                 "settings" -> {
-                    val sub = segments.firstOrNull()?.lowercase()
-                    if (sub == "reliability") OpenReliability else OpenTab("settings")
+                    when (segments.firstOrNull()?.lowercase()) {
+                        "reliability" -> OpenReliability
+                        "dnd" -> OpenDndSettings
+                        else -> OpenTab("settings")
+                    }
                 }
 
                 "editor" -> {

@@ -1,10 +1,12 @@
 package com.todoassistant.ui.quickadd
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -95,7 +98,11 @@ class QuickAddActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
-        enableEdgeToEdge()
+        // Q2-02: Dark scrim behind translucent sheet requires light status bar icons
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+        )
         applyIntent(intent)
 
         setContent {
@@ -105,16 +112,21 @@ class QuickAddActivity : ComponentActivity() {
             val hapticsEnabled by preferencesRepository.hapticsEnabledFlow.collectAsStateWithLifecycle(
                 initialValue = true,
             )
+            // T-A3 / Q2-01: Synchronous cached defaults eliminate cold-start NOTIFY fallback race
             val defaultSettings by preferencesRepository.defaultReminderSettingsFlow.collectAsStateWithLifecycle(
-                initialValue = DefaultReminderSettings(),
+                initialValue = preferencesRepository.cachedDefaultReminderSettings,
             )
             val prefQuickPreset by preferencesRepository.quickAddDefaultPresetFlow.collectAsStateWithLifecycle(
-                initialValue = DevicePreferencesRepository.QUICK_ADD_PRESET_IN_1_HOUR,
+                initialValue = preferencesRepository.cachedQuickAddDefaultPreset,
+            )
+            val timerDefaultAck by preferencesRepository.timerDefaultAckModeFlow.collectAsStateWithLifecycle(
+                initialValue = preferencesRepository.cachedTimerDefaultAckMode,
             )
 
             TodoAssistantTheme(
                 darkTheme = resolveDarkTheme(themeMode),
                 hapticsEnabled = hapticsEnabled,
+                lightStatusBarIcons = true,
             ) {
                 BackHandler { finishCleanly() }
                 val colors = TodoTheme.colors
@@ -140,9 +152,11 @@ class QuickAddActivity : ComponentActivity() {
                 ) {
                     Surface(
                         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        color = colors.elevatedSurface,
+                        color = colors.canvas,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(top = 12.dp)
                             .offset { IntOffset(0, dragOffsetPx.roundToInt().coerceAtLeast(0)) }
                             .draggable(
                                 orientation = Orientation.Vertical,
@@ -178,6 +192,8 @@ class QuickAddActivity : ComponentActivity() {
                                 initialNotes = parsedInputState.value.notes,
                                 defaultPreset = defaultPreset,
                                 defaultSettings = defaultSettings,
+                                isShareSource = isShareSourceState.value,
+                                timerDefaultAckMode = timerDefaultAck,
                                 onDismiss = ::finishCleanly,
                                 onSubmit = ::submitAndFinish,
                                 onOpenFullEditor = { payload ->

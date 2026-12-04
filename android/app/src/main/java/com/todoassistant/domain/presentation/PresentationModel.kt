@@ -74,6 +74,7 @@ data class PresentationModel(
     val title: String,
     val subtitle: String,
     val accent: PresentationAccent,
+    val indicatorAccent: PresentationAccent = accent,
     val icon: PresentationIcon,
     val chronometer: ChronoSpec? = null,
     val progress: Float? = null,

@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,7 +34,9 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -47,6 +51,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,7 +74,10 @@ import com.todoassistant.domain.OccurrenceState
 import com.todoassistant.domain.ReminderStateMachine
 import com.todoassistant.domain.TriggerType
 import com.todoassistant.domain.presentation.PresentationAccent
+import com.todoassistant.domain.presentation.PresentationActionKind
 import com.todoassistant.domain.presentation.ReminderPresentation
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.IosBadgePill
 import com.todoassistant.ui.components.IosCircularCheckbox
@@ -102,12 +110,13 @@ fun TaskDetailSheet(
     val haptics = rememberTodoHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showRescheduleSheet by remember { mutableStateOf(false) }
+    var showReopenSkippedConfirm by remember { mutableStateOf(false) }
     var notesExpanded by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         val data = detail
         if (data == null) {
@@ -130,18 +139,30 @@ fun TaskDetailSheet(
         val item = data.item
         val occ = item.occurrence
         val task = item.task
-        val nowMs = remember(occ.updatedAtMs, occ.state) { System.currentTimeMillis() }
+        val isTimer = task.triggerType == TriggerType.TIMER
+        val isTerminal = occ.state.isTerminal
+        val isSkipped = occ.state == OccurrenceState.SKIPPED
         val zone = remember { ZoneId.systemDefault() }
+        // U2-05: 1s live tick for active TIMER items so countdown/overtime stays accurate in TaskDetailSheet.
+        val nowMs by produceState(initialValue = System.currentTimeMillis(), key1 = occ.id, key2 = isTimer, key3 = isTerminal) {
+            value = System.currentTimeMillis()
+            if (isTimer && !isTerminal) {
+                while (true) {
+                    delay(1_000L)
+                    value = System.currentTimeMillis()
+                }
+            }
+        }
         val presentation = remember(occ, task, nowMs) {
             ReminderPresentation.of(occ, task, nowMs, zone)
         }
-        val isTerminal = occ.state.isTerminal
         val effectiveMs = occ.snoozeUntilMs ?: occ.scheduledAtMs
         val isDueOrOverdue = effectiveMs != null && (effectiveMs <= nowMs || occ.state == OccurrenceState.FIRED || occ.state == OccurrenceState.MISSED)
-        val tonightLabel = remember(nowMs, task.timezone) {
+        val tonightLabel = remember(nowMs / 60_000L, task.timezone) {
             ReminderStateMachine.tonightSnoozeLabel(nowMs, task.timezone)
         }
 
+        // 01 §0: Status banner uses `presentation.accent` (not `indicatorAccent`) so upcoming ALARM shows red circle outline only.
         val statusBg = when (presentation.accent) {
             PresentationAccent.DANGER -> colors.dangerContainer
             PresentationAccent.WARNING -> colors.warningContainer
@@ -161,40 +182,62 @@ fun TaskDetailSheet(
 
         val checkAccent = when {
             isTerminal -> colors.success
-            presentation.accent == PresentationAccent.DANGER -> colors.danger
-            task.triggerType == TriggerType.TIMER -> colors.warning
-            task.ackMode != AckMode.NOTIFY -> colors.accent
+            presentation.indicatorAccent == PresentationAccent.DANGER -> colors.danger
+            presentation.indicatorAccent == PresentationAccent.WARNING -> colors.warning
+            presentation.indicatorAccent == PresentationAccent.ACCENT -> colors.accent
             else -> colors.textSecondary
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .navigationBarsPadding(),
         ) {
-            // 1. Header: Large checkbox + clickable title + "编辑"
+            // 1. Sticky Header: Status icon/checkbox + clickable title + "编辑" (T-D2 / Q2-06)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IosCircularCheckbox(
-                    checked = occ.state == OccurrenceState.DONE,
-                    accentColor = checkAccent,
-                    onCheckedChange = {
-                        if (isTerminal) {
+                if (isSkipped) {
+                    // U2-16: Skipped occurrence shows SkipNext icon + confirm dialog before reopening
+                    Surface(
+                        onClick = {
                             haptics.contextClick()
-                            viewModel.reopen(item)
-                        } else {
-                            haptics.confirm()
-                            viewModel.markDone(item, onDismiss)
+                            showReopenSkippedConfirm = true
+                        },
+                        shape = CircleShape,
+                        color = colors.inputFill,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "已跳过，点按恢复",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                    },
-                )
+                    }
+                } else {
+                    IosCircularCheckbox(
+                        checked = occ.state == OccurrenceState.DONE,
+                        accentColor = checkAccent,
+                        contentDescriptionText = if (occ.state == OccurrenceState.DONE) "重新打开 ${task.title}" else "完成 ${task.title}",
+                        onCheckedChange = {
+                            if (isTerminal) {
+                                haptics.contextClick()
+                                viewModel.reopen(item)
+                            } else {
+                                haptics.confirm()
+                                viewModel.markDone(item, onDismiss)
+                            }
+                        },
+                    )
+                }
                 Text(
                     text = task.title,
                     style = MaterialTheme.typography.titleLarge,
@@ -224,29 +267,69 @@ fun TaskDetailSheet(
                 }
             }
 
-            // 2. Status Banner (ReminderPresentation)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+
+            // 2. Status Banner (Live Timer countdown/overtime or ReminderPresentation)
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = statusBg,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = presentation.subtitle.ifBlank { "待办事项" },
-                        style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
-                        color = statusFg,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (task.archived) {
-                        IosBadgePill(
-                            text = "已归档",
-                            containerColor = colors.groupedSurface.copy(alpha = 0.7f),
-                            contentColor = colors.textSecondary,
+                if (isTimer && !isTerminal && effectiveMs != null) {
+                    val isOvertime = effectiveMs <= nowMs
+                    val diffMs = abs(effectiveMs - nowMs)
+                    val endTimeStr = TodoFormatting.formatEpochTime(effectiveMs, zone)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = null,
+                            tint = statusFg,
+                            modifier = Modifier.size(22.dp),
                         )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (isOvertime) "已超时 ${TodoFormatting.formatCountdown(diffMs)}" else "剩余 ${TodoFormatting.formatCountdown(diffMs)}",
+                                style = MaterialTheme.typography.titleLarge.tnumTextStyle(),
+                                fontWeight = FontWeight.Bold,
+                                color = statusFg,
+                            )
+                            Text(
+                                text = if (isOvertime) "原定 $endTimeStr 结束 · 请确认完成或延时" else "将于 $endTimeStr 结束",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = statusFg.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (isSkipped) "本次已跳过" else presentation.subtitle.ifBlank { "待办事项" },
+                            style = MaterialTheme.typography.labelLarge.tnumTextStyle(),
+                            color = statusFg,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (task.archived) {
+                            IosBadgePill(
+                                text = "已归档",
+                                containerColor = colors.groupedSurface.copy(alpha = 0.7f),
+                                contentColor = colors.textSecondary,
+                            )
+                        }
                     }
                 }
             }
@@ -261,14 +344,14 @@ fun TaskDetailSheet(
                 }
             }
 
-            // 4. Schedule Info Card
+            // 4. Schedule Info Card (U2-07: clean reminder summary + explicit calendar ownership copy)
             IosGroupedCard(
                 containerColor = colors.groupedSurface,
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
                 DetailInfoRow(
                     icon = Icons.Rounded.Schedule,
-                    label = "时间",
+                    label = if (isTimer) "结束时间" else "时间",
                     value = effectiveMs?.let { TodoFormatting.formatEpochDateTime(it, zone) } ?: "未安排时间（收件箱）",
                 )
                 if (task.triggerType != TriggerType.ONCE && task.triggerType != TriggerType.INBOX) {
@@ -286,9 +369,9 @@ fun TaskDetailSheet(
                     "最多 ${task.nagPolicy.safeMaxCount} 次"
                 }
                 val alertSummary = when (task.ackMode) {
-                    AckMode.NOTIFY -> "仅通知"
-                    AckMode.CONFIRM -> "需确认 · 每 ${task.nagPolicy.safeIntervalMinutes} 分钟 · $maxCountLabel"
-                    AckMode.ALARM -> "强提醒（响铃 + 锁屏）· 每 ${task.nagPolicy.safeIntervalMinutes} 分钟 · $maxCountLabel"
+                    AckMode.NOTIFY -> "仅通知（到点提醒一次）"
+                    AckMode.CONFIRM -> "需确认\n每 ${task.nagPolicy.safeIntervalMinutes} 分钟催办 · $maxCountLabel"
+                    AckMode.ALARM -> "强提醒（响铃 + 锁屏全屏）\n每 ${task.nagPolicy.safeIntervalMinutes} 分钟催办 · $maxCountLabel"
                 }
                 DetailInfoRow(
                     icon = Icons.Rounded.NotificationsActive,
@@ -297,10 +380,15 @@ fun TaskDetailSheet(
                 )
                 if (task.calendarMode != CalendarMode.OFF) {
                     IosInsetDivider(startIndent = 44.dp)
+                    val calendarOwnershipCopy = when (task.calendarMode) {
+                        CalendarMode.DISPLAY -> "仅展示 · 由待办助手负责提醒"
+                        CalendarMode.REMIND -> "托管提醒 · 由系统日历负责提醒"
+                        CalendarMode.OFF -> task.calendarMode.labelZh
+                    }
                     DetailInfoRow(
                         icon = Icons.Rounded.CalendarMonth,
                         label = "系统日历",
-                        value = task.calendarMode.labelZh,
+                        value = calendarOwnershipCopy,
                     )
                 }
             }
@@ -421,12 +509,16 @@ fun TaskDetailSheet(
                 }
             }
 
-            // 7. Primary Actions
+            // 7. Primary Actions (dedicated TIMER branch per U2-05 + skipped confirm per U2-16)
             if (isTerminal) {
                 Button(
                     onClick = {
                         haptics.contextClick()
-                        viewModel.reopen(item)
+                        if (isSkipped) {
+                            showReopenSkippedConfirm = true
+                        } else {
+                            viewModel.reopen(item)
+                        }
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -439,7 +531,97 @@ fun TaskDetailSheet(
                 ) {
                     Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("重新打开", style = MaterialTheme.typography.titleSmall)
+                    Text(if (isSkipped) "恢复本次任务" else "重新打开", style = MaterialTheme.typography.titleSmall)
+                }
+            } else if (isTimer) {
+                val isOvertime = presentation.kind == com.todoassistant.domain.presentation.PresentationKind.TIMER_OVERTIME ||
+                    (effectiveMs != null && effectiveMs <= nowMs)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isOvertime) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.contextClick()
+                                viewModel.extendTimerMinutes(item, 5, onDismiss)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.inputFill,
+                                contentColor = colors.textPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Text("+5 分钟", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.contextClick()
+                                viewModel.extendTimerMinutes(item, 10, onDismiss)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.inputFill,
+                                contentColor = colors.textPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Text("+10 分钟", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.contextClick()
+                                viewModel.extendTimerMinutes(item, 10, onDismiss)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.inputFill,
+                                contentColor = colors.textPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Text("+10 分钟", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            viewModel.markDone(item, onDismiss)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isOvertime) colors.danger else colors.accent,
+                            contentColor = colors.onAccent,
+                        ),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("完成", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptics.contextClick()
+                        viewModel.markSkipped(item, onDismiss)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.5.dp, colors.hairline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("取消计时", color = colors.textSecondary)
                 }
             } else {
                 Row(
@@ -484,7 +666,7 @@ fun TaskDetailSheet(
                     }
                 }
 
-                // 8. Time Actions (U-03 / 02 §5: Only show "10m / 1h" if already due/overdue; future items show "改到…")
+                // 8. Time Actions (U-03 / U2-07: inline quick snooze + "改到…")
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -556,6 +738,34 @@ fun TaskDetailSheet(
                     Text("删除", color = colors.danger)
                 }
             }
+            }
+        }
+    }
+
+    if (showReopenSkippedConfirm) {
+        val currentItem = detail?.item
+        if (currentItem != null) {
+            AlertDialog(
+                onDismissRequest = { showReopenSkippedConfirm = false },
+                containerColor = colors.elevatedSurface,
+                title = { Text("恢复本次任务？", color = colors.textPrimary) },
+                text = { Text("将「${currentItem.task.title}」从已跳过恢复为待办状态。", color = colors.textSecondary) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showReopenSkippedConfirm = false
+                            viewModel.reopen(currentItem)
+                        },
+                    ) {
+                        Text("恢复", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showReopenSkippedConfirm = false }) {
+                        Text("取消", color = colors.textSecondary)
+                    }
+                },
+            )
         }
     }
 
@@ -599,8 +809,9 @@ private fun DetailInfoRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
-            maxLines = 1,
-            modifier = Modifier.width(72.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(min = 56.dp, max = 92.dp),
         )
         Text(
             text = value,

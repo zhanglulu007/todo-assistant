@@ -390,7 +390,7 @@ public sealed class AiClientAndExecutorTests : IDisposable
                     Title: "昨天未完成的报告",
                     TriggerType: TriggerType.Once,
                     DueAtIso: "2026-11-28T15:00:00+08:00",
-                    AckMode: AckMode.Notify),
+                    AckMode: AckMode.Confirm),
                 new AiOperation(
                     Kind: AiOperationKind.CreateTask,
                     Risk: AiActionRisk.Normal,

@@ -14,6 +14,10 @@ import com.todoassistant.data.SecretStorage
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
+import com.todoassistant.domain.DndConfirmMode
+import com.todoassistant.domain.DndStrategy
+import com.todoassistant.domain.DndStrategySettings
+import com.todoassistant.domain.DndTimerDoneMode
 import com.todoassistant.domain.MissedSummaryPolicy
 import com.todoassistant.domain.NagPolicy
 import com.todoassistant.domain.QuietHoursPolicy
@@ -50,6 +54,66 @@ class DevicePreferencesRepository @Inject constructor(
         get() = normalizeThemeMode(
             runCatching { fastPrefs.getString(FAST_KEY_THEME_MODE, THEME_MODE_SYSTEM) }.getOrNull(),
         )
+
+    /** T-A3 / Q2-01: Zero-latency synchronous cache for cold-start QuickAdd & widgets. */
+    val cachedDefaultReminderSettings: DefaultReminderSettings
+        get() = runCatching {
+            val ack = fastPrefs.getString(FAST_KEY_DEFAULT_ACK_MODE, null)?.let {
+                runCatching { AckMode.fromWireName(it) }.getOrNull()
+            } ?: AckMode.NOTIFY
+            val nagInterval = fastPrefs.getInt(FAST_KEY_DEFAULT_NAG_INTERVAL, NagPolicy.DEFAULT_INTERVAL_MINUTES)
+                .coerceIn(1, 180)
+            val nagMax = fastPrefs.getInt(FAST_KEY_DEFAULT_NAG_MAX_COUNT, NagPolicy.DEFAULT_MAX_COUNT)
+                .coerceIn(0, 30)
+            val cal = fastPrefs.getString(FAST_KEY_DEFAULT_CALENDAR_MODE, null)?.let {
+                runCatching { CalendarMode.fromWireName(it) }.getOrNull()
+            } ?: CalendarMode.DISPLAY
+            DefaultReminderSettings(
+                defaultAckMode = ack,
+                defaultNagIntervalMinutes = nagInterval,
+                defaultNagMaxCount = nagMax,
+                defaultCalendarMode = cal,
+            )
+        }.getOrElse { DefaultReminderSettings() }
+
+    val cachedQuickAddDefaultPreset: String
+        get() = runCatching {
+            fastPrefs.getString(FAST_KEY_QUICK_ADD_PRESET, QUICK_ADD_PRESET_IN_1_HOUR)
+        }.getOrNull()?.ifBlank { null } ?: QUICK_ADD_PRESET_IN_1_HOUR
+
+    val cachedLockscreenPrivacyMode: String
+        get() = normalizeLockscreenPrivacy(
+            runCatching { fastPrefs.getString(FAST_KEY_LOCKSCREEN_PRIVACY, LOCKSCREEN_PRIVACY_PUBLIC) }.getOrNull(),
+        )
+
+    val cachedTimerDefaultAckMode: AckMode
+        get() = runCatching {
+            fastPrefs.getString(FAST_KEY_TIMER_DEFAULT_ACK, null)?.let {
+                runCatching { AckMode.fromWireName(it) }.getOrNull()
+            }
+        }.getOrNull() ?: AckMode.CONFIRM
+
+    val cachedConfirmNoAlarmClock: Boolean
+        get() = runCatching {
+            fastPrefs.getBoolean(FAST_KEY_CONFIRM_NO_ALARM_CLOCK, false)
+        }.getOrDefault(false)
+
+    suspend fun warmupCaches() {
+        runCatching {
+            val prefs = dataStore.data.first()
+            val editor = fastPrefs.edit()
+            editor.putString(FAST_KEY_THEME_MODE, normalizeThemeMode(prefs[KEY_THEME_MODE]))
+            prefs[KEY_DEFAULT_ACK_MODE]?.let { editor.putString(FAST_KEY_DEFAULT_ACK_MODE, it) }
+            prefs[KEY_DEFAULT_NAG_INTERVAL]?.let { editor.putInt(FAST_KEY_DEFAULT_NAG_INTERVAL, it) }
+            prefs[KEY_DEFAULT_NAG_MAX_COUNT]?.let { editor.putInt(FAST_KEY_DEFAULT_NAG_MAX_COUNT, it) }
+            prefs[KEY_DEFAULT_CALENDAR_MODE]?.let { editor.putString(FAST_KEY_DEFAULT_CALENDAR_MODE, it) }
+            prefs[KEY_QUICK_ADD_DEFAULT_PRESET]?.let { editor.putString(FAST_KEY_QUICK_ADD_PRESET, it) }
+            editor.putString(FAST_KEY_LOCKSCREEN_PRIVACY, normalizeLockscreenPrivacy(prefs[KEY_LOCKSCREEN_PRIVACY_MODE]))
+            prefs[KEY_TIMER_DEFAULT_ACK_MODE]?.let { editor.putString(FAST_KEY_TIMER_DEFAULT_ACK, it) }
+            editor.putBoolean(FAST_KEY_CONFIRM_NO_ALARM_CLOCK, prefs[KEY_CONFIRM_NO_ALARM_CLOCK] ?: false)
+            editor.apply()
+        }
+    }
 
     val deviceName: String
         get() = Build.MODEL.ifBlank { "Android" }
@@ -109,13 +173,16 @@ class DevicePreferencesRepository @Inject constructor(
     suspend fun getLockscreenPrivacyMode(): String = lockscreenPrivacyModeFlow.first()
 
     suspend fun setLockscreenPrivacyMode(mode: String) {
+        val normalized = normalizeLockscreenPrivacy(mode)
+        runCatching { fastPrefs.edit().putString(FAST_KEY_LOCKSCREEN_PRIVACY, normalized).apply() }
         dataStore.edit { prefs ->
-            prefs[KEY_LOCKSCREEN_PRIVACY_MODE] = normalizeLockscreenPrivacy(mode)
+            prefs[KEY_LOCKSCREEN_PRIVACY_MODE] = normalized
         }
     }
 
     val hyperIslandEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_HYPER_ISLAND_ENABLED] ?: true // Decision D8: experimental default ON
+        // v1.2 N2-05: Default OFF because standard Android 16+ Promoted Live Update works cleanly on HyperOS
+        prefs[KEY_HYPER_ISLAND_ENABLED] ?: false
     }
 
     suspend fun isHyperIslandEnabled(): Boolean = hyperIslandEnabledFlow.first()
@@ -157,6 +224,7 @@ class DevicePreferencesRepository @Inject constructor(
     suspend fun getQuickAddDefaultPreset(): String = quickAddDefaultPresetFlow.first()
 
     suspend fun setQuickAddDefaultPreset(preset: String) {
+        runCatching { fastPrefs.edit().putString(FAST_KEY_QUICK_ADD_PRESET, preset).apply() }
         dataStore.edit { prefs ->
             prefs[KEY_QUICK_ADD_DEFAULT_PRESET] = preset
         }
@@ -206,6 +274,38 @@ class DevicePreferencesRepository @Inject constructor(
 
     suspend fun setTodayWidgetShowInbox(show: Boolean) {
         dataStore.edit { prefs -> prefs[KEY_TODAY_WIDGET_SHOW_INBOX] = show }
+    }
+
+    fun timerWidgetSelectedTemplateIdsFlow(appWidgetId: Int): Flow<List<String>> = dataStore.data.map { prefs ->
+        val perWidgetKey = stringPreferencesKey("${KEY_TIMER_WIDGET_PREFIX}$appWidgetId")
+        val raw = prefs[perWidgetKey] ?: prefs[KEY_TIMER_WIDGET_TEMPLATE_IDS_JSON]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { TodoJson.json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun getTimerWidgetSelectedTemplateIds(appWidgetId: Int): List<String> =
+        timerWidgetSelectedTemplateIdsFlow(appWidgetId).first()
+
+    suspend fun setTimerWidgetSelectedTemplateIds(appWidgetId: Int, ids: List<String>) {
+        val encoded = TodoJson.json.encodeToString(ids.distinct())
+        dataStore.edit { prefs ->
+            if (appWidgetId == android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                prefs[KEY_TIMER_WIDGET_TEMPLATE_IDS_JSON] = encoded
+            } else {
+                // W2-09: Isolate per-appWidgetId selection; never overwrite global fallback for other widgets.
+                val perWidgetKey = stringPreferencesKey("${KEY_TIMER_WIDGET_PREFIX}$appWidgetId")
+                prefs[perWidgetKey] = encoded
+            }
+        }
+    }
+
+    suspend fun clearTimerWidgetSelectedTemplateIds(appWidgetId: Int) {
+        if (appWidgetId == android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val perWidgetKey = stringPreferencesKey("${KEY_TIMER_WIDGET_PREFIX}$appWidgetId")
+        dataStore.edit { prefs -> prefs.remove(perWidgetKey) }
     }
 
     val timerWidgetSelectedTemplateIdsFlow: Flow<List<String>> = dataStore.data.map { prefs ->
@@ -335,27 +435,127 @@ class DevicePreferencesRepository @Inject constructor(
         defaultReminderSettingsFlow.first()
 
     suspend fun setDefaultAckMode(mode: AckMode) {
+        runCatching { fastPrefs.edit().putString(FAST_KEY_DEFAULT_ACK_MODE, mode.wireName).apply() }
         dataStore.edit { prefs ->
             prefs[KEY_DEFAULT_ACK_MODE] = mode.wireName
         }
     }
 
     suspend fun setDefaultNagIntervalMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 180)
+        runCatching { fastPrefs.edit().putInt(FAST_KEY_DEFAULT_NAG_INTERVAL, clamped).apply() }
         dataStore.edit { prefs ->
-            prefs[KEY_DEFAULT_NAG_INTERVAL] = minutes.coerceIn(1, 180)
+            prefs[KEY_DEFAULT_NAG_INTERVAL] = clamped
         }
     }
 
     suspend fun setDefaultNagMaxCount(maxCount: Int) {
+        val clamped = maxCount.coerceIn(0, 30)
+        runCatching { fastPrefs.edit().putInt(FAST_KEY_DEFAULT_NAG_MAX_COUNT, clamped).apply() }
         dataStore.edit { prefs ->
-            prefs[KEY_DEFAULT_NAG_MAX_COUNT] = maxCount.coerceIn(0, 30)
+            prefs[KEY_DEFAULT_NAG_MAX_COUNT] = clamped
         }
     }
 
     suspend fun setDefaultCalendarMode(mode: CalendarMode) {
+        runCatching { fastPrefs.edit().putString(FAST_KEY_DEFAULT_CALENDAR_MODE, mode.wireName).apply() }
         dataStore.edit { prefs ->
             prefs[KEY_DEFAULT_CALENDAR_MODE] = mode.wireName
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // v1.2 System DND Strategy, Alarm Ringtone & Timer Default Preferences
+    // -------------------------------------------------------------------------
+
+    val timerDefaultAckModeFlow: Flow<AckMode> = dataStore.data.map { prefs ->
+        prefs[KEY_TIMER_DEFAULT_ACK_MODE]?.let {
+            runCatching { AckMode.fromWireName(it) }.getOrNull()
+        } ?: AckMode.CONFIRM
+    }
+
+    suspend fun getTimerDefaultAckMode(): AckMode = timerDefaultAckModeFlow.first()
+
+    suspend fun setTimerDefaultAckMode(mode: AckMode) {
+        runCatching { fastPrefs.edit().putString(FAST_KEY_TIMER_DEFAULT_ACK, mode.wireName).apply() }
+        dataStore.edit { prefs ->
+            prefs[KEY_TIMER_DEFAULT_ACK_MODE] = mode.wireName
+        }
+    }
+
+    val alarmRingtoneUriFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_ALARM_RINGTONE_URI]?.ifBlank { null }
+    }
+
+    suspend fun getAlarmRingtoneUri(): String? = alarmRingtoneUriFlow.first()
+
+    suspend fun setAlarmRingtoneUri(uri: String?) {
+        dataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) {
+                prefs.remove(KEY_ALARM_RINGTONE_URI)
+            } else {
+                prefs[KEY_ALARM_RINGTONE_URI] = uri.trim()
+            }
+        }
+    }
+
+    val dndStrategySettingsFlow: Flow<DndStrategySettings> = dataStore.data.map { prefs ->
+        val rawThrottle = prefs[KEY_DND_CONFIRM_THROTTLE_MINUTES]
+            ?: DndStrategySettings.DEFAULT_CONFIRM_THROTTLE_MINUTES
+        DndStrategySettings(
+            strategy = DndStrategy.fromWireName(prefs[KEY_DND_STRATEGY]),
+            confirmMode = DndConfirmMode.fromWireName(prefs[KEY_DND_CONFIRM_MODE]),
+            confirmThrottleMinutes = if (rawThrottle <= 0) 0 else rawThrottle.coerceIn(5, 120),
+            timerDoneMode = DndTimerDoneMode.fromWireName(prefs[KEY_DND_TIMER_DONE_MODE]),
+            digestOnDndEndEnabled = prefs[KEY_DND_DIGEST_ENABLED] ?: true,
+            confirmNoAlarmClock = prefs[KEY_CONFIRM_NO_ALARM_CLOCK] ?: false,
+        )
+    }
+
+    suspend fun getDndStrategySettings(): DndStrategySettings = dndStrategySettingsFlow.first()
+
+    suspend fun setDndStrategy(strategy: DndStrategy) {
+        dataStore.edit { prefs -> prefs[KEY_DND_STRATEGY] = strategy.wireName }
+    }
+
+    suspend fun setDndConfirmMode(mode: DndConfirmMode) {
+        dataStore.edit { prefs -> prefs[KEY_DND_CONFIRM_MODE] = mode.wireName }
+    }
+
+    suspend fun setDndConfirmThrottleMinutes(minutes: Int) {
+        val normalized = if (minutes <= 0) 0 else minutes.coerceIn(5, 120)
+        dataStore.edit { prefs -> prefs[KEY_DND_CONFIRM_THROTTLE_MINUTES] = normalized }
+    }
+
+    suspend fun setDndTimerDoneMode(mode: DndTimerDoneMode) {
+        dataStore.edit { prefs -> prefs[KEY_DND_TIMER_DONE_MODE] = mode.wireName }
+    }
+
+    suspend fun setDndDigestEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_DND_DIGEST_ENABLED] = enabled }
+    }
+
+    suspend fun setConfirmNoAlarmClock(noAlarmClock: Boolean) {
+        runCatching { fastPrefs.edit().putBoolean(FAST_KEY_CONFIRM_NO_ALARM_CLOCK, noAlarmClock).apply() }
+        dataStore.edit { prefs -> prefs[KEY_CONFIRM_NO_ALARM_CLOCK] = noAlarmClock }
+    }
+
+    val dndBannerDismissedDateIsoFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_DND_BANNER_DISMISSED_DATE_ISO]?.ifBlank { null }
+    }
+
+    suspend fun setDndBannerDismissedDateIso(dateIso: String) {
+        dataStore.edit { prefs -> prefs[KEY_DND_BANNER_DISMISSED_DATE_ISO] = dateIso.trim() }
+    }
+
+    val dndContinuousStartMsFlow: Flow<Long> = dataStore.data.map { prefs ->
+        prefs[KEY_DND_CONTINUOUS_START_MS] ?: 0L
+    }
+
+    suspend fun getDndContinuousStartMs(): Long = dndContinuousStartMsFlow.first()
+
+    suspend fun setDndContinuousStartMs(startMs: Long) {
+        dataStore.edit { prefs -> prefs[KEY_DND_CONTINUOUS_START_MS] = startMs }
     }
 
     // -------------------------------------------------------------------------
@@ -608,6 +808,7 @@ class DevicePreferencesRepository @Inject constructor(
 
         const val LOCKSCREEN_PRIVACY_PUBLIC = "public"
         const val LOCKSCREEN_PRIVACY_PRIVATE = "private"
+        const val LOCKSCREEN_PRIVACY_SECRET = "secret"
 
         const val QUICK_ADD_PRESET_IN_10_MIN = "in_10_min"
         const val QUICK_ADD_PRESET_IN_1_HOUR = "in_1_hour"
@@ -629,6 +830,15 @@ class DevicePreferencesRepository @Inject constructor(
 
         private const val FAST_PREFS_NAME = "todo_fast_boot_prefs"
         private const val FAST_KEY_THEME_MODE = "theme_mode"
+        private const val FAST_KEY_DEFAULT_ACK_MODE = "default_ack_mode"
+        private const val FAST_KEY_DEFAULT_NAG_INTERVAL = "default_nag_interval"
+        private const val FAST_KEY_DEFAULT_NAG_MAX_COUNT = "default_nag_max_count"
+        private const val FAST_KEY_DEFAULT_CALENDAR_MODE = "default_calendar_mode"
+        private const val FAST_KEY_QUICK_ADD_PRESET = "quick_add_preset"
+        private const val FAST_KEY_LOCKSCREEN_PRIVACY = "lockscreen_privacy"
+        private const val FAST_KEY_TIMER_DEFAULT_ACK = "timer_default_ack"
+        private const val FAST_KEY_CONFIRM_NO_ALARM_CLOCK = "confirm_no_alarm_clock"
+        private const val KEY_TIMER_WIDGET_PREFIX = "timer_widget_template_ids_json_"
 
         fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
             THEME_MODE_LIGHT -> THEME_MODE_LIGHT
@@ -638,6 +848,7 @@ class DevicePreferencesRepository @Inject constructor(
 
         fun normalizeLockscreenPrivacy(raw: String?): String = when (raw?.trim()?.lowercase()) {
             LOCKSCREEN_PRIVACY_PRIVATE -> LOCKSCREEN_PRIVACY_PRIVATE
+            LOCKSCREEN_PRIVACY_SECRET -> LOCKSCREEN_PRIVACY_SECRET
             else -> LOCKSCREEN_PRIVACY_PUBLIC
         }
 
@@ -688,5 +899,15 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_LAST_LIVE_UPDATE_PROMOTED = booleanPreferencesKey("last_live_update_promoted")
         private val KEY_LAST_LIVE_UPDATE_DETAIL = stringPreferencesKey("last_live_update_detail")
         private val KEY_DEVELOPER_OPTIONS_ENABLED = booleanPreferencesKey("developer_options_enabled")
+        private val KEY_TIMER_DEFAULT_ACK_MODE = stringPreferencesKey("timer_default_ack_mode")
+        private val KEY_ALARM_RINGTONE_URI = stringPreferencesKey("alarm_ringtone_uri")
+        private val KEY_DND_STRATEGY = stringPreferencesKey("dnd_strategy")
+        private val KEY_DND_CONFIRM_MODE = stringPreferencesKey("dnd_confirm_mode")
+        private val KEY_DND_CONFIRM_THROTTLE_MINUTES = intPreferencesKey("dnd_confirm_throttle_minutes")
+        private val KEY_DND_TIMER_DONE_MODE = stringPreferencesKey("dnd_timer_done_mode")
+        private val KEY_DND_DIGEST_ENABLED = booleanPreferencesKey("dnd_digest_enabled")
+        private val KEY_CONFIRM_NO_ALARM_CLOCK = booleanPreferencesKey("confirm_no_alarm_clock")
+        private val KEY_DND_BANNER_DISMISSED_DATE_ISO = stringPreferencesKey("dnd_banner_dismissed_date_iso")
+        private val KEY_DND_CONTINUOUS_START_MS = longPreferencesKey("dnd_continuous_start_ms")
     }
 }

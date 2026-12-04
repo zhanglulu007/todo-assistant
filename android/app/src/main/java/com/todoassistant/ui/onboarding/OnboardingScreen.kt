@@ -138,6 +138,11 @@ fun OnboardingScreen(
     val notifGranted = report.items.firstOrNull { it.id == ReliabilityCheckId.NOTIFICATIONS }?.status == ReliabilityStatus.READY
     val fullScreenReady = report.items.firstOrNull { it.id == ReliabilityCheckId.FULL_SCREEN_AND_ALARM }?.status == ReliabilityStatus.READY
     val batteryReady = report.items.firstOrNull { it.id == ReliabilityCheckId.BATTERY_OPTIMIZATION }?.status == ReliabilityStatus.READY
+    val hyperLockAndPopupItem = report.items.firstOrNull { it.id == ReliabilityCheckId.HYPEROS_LOCKSCREEN_AND_POPUP }
+    val hyperLockAndPopupReady = hyperLockAndPopupItem?.status == ReliabilityStatus.READY
+    val hyperAutoStartItem = report.items.firstOrNull { it.id == ReliabilityCheckId.HYPEROS_AUTOSTART }
+    val hyperAutoStartReady = hyperAutoStartItem?.status == ReliabilityStatus.READY
+    val needsManualKeepAliveCheck = hyperAutoStartItem?.supportsManualConfirm == true
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refresh()
@@ -316,7 +321,7 @@ fun OnboardingScreen(
                             OnboardingPermissionActionRow(
                                 title = "锁屏显示与后台弹出界面",
                                 subtitle = "HyperOS 需在权限管理中同时勾选这两项",
-                                ready = false,
+                                ready = hyperLockAndPopupReady,
                                 actionLabel = "去权限页",
                                 onOpen = {
                                     runCatching {
@@ -357,7 +362,7 @@ fun OnboardingScreen(
                             OnboardingPermissionActionRow(
                                 title = "允许自启动",
                                 subtitle = "开机或被系统清理后自动恢复闹钟",
-                                ready = keepAliveChecked,
+                                ready = hyperAutoStartReady || keepAliveChecked,
                                 actionLabel = "去开启",
                                 onOpen = {
                                     runCatching {
@@ -365,21 +370,23 @@ fun OnboardingScreen(
                                     }
                                 },
                             )
-                            IosGroupedCard(contentPadding = PaddingValues(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(
-                                        checked = keepAliveChecked,
-                                        onCheckedChange = { checked ->
-                                            keepAliveChecked = checked
-                                            haptics.confirm()
-                                            viewModel.setKeepAliveConfirmed(checked)
-                                        },
-                                    )
-                                    Text(
-                                        text = "我已完成自启动与最近任务锁定设置",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textPrimary,
-                                    )
+                            if (needsManualKeepAliveCheck) {
+                                IosGroupedCard(contentPadding = PaddingValues(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = keepAliveChecked,
+                                            onCheckedChange = { checked ->
+                                                keepAliveChecked = checked
+                                                haptics.confirm()
+                                                viewModel.setKeepAliveConfirmed(checked)
+                                            },
+                                        )
+                                        Text(
+                                            text = "我已完成自启动与最近任务锁定设置",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textPrimary,
+                                        )
+                                    }
                                 }
                             }
                         }

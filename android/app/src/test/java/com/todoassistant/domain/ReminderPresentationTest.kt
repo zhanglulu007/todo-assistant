@@ -149,4 +149,47 @@ class ReminderPresentationTest {
             seenKinds,
         )
     }
+
+    @Test
+    fun `indicatorAccent unifies cross-surface checkbox ring semantics (V2-16)`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val nowMs = isoToMs("2026-12-02T14:00:00+08:00")
+        val futureMs = isoToMs("2026-12-02T19:00:00+08:00")
+        val pastDayMs = isoToMs("2026-12-01T18:00:00+08:00")
+
+        // 1. Future ALARM -> DANGER red ring across Today/Plan/Detail/Widget (V2-16)
+        val futureAlarmTask = Task(id = "t1", title = "强提醒任务", triggerType = TriggerType.ONCE, ackMode = AckMode.ALARM, dueAtMs = futureMs)
+        val futureAlarmOcc = Occurrence(id = "o1", taskId = "t1", scheduledAtMs = futureMs, state = OccurrenceState.PENDING)
+        assertEquals(PresentationAccent.DANGER, ReminderPresentation.of(futureAlarmOcc, futureAlarmTask, nowMs, zone).indicatorAccent)
+
+        // 2. Future NOTIFY -> ACCENT
+        val futureNotifyTask = Task(id = "t2", title = "普通任务", triggerType = TriggerType.ONCE, ackMode = AckMode.NOTIFY, dueAtMs = futureMs)
+        val futureNotifyOcc = Occurrence(id = "o2", taskId = "t2", scheduledAtMs = futureMs, state = OccurrenceState.PENDING)
+        assertEquals(PresentationAccent.ACCENT, ReminderPresentation.of(futureNotifyOcc, futureNotifyTask, nowMs, zone).indicatorAccent)
+
+        // 3. Delivered NOTIFY -> NEUTRAL
+        val deliveredOcc = Occurrence(id = "o3", taskId = "t2", scheduledAtMs = isoToMs("2026-12-02T10:00:00+08:00"), state = OccurrenceState.FIRED)
+        assertEquals(PresentationAccent.NEUTRAL, ReminderPresentation.of(deliveredOcc, futureNotifyTask, nowMs, zone).indicatorAccent)
+
+        // 4. Overdue CONFIRM -> DANGER; Overdue NOTIFY -> NEUTRAL (D11)
+        val overdueConfirmTask = Task(id = "t3", title = "需确认逾期", triggerType = TriggerType.ONCE, ackMode = AckMode.CONFIRM, dueAtMs = pastDayMs)
+        val overdueConfirmOcc = Occurrence(id = "o4", taskId = "t3", scheduledAtMs = pastDayMs, state = OccurrenceState.PENDING)
+        assertEquals(PresentationAccent.DANGER, ReminderPresentation.of(overdueConfirmOcc, overdueConfirmTask, nowMs, zone).indicatorAccent)
+
+        val overdueNotifyOcc = Occurrence(id = "o5", taskId = "t2", scheduledAtMs = pastDayMs, state = OccurrenceState.PENDING)
+        assertEquals(PresentationAccent.NEUTRAL, ReminderPresentation.of(overdueNotifyOcc, futureNotifyTask, nowMs, zone).indicatorAccent)
+
+        // 5. Running timer -> WARNING; Overtime timer -> DANGER
+        val timerTask = Task(id = "t4", title = "煮面", triggerType = TriggerType.TIMER, ackMode = AckMode.CONFIRM, timerMinutes = 10)
+        val runningTimer = Occurrence(id = "o6", taskId = "t4", scheduledAtMs = nowMs + 5 * 60_000L, state = OccurrenceState.PENDING)
+        val overtimeTimer = Occurrence(id = "o7", taskId = "t4", scheduledAtMs = nowMs - 2 * 60_000L, state = OccurrenceState.FIRED)
+        assertEquals(PresentationAccent.WARNING, ReminderPresentation.of(runningTimer, timerTask, nowMs, zone).indicatorAccent)
+        assertEquals(PresentationAccent.DANGER, ReminderPresentation.of(overtimeTimer, timerTask, nowMs, zone).indicatorAccent)
+
+        // 6. Done -> SUCCESS; Skipped -> NEUTRAL
+        val doneOcc = Occurrence(id = "o8", taskId = "t2", scheduledAtMs = futureMs, state = OccurrenceState.DONE, completedAtMs = nowMs)
+        val skippedOcc = Occurrence(id = "o9", taskId = "t2", scheduledAtMs = futureMs, state = OccurrenceState.SKIPPED, completedAtMs = nowMs)
+        assertEquals(PresentationAccent.SUCCESS, ReminderPresentation.of(doneOcc, futureNotifyTask, nowMs, zone).indicatorAccent)
+        assertEquals(PresentationAccent.NEUTRAL, ReminderPresentation.of(skippedOcc, futureNotifyTask, nowMs, zone).indicatorAccent)
+    }
 }

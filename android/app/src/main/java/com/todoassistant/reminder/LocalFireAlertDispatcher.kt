@@ -3,6 +3,8 @@ package com.todoassistant.reminder
 import android.content.Context
 import android.util.Log
 import com.todoassistant.data.FireProcessingResult
+import com.todoassistant.data.local.DndSilencedLogDao
+import com.todoassistant.data.local.DndSilencedLogEntity
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.Occurrence
@@ -10,6 +12,11 @@ import com.todoassistant.domain.QuietHoursEngine
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TriggerType
 import com.todoassistant.domain.presentation.ReminderPresentation
+import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.reminder.delivery.AlertLevel
+import com.todoassistant.reminder.delivery.DeliveryPlanner
+import com.todoassistant.reminder.delivery.DeliveryTriggerKind
+import com.todoassistant.reminder.notify.ReminderHapticsPlayer
 import com.todoassistant.reminder.notify.ReminderNotifier
 import com.todoassistant.reminder.notify.TimerNotifier
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,17 +29,17 @@ import javax.inject.Singleton
  * Single deduplicated local alert dispatcher shared by [OccurrenceAlarmReceiver] and
  * peer-fired sync convergence ([com.todoassistant.platform.SystemIntegrationCoordinator]).
  *
- * Ensures that:
- * 1. When Windows PC fires slightly ahead due to LAN clock skew and syncs `FIRED` to Android,
- *    the phone STILL alerts locally (notification / strong alarm / timer overtime) instead of
- *    silently suppressing the reminder.
- * 2. Local primary alarm, +30s backup alarm, and WebSocket/quick-check sync never double-alert
- *    for the same `(occurrenceId, nagCount, lastFiredAtMs, leadMinutes)` firing event.
+ * v1.2 (T-B2): Routes every fire through [SystemDndMonitor] + [DeliveryPlanner], applying
+ * system DND tiered routing, 30-minute vibration throttling via [ReminderHapticsPlayer],
+ * and [DndSilencedLogDao] recording without ever mutating business `nextFireAtMs`.
  */
 @Singleton
 class LocalFireAlertDispatcher @Inject constructor(
     @ApplicationContext private val context: Context,
     private val preferencesRepository: DevicePreferencesRepository,
+    private val systemDndMonitor: SystemDndMonitor,
+    private val reminderHapticsPlayer: ReminderHapticsPlayer,
+    private val dndSilencedLogDao: DndSilencedLogDao,
     private val reminderNotifier: ReminderNotifier,
     private val timerNotifier: TimerNotifier,
 ) {
@@ -198,6 +205,7 @@ class LocalFireAlertDispatcher @Inject constructor(
         when {
             transitionedToMissed -> {
                 AlarmRingerService.dismissOccurrence(context.applicationContext, occurrence.id)
+                reminderHapticsPlayer.clearOccurrence(occurrence.id)
                 if (task.triggerType == TriggerType.TIMER) {
                     timerNotifier.sync(firedAtMs)
                 } else {
@@ -210,38 +218,80 @@ class LocalFireAlertDispatcher @Inject constructor(
             }
 
             autoCompleted -> {
+                val dnd = systemDndMonitor.readSnapshot(firedAtMs)
+                val dndSettings = preferencesRepository.getDndStrategySettings()
+                val plan = DeliveryPlanner.plan(
+                    kind = DeliveryTriggerKind.TIMER_AUTO_DONE_NOTIFY,
+                    ackMode = task.ackMode,
+                    appQuietHoursSuppressed = suppressedByQuietHours,
+                    dnd = dnd,
+                    settings = dndSettings,
+                    nowMs = firedAtMs,
+                )
+                logDeliveryPlan(occurrence.id, source, task.ackMode, DeliveryTriggerKind.TIMER_AUTO_DONE_NOTIFY, dnd, plan)
+                if (plan.countInDndDigest) {
+                    runCatching {
+                        dndSilencedLogDao.upsert(
+                            DndSilencedLogEntity(
+                                occurrenceId = occurrence.id,
+                                taskId = task.id,
+                                title = "${task.title} · 已结束",
+                                ackMode = task.ackMode.wireName,
+                                silencedAtMs = firedAtMs,
+                                needsConfirmation = false,
+                            ),
+                        )
+                    }
+                }
                 timerNotifier.showTimerAutoCompleted(
                     occurrence = occurrence,
                     task = task,
                     completedAtMs = firedAtMs,
-                    silentQuietDelivery = suppressedByQuietHours,
+                    silentQuietDelivery = suppressedByQuietHours || plan.alertLevel == AlertLevel.SILENT,
+                    mergeIntoNotifiedDigest = plan.mergeIntoNotifiedDigest,
                 )
                 timerNotifier.sync(firedAtMs)
             }
 
             shouldNotify -> {
-                val isStrongAlarm = task.ackMode == AckMode.ALARM && !isLeadReminder
-                Log.i(
-                    AlarmConstants.PROD_LOG_TAG,
-                    "OCC_ALERT_DELIVER occId=${occurrence.id} source=$source ack=${task.ackMode.wireName} " +
-                        "quiet=$suppressedByQuietHours strong=$isStrongAlarm nag=${occurrence.nagCount} lead=$firedLeadMinutes",
+                val triggerKind = resolveTriggerKind(
+                    task = task,
+                    isLeadReminder = isLeadReminder,
+                    nagCount = occurrence.nagCount,
                 )
-                when {
-                    suppressedByQuietHours -> {
-                        if (task.triggerType == TriggerType.TIMER) {
-                            timerNotifier.sync(firedAtMs, alertOccurrenceId = null)
-                        }
-                        reminderNotifier.showReminder(
-                            occurrence = occurrence,
-                            task = task,
-                            firedAtMs = firedAtMs,
-                            isLeadReminder = isLeadReminder,
-                            firedLeadMinutes = firedLeadMinutes,
-                            silentQuietDelivery = true,
+                val dnd = systemDndMonitor.readSnapshot(firedAtMs)
+                val dndSettings = preferencesRepository.getDndStrategySettings()
+                val lastDndAlertAt = reminderHapticsPlayer.getLastDndAlertAtMs(occurrence.id)
+                val plan = DeliveryPlanner.plan(
+                    kind = triggerKind,
+                    ackMode = task.ackMode,
+                    appQuietHoursSuppressed = suppressedByQuietHours,
+                    dnd = dnd,
+                    settings = dndSettings,
+                    nowMs = firedAtMs,
+                    nagCount = occurrence.nagCount.coerceAtLeast(1),
+                    nagMaxCount = task.nagPolicy.maxCount,
+                    lastDndVibrateAtMs = lastDndAlertAt,
+                )
+                logDeliveryPlan(occurrence.id, source, task.ackMode, triggerKind, dnd, plan)
+
+                if (plan.countInDndDigest) {
+                    runCatching {
+                        dndSilencedLogDao.upsert(
+                            DndSilencedLogEntity(
+                                occurrenceId = occurrence.id,
+                                taskId = task.id,
+                                title = task.title,
+                                ackMode = task.ackMode.wireName,
+                                silencedAtMs = firedAtMs,
+                                needsConfirmation = task.ackMode == AckMode.CONFIRM || task.ackMode == AckMode.ALARM,
+                            ),
                         )
                     }
+                }
 
-                    isStrongAlarm -> {
+                when {
+                    plan.useRingerService -> {
                         val model = ReminderPresentation.of(
                             occurrence = occurrence,
                             task = task,
@@ -254,6 +304,10 @@ class LocalFireAlertDispatcher @Inject constructor(
                             title = task.title,
                             subtitle = model.subtitle,
                             firedAtMs = firedAtMs,
+                            silentOnly = plan.alertLevel == AlertLevel.SILENT,
+                            vibrateWhenSilent = plan.alertLevel == AlertLevel.SILENT && !plan.suppressChannelSound,
+                            useFullScreen = plan.useFullScreen,
+                            subTextBadge = plan.subTextBadge,
                         )
                         if (task.triggerType == TriggerType.TIMER) {
                             timerNotifier.sync(firedAtMs, alertOccurrenceId = null)
@@ -261,7 +315,18 @@ class LocalFireAlertDispatcher @Inject constructor(
                     }
 
                     task.triggerType == TriggerType.TIMER -> {
-                        timerNotifier.sync(firedAtMs, alertOccurrenceId = occurrence.id)
+                        val suppressSound = plan.alertLevel != AlertLevel.SOUND_AND_VIBRATE
+                        timerNotifier.sync(
+                            nowMs = firedAtMs,
+                            alertOccurrenceId = if (suppressSound) null else occurrence.id,
+                            suppressAlertSound = suppressSound,
+                            overtimeDeliveryPlan = plan,
+                        )
+                        if (plan.alertLevel == AlertLevel.VIBRATE_PULSE_ONLY) {
+                            if (reminderHapticsPlayer.playGentleConfirmPulse()) {
+                                reminderHapticsPlayer.recordDndAlert(occurrence.id, firedAtMs)
+                            }
+                        }
                     }
 
                     else -> {
@@ -271,13 +336,56 @@ class LocalFireAlertDispatcher @Inject constructor(
                             firedAtMs = firedAtMs,
                             isLeadReminder = isLeadReminder,
                             firedLeadMinutes = firedLeadMinutes,
-                            silentQuietDelivery = false,
+                            silentQuietDelivery = suppressedByQuietHours,
+                            deliveryPlan = plan,
                         )
+                        if (plan.alertLevel == AlertLevel.VIBRATE_PULSE_ONLY) {
+                            if (reminderHapticsPlayer.playGentleConfirmPulse()) {
+                                reminderHapticsPlayer.recordDndAlert(occurrence.id, firedAtMs)
+                            }
+                        }
                     }
                 }
             }
         }
         return true
+    }
+
+    private fun resolveTriggerKind(
+        task: Task,
+        isLeadReminder: Boolean,
+        nagCount: Int,
+    ): DeliveryTriggerKind = when {
+        isLeadReminder -> DeliveryTriggerKind.DEADLINE_LEAD
+        task.triggerType == TriggerType.TIMER -> {
+            if (task.ackMode == AckMode.ALARM) {
+                DeliveryTriggerKind.TIMER_DONE_ALARM
+            } else {
+                DeliveryTriggerKind.TIMER_DONE_CONFIRM
+            }
+        }
+        task.ackMode == AckMode.ALARM -> DeliveryTriggerKind.ALARM_MAIN
+        task.ackMode == AckMode.CONFIRM -> {
+            if (nagCount <= 1) DeliveryTriggerKind.CONFIRM_MAIN else DeliveryTriggerKind.CONFIRM_NAG
+        }
+        else -> DeliveryTriggerKind.NORMAL_NOTIFY
+    }
+
+    private fun logDeliveryPlan(
+        occurrenceId: String,
+        source: String,
+        ackMode: AckMode,
+        kind: DeliveryTriggerKind,
+        dnd: com.todoassistant.platform.dnd.DndSnapshot,
+        plan: com.todoassistant.reminder.delivery.DeliveryPlan,
+    ) {
+        Log.i(
+            AlarmConstants.PROD_LOG_TAG,
+            "OCC_DELIVERY_PLAN occId=$occurrenceId source=$source ack=${ackMode.wireName} kind=$kind " +
+                "dnd=${dnd.active}/${dnd.filter} ringer=${dnd.ringerMode} alarmVol=${dnd.alarmStreamVolume} " +
+                "level=${plan.alertLevel} ch=${plan.channelId} digest=${plan.mergeIntoNotifiedDigest} " +
+                "ringerSvc=${plan.useRingerService} dndLog=${plan.countInDndDigest} reason=${plan.reason}",
+        )
     }
 
     companion object {

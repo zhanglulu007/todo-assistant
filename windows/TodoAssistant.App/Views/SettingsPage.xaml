@@ -15,7 +15,7 @@
             <StackPanel Spacing="5">
                 <TextBlock Text="设置" Style="{StaticResource IosPageTitleStyle}" />
                 <TextBlock
-                    Text="外观主题、提醒偏好、免打扰、智能助手与局域网同步"
+                    Text="外观主题、提醒偏好、夜间静默、智能助手与局域网同步"
                     Style="{StaticResource IosBodySecondaryStyle}" />
             </StackPanel>
 
@@ -138,9 +138,9 @@
                 </Border>
             </StackPanel>
 
-            <!-- SECTION 2: 默认提醒与免打扰 -->
+            <!-- SECTION 2: 默认提醒与夜间静默 -->
             <StackPanel Spacing="8">
-                <TextBlock Text="提醒策略与免打扰" Style="{StaticResource IosSectionHeaderStyle}" />
+                <TextBlock Text="提醒策略与夜间静默" Style="{StaticResource IosSectionHeaderStyle}" />
                 <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
                     <StackPanel Spacing="16">
 
@@ -212,7 +212,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="夜间 / 免打扰时段" FontWeight="SemiBold" FontSize="14.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                    <TextBlock Text="夜间静默时段" FontWeight="SemiBold" FontSize="14.5" Foreground="{ThemeResource TextPrimaryBrush}" />
                                     <TextBlock
                                         Text="{x:Bind ViewModel.QuietHoursWindowSummary, Mode=OneWay}"
                                         Style="{StaticResource IosCaptionStyle}"
@@ -261,7 +261,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="允许强提醒穿透免打扰" FontWeight="SemiBold" FontSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                        <TextBlock Text="允许强提醒穿透夜间静默" FontWeight="SemiBold" FontSize="13.5" Foreground="{ThemeResource TextPrimaryBrush}" />
                                         <TextBlock
                                             Text="强提醒待办到期仍正常响铃（截止日提前提醒不穿透）"
                                             Style="{StaticResource IosCaptionStyle}"

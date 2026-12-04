@@ -4,7 +4,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- W2-05: Checklist lines + corner plus so the Quick Add tile is unmistakable in Control Center -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+        android:pathData="M4,6h10v2H4V6zM4,11h10v2H4v-2zM4,16h6v2H4v-2zM18,13h-2v3h-3v2h3v3h2v-3h3v-2h-3v-3z" />
 </vector>

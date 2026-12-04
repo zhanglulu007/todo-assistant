@@ -333,12 +333,14 @@ fun TaskEditorScreen(
                             Text("倒计时时长", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                             IosNumericStepper(
                                 textValue = state.timerMinutesText,
-                                onTextChange = { raw ->
-                                    raw.toIntOrNull()?.let { viewModel.updateTimerMinutes(it) }
-                                },
-                                onDecrement = { viewModel.updateTimerMinutes(state.timerMinutes - 5) },
-                                onIncrement = { viewModel.updateTimerMinutes(state.timerMinutes + 5) },
+                                onTextChange = viewModel::updateTimerMinutesText,
+                                onDecrement = { viewModel.updateTimerMinutes(state.timerMinutes - 1) },
+                                onIncrement = { viewModel.updateTimerMinutes(state.timerMinutes + 1) },
+                                onLongDecrement = { viewModel.updateTimerMinutes(state.timerMinutes - 5) },
+                                onLongIncrement = { viewModel.updateTimerMinutes(state.timerMinutes + 5) },
                                 unitLabel = "分钟",
+                                decrementEnabled = state.timerMinutes > 1,
+                                incrementEnabled = state.timerMinutes < 1440,
                             )
                         }
                     }
@@ -597,7 +599,10 @@ fun TaskEditorScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     val alertText = when (state.ackMode) {
                                         AckMode.NOTIFY -> "仅通知"
-                                        AckMode.CONFIRM -> "需确认 · 每 ${state.nagIntervalMinutes} 分 · ${state.nagMaxCount} 次"
+                                        AckMode.CONFIRM -> {
+                                            val countPart = if (state.nagMaxCount == 0) "不限次数" else "${state.nagMaxCount} 次"
+                                            "需确认 · 每 ${state.nagIntervalMinutes} 分 · $countPart"
+                                        }
                                         AckMode.ALARM -> "强提醒 · 每 ${state.nagIntervalMinutes} 分"
                                     }
                                     Text(text = alertText, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
@@ -1061,7 +1066,7 @@ private fun RepeatConfigSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier
@@ -1266,7 +1271,7 @@ private fun AlertConfigSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier
@@ -1420,7 +1425,7 @@ private fun TagPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier

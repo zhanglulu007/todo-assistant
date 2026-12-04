@@ -64,16 +64,16 @@ class TimerViewModel @Inject constructor(
 
     val uiState: StateFlow<TimerUiState> = combine(
         todoRepository.observeTimerWidgetSnapshot(),
-        preferencesRepository.defaultReminderSettingsFlow,
+        preferencesRepository.timerDefaultAckModeFlow,
         preferencesRepository.tileDefaultTimerTemplateIdFlow,
-    ) { snap, defaults, tileDefaultId ->
+    ) { snap, timerDefaultAck, tileDefaultId ->
         TimerUiState(
             isLoaded = true,
             activeTimers = snap.activeTimers,
             templates = snap.templates,
             templateMeta = snap.templateMeta,
             timerStartedAtMap = snap.timerStartedAtMap,
-            defaultAckMode = defaults.defaultAckMode,
+            defaultAckMode = timerDefaultAck,
             tileDefaultTemplateId = tileDefaultId,
         )
     }.stateIn(

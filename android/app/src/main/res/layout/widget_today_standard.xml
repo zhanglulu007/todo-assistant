@@ -1,0 +1,487 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="10dp"
+    android:paddingTop="11dp"
+    android:paddingBottom="10dp">
+
+    <!-- Scheme A Header: 19.5dp bold date + 12.5dp subtitle + 33dp symmetrical action circles -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="2dp">
+
+        <LinearLayout
+            android:id="@+id/today_header_click"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/today_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="19.5dp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/today_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="12.5dp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/today_dnd_btn"
+            android:layout_width="33dp"
+            android:layout_height="33dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_circle_muted_light"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="15.5dp"
+                android:layout_height="15.5dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_moon_dnd" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/today_add_btn"
+            android:layout_width="33dp"
+            android:layout_height="33dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_circle_accent_soft_light">
+
+            <ImageView
+                android:layout_width="16.5dp"
+                android:layout_height="16.5dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_plus_accent" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Crisp hairline divider -->
+    <ImageView
+        android:id="@+id/today_header_divider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginHorizontal="2dp"
+        android:layout_marginTop="7dp"
+        android:background="#FFEFEFF4"
+        android:importantForAccessibility="no" />
+
+    <!-- Optional DND danger banner -->
+    <TextView
+        android:id="@+id/today_dnd_banner"
+        android:layout_width="match_parent"
+        android:layout_height="26dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/widget_pill_danger_soft_light"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:gravity="center_vertical"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:paddingHorizontal="9dp"
+        android:textSize="12dp"
+        android:visibility="gone" />
+
+    <!-- Empty state -->
+    <LinearLayout
+        android:id="@+id/today_empty_wrap"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="6dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_empty_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textSize="15.5dp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/today_empty_next"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_pill_muted_light"
+            android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="5dp"
+            android:textSize="12.5dp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/today_empty_add"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="9dp"
+            android:background="@drawable/widget_pill_accent_soft_light"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:paddingHorizontal="15dp"
+            android:paddingVertical="6.5dp"
+            android:text="+ 添加待办"
+            android:textSize="13.5dp" />
+    </LinearLayout>
+
+    <!-- Scheme B Natural Cohesive Task List (top-aligned, 34dp rows, 4dp gaps, zero top/bottom highlight clipping) -->
+    <LinearLayout
+        android:id="@+id/today_list_wrap"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="6dp"
+        android:layout_weight="1"
+        android:gravity="top"
+        android:orientation="vertical">
+
+        <!-- Row slot 1 -->
+        <LinearLayout
+            android:id="@+id/row1_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row1_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row1_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row1_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row1_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+
+        <!-- Row slot 2 -->
+        <LinearLayout
+            android:id="@+id/row2_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row2_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row2_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row2_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row2_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+
+        <!-- Row slot 3 -->
+        <LinearLayout
+            android:id="@+id/row3_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row3_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row3_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row3_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row3_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+
+        <!-- Row slot 4 (fits cleanly on 3x3 with zero clipping) -->
+        <LinearLayout
+            android:id="@+id/row4_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row4_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row4_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row4_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row4_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+
+        <!-- Row slot 5 (4x4 tall only) -->
+        <LinearLayout
+            android:id="@+id/row5_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row5_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row5_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row5_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row5_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+
+        <!-- Row slot 6 (4x4 tall only) -->
+        <LinearLayout
+            android:id="@+id/row6_box"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingEnd="7dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/row6_check_wrap"
+                android:layout_width="31dp"
+                android:layout_height="match_parent"
+                android:paddingStart="6dp">
+
+                <ImageView
+                    android:id="@+id/row6_check"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:layout_gravity="center_vertical"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/row6_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="15.5dp" />
+
+            <TextView
+                android:id="@+id/row6_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="13.5dp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Scheme A Clean Dual Footer -->
+    <LinearLayout
+        android:id="@+id/today_footer_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="2dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_footer_left"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textSize="12.5dp" />
+
+        <TextView
+            android:id="@+id/today_footer_right"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textSize="13dp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

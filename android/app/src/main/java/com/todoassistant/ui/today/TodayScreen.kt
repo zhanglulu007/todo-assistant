@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -98,6 +99,7 @@ import com.todoassistant.domain.TriggerType
 import com.todoassistant.domain.presentation.PresentationAccent
 import com.todoassistant.domain.presentation.PresentationKind
 import com.todoassistant.domain.presentation.ReminderPresentation
+import com.todoassistant.platform.dnd.DndSnapshot
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.ActiveTimerCard
 import com.todoassistant.ui.components.GroupedPosition
@@ -109,6 +111,7 @@ import com.todoassistant.ui.components.IosSectionHeader
 import com.todoassistant.ui.components.IosSkeletonRow
 import com.todoassistant.ui.components.RescheduleDateSheet
 import com.todoassistant.ui.components.TagPill
+import com.todoassistant.ui.components.TaskRowModel
 import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.components.groupedItemShape
 import com.todoassistant.ui.components.groupedPositionOf
@@ -138,6 +141,7 @@ fun TodayScreen(
     onEditTask: (String) -> Unit,
     onOpenPairing: () -> Unit,
     onOpenReliability: () -> Unit = {},
+    onOpenDndStrategy: () -> Unit = {},
     onOpenPlan: (String?) -> Unit = {},
     requestedDate: Pair<Long, LocalDate>? = null,
     scrollToTopTrigger: Int = 0,
@@ -196,7 +200,9 @@ fun TodayScreen(
         }
     }
 
-    val totalDayCount = snapshot.todayPending.size + snapshot.todayCompleted.size
+    // U2-06: Include needsAttention in progress denominator so the ring never shows full green while overdue items remain!
+    val needsAttentionForRing = if (uiState.isViewingToday) snapshot.attentionCounts.needsAttention else 0
+    val totalDayCount = snapshot.todayPending.size + snapshot.todayCompleted.size + needsAttentionForRing
     val doneDayCount = snapshot.todayCompleted.size
     val visibleAttention = if (expandAllAttention) {
         uiState.attentionEntries
@@ -235,7 +241,11 @@ fun TodayScreen(
                         // 02 §4.1: Only show DayCategory badge on holidays, adjusted workdays, or weekends
                         ConditionalDayCategoryBadge(uiState.dayCategory, uiState.selectedDate)
                         if (totalDayCount > 0) {
-                            MiniProgressBadge(done = doneDayCount, total = totalDayCount)
+                            MiniProgressBadge(
+                                done = doneDayCount,
+                                total = totalDayCount,
+                                hasUnresolvedAttention = needsAttentionForRing > 0,
+                            )
                         }
                     }
                 },
@@ -336,6 +346,29 @@ fun TodayScreen(
                     }
                 }
 
+                // 2b. System DND / Alarm Volume Banner (DND-08: red non-dismissible when blocked; daily dismissible moon banner when active)
+                val dnd = uiState.dndSnapshot
+                val showRedDndBanner = !dnd.canStrongAlarmAudiblyRing
+                val showSubtleDndBanner = dnd.canStrongAlarmAudiblyRing && dnd.active && !uiState.dndBannerDismissedToday
+                if (showRedDndBanner || showSubtleDndBanner) {
+                    item(key = "dnd_banner") {
+                        TodayDndStatusBanner(
+                            dnd = dnd,
+                            isDanger = showRedDndBanner,
+                            onOpenDndStrategy = onOpenDndStrategy,
+                            onDismiss = if (showRedDndBanner) null else {
+                                {
+                                    haptics.segmentTick()
+                                    viewModel.dismissDndBannerToday()
+                                }
+                            },
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(bottom = 12.dp),
+                        )
+                    }
+                }
+
                 // 3. Loading Skeleton (U-16: avoid empty-state flash on cold start)
                 if (!uiState.isLoaded) {
                     items(3, key = { "skeleton_$it" }) { idx ->
@@ -349,7 +382,7 @@ fun TodayScreen(
                     item(key = "hdr_attention") {
                         IosSectionHeader(
                             title = "需要处理",
-                            count = uiState.attentionEntries.size,
+                            count = uiState.snapshot.attentionCounts.needsAttention,
                             leadingIcon = Icons.Rounded.WarningAmber,
                             accentColor = colors.danger,
                             badgeContainerColor = colors.dangerContainer,
@@ -401,28 +434,47 @@ fun TodayScreen(
                         items = visibleAttention,
                         key = { _, entry -> "attn_${entry.primary.occurrence.id}" },
                     ) { idx, entry ->
-                        val pos = groupedPositionOf(idx, visibleAttention.size + if (hiddenAttentionCount > 0) 1 else 0)
-                        TodaySwipeableTaskRow(
-                            item = entry.primary,
-                            tags = uiState.tagsByTaskId[entry.primary.task.id].orEmpty(),
-                            nowMs = uiState.nowMs,
-                            zone = zone,
-                            position = pos,
-                            showBottomDivider = idx < visibleAttention.lastIndex || hiddenAttentionCount > 0,
-                            missedMergeCount = entry.missedCount,
-                            isOptimisticDone = entry.primary.occurrence.id in pendingCompleteIds,
-                            onToggleDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
-                            onSwipeDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
-                            onSwipeLeft = { viewModel.snoozeMinutes(entry.primary, 10) },
-                            onOpenDetail = { viewModel.openDetail(entry.primary.occurrence.id) },
-                            onEdit = { onEditTask(entry.primary.task.id) },
-                            onSnooze10m = { viewModel.snoozeMinutes(entry.primary, 10) },
-                            onSnoozeTonight = { viewModel.snoozeTonight(entry.primary) },
-                            onReschedule = { itemForReschedule = entry.primary },
-                            onSkip = { viewModel.markSkipped(entry.primary) },
-                            onDelete = { viewModel.deleteTask(entry.primary) },
-                            modifier = Modifier.animateItem(),
-                        )
+                        if (entry.primary.task.triggerType == TriggerType.TIMER) {
+                            // W2-04 / T-A2: Overtime timers belong in "需要处理" and render with live overtime ActiveTimerCard (+5m / 完成 / 取消).
+                            Box(
+                                modifier = Modifier
+                                    .animateItem()
+                                    .padding(bottom = 8.dp),
+                            ) {
+                                ActiveTimerCard(
+                                    item = entry.primary,
+                                    startedAtMs = snapshot.timerStartedAtMap[entry.primary.occurrence.id],
+                                    onDone = { viewModel.markDone(entry.primary) },
+                                    onSnooze10m = { viewModel.extendTimerMinutes(entry.primary, 10) },
+                                    onExtend5m = { viewModel.extendTimerMinutes(entry.primary, 5) },
+                                    onCancel = { viewModel.cancelActiveTimer(entry.primary) },
+                                    onOpenDetail = { viewModel.openDetail(entry.primary.occurrence.id) },
+                                )
+                            }
+                        } else {
+                            val pos = groupedPositionOf(idx, visibleAttention.size + if (hiddenAttentionCount > 0) 1 else 0)
+                            TodaySwipeableTaskRow(
+                                item = entry.primary,
+                                tags = uiState.tagsByTaskId[entry.primary.task.id].orEmpty(),
+                                nowMs = uiState.nowMs,
+                                zone = zone,
+                                position = pos,
+                                showBottomDivider = idx < visibleAttention.lastIndex || hiddenAttentionCount > 0,
+                                missedMergeCount = entry.missedCount,
+                                isOptimisticDone = entry.primary.occurrence.id in pendingCompleteIds,
+                                onToggleDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
+                                onSwipeDone = { triggerOptimisticDone(entry.primary, entry.duplicateOccurrenceIds) },
+                                onSwipeLeft = { viewModel.snoozeMinutes(entry.primary, 10) },
+                                onOpenDetail = { viewModel.openDetail(entry.primary.occurrence.id) },
+                                onEdit = { onEditTask(entry.primary.task.id) },
+                                onSnooze10m = { viewModel.snoozeMinutes(entry.primary, 10) },
+                                onSnoozeTonight = { viewModel.snoozeTonight(entry.primary) },
+                                onReschedule = { itemForReschedule = entry.primary },
+                                onSkip = { viewModel.markSkipped(entry.primary) },
+                                onDelete = { viewModel.deleteTask(entry.primary) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
                     }
                     if (hiddenAttentionCount > 0) {
                         item(key = "attn_expand_more") {
@@ -563,8 +615,6 @@ fun TodayScreen(
                             },
                             iconTint = colors.success,
                             iconContainerColor = colors.successContainer,
-                            actionLabel = "记一笔",
-                            onAction = { viewModel.openQuickAdd(uiState.selectedDate) },
                             modifier = Modifier
                                 .animateItem()
                                 .padding(bottom = 14.dp),
@@ -754,11 +804,19 @@ private fun ConditionalDayCategoryBadge(dayCategory: DayCategory, date: LocalDat
 }
 
 @Composable
-private fun MiniProgressBadge(done: Int, total: Int) {
+private fun MiniProgressBadge(
+    done: Int,
+    total: Int,
+    hasUnresolvedAttention: Boolean = false,
+) {
     val colors = TodoTheme.colors
     val progress = (done.toFloat() / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-    val allDone = done >= total && total > 0
-    val ringColor = if (allDone) colors.success else colors.accent
+    val allDone = done >= total && total > 0 && !hasUnresolvedAttention
+    val ringColor = when {
+        allDone -> colors.success
+        hasUnresolvedAttention -> colors.danger
+        else -> colors.accent
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -785,8 +843,86 @@ private fun MiniProgressBadge(done: Int, total: Int) {
         Text(
             text = "$done/$total",
             style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
-            color = if (allDone) colors.onSuccessContainer else colors.textSecondary,
+            color = when {
+                allDone -> colors.onSuccessContainer
+                hasUnresolvedAttention -> colors.danger
+                else -> colors.textSecondary
+            },
         )
+    }
+}
+
+@Composable
+private fun TodayDndStatusBanner(
+    dnd: DndSnapshot,
+    isDanger: Boolean,
+    onOpenDndStrategy: () -> Unit,
+    onDismiss: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TodoTheme.colors
+    val container = if (isDanger) colors.dangerContainer else colors.accentContainer.copy(alpha = 0.55f)
+    val border = if (isDanger) colors.danger.copy(alpha = 0.4f) else colors.accent.copy(alpha = 0.25f)
+    val contentColor = if (isDanger) colors.onDangerContainer else colors.onAccentContainer
+    Surface(
+        onClick = onOpenDndStrategy,
+        shape = RoundedCornerShape(14.dp),
+        color = container,
+        border = BorderStroke(0.5.dp, border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (isDanger) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.danger,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Text(text = "🌙", style = MaterialTheme.typography.titleMedium)
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = when {
+                        dnd.isAlarmStreamMuted -> "系统闹钟音量为 0 · 强提醒无法响铃"
+                        isDanger -> "系统勿扰已静音闹钟 · 强提醒无声"
+                        else -> "系统勿扰中（${dnd.filterLabelZh}）"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                )
+                Text(
+                    text = if (isDanger) {
+                        "点按前往勿扰策略或调高系统闹钟音量"
+                    } else {
+                        "已按你的勿扰策略分流提醒，强提醒仍可响铃 · 点按调整"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor.copy(alpha = 0.85f),
+                )
+            }
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "今日不再提示",
+                        tint = contentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1078,12 +1214,17 @@ private fun TodaySwipeableTaskRow(
         }
     }
 
-    val isUrgent = presentation.accent == PresentationAccent.DANGER
+    // U2-02 / 01 §0: Consume unified TaskRowModel.indicatorAccent (removes local red-circle override on non-overdue ALARM).
+    val rowModel = remember(item, nowMs, zone) {
+        TaskRowModel.from(item = item, nowMs = nowMs, zone = zone)
+    }
+    val isUrgent = rowModel.indicatorAccent == PresentationAccent.DANGER
     val checkColor = when {
         isOptimisticDone -> colors.success
-        isUrgent || item.task.ackMode == AckMode.ALARM -> colors.danger
-        item.task.triggerType == TriggerType.TIMER -> colors.warning
-        item.task.ackMode == AckMode.CONFIRM -> colors.accent
+        rowModel.indicatorAccent == PresentationAccent.DANGER -> colors.danger
+        rowModel.indicatorAccent == PresentationAccent.WARNING -> colors.warning
+        rowModel.indicatorAccent == PresentationAccent.ACCENT -> colors.accent
+        rowModel.indicatorAccent == PresentationAccent.SUCCESS -> colors.success
         else -> colors.textTertiary
     }
 
@@ -1213,10 +1354,10 @@ private fun TodaySwipeableTaskRow(
                                 overflow = TextOverflow.Ellipsis,
                             )
 
-                            // Low-noise metadata row (02 §4.2, P2-3)
+                            // Low-noise metadata row (02 §4.2, U2-02: use unified TaskRowModel.ackBadgeText & neutral DELIVERED)
+                            val ackBadge = rowModel.ackBadgeText
                             val metaPieces = buildList {
                                 if (missedMergeCount > 1) add("已错过 $missedMergeCount 次")
-                                if (item.task.ackMode != AckMode.NOTIFY) add(item.task.ackMode.labelZh)
                                 if (item.task.subtasks.isNotEmpty()) {
                                     val subDone = item.task.subtasks.count { it.done }
                                     add("子任务 $subDone/${item.task.subtasks.size}")
@@ -1229,19 +1370,26 @@ private fun TodaySwipeableTaskRow(
                                     else -> Unit
                                 }
                             }
-                            if (metaPieces.isNotEmpty() || tags.isNotEmpty()) {
+                            if (ackBadge != null || metaPieces.isNotEmpty() || tags.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    if (ackBadge != null) {
+                                        val isAlarmBadge = item.task.ackMode == AckMode.ALARM
+                                        IosBadgePill(
+                                            text = ackBadge,
+                                            containerColor = if (isAlarmBadge) colors.dangerContainer else colors.warningContainer,
+                                            contentColor = if (isAlarmBadge) colors.onDangerContainer else colors.onWarningContainer,
+                                        )
+                                    }
                                     if (metaPieces.isNotEmpty()) {
                                         Text(
                                             text = metaPieces.joinToString(" · "),
                                             style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
                                             color = when {
                                                 missedMergeCount > 1 || presentation.kind == PresentationKind.ALARM_RINGING -> colors.danger
-                                                presentation.kind == PresentationKind.DELIVERED -> colors.accent
                                                 else -> colors.textSecondary
                                             },
                                             maxLines = 2,
@@ -1429,8 +1577,8 @@ private fun CompletedTaskRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
+                    imageVector = if (isSkipped) Icons.Rounded.SkipNext else Icons.Rounded.CheckCircle,
+                    contentDescription = if (isSkipped) "已跳过" else "已完成",
                     tint = if (isSkipped) colors.textTertiary else colors.success,
                     modifier = Modifier.size(18.dp),
                 )

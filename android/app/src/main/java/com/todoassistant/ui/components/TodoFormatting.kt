@@ -132,6 +132,12 @@ object TodoFormatting {
         "农历${lunar.yearInGanZhi}年 ${lunar.monthInChinese}月${lunar.dayInChinese}"
     }.getOrDefault("")
 
+    /** W2-02: Compact lunar month+day only (`"冬月十二"`) for widgets and tight headers. */
+    fun formatLunarMonthDay(date: LocalDate): String = runCatching {
+        val lunar = Solar.fromYmd(date.year, date.monthValue, date.dayOfMonth).lunar
+        "${lunar.monthInChinese}月${lunar.dayInChinese}"
+    }.getOrDefault("")
+
     fun formatTimeOfDay(minutes: Int?): String {
         val clamped = (minutes ?: 540).coerceIn(0, 1439)
         return String.format(Locale.US, "%02d:%02d", clamped / 60, clamped % 60)
@@ -513,10 +519,15 @@ fun ActiveTimerCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val extendLabel = if (isOverdue) "5 分钟" else "10 分钟"
                 FilledTonalButton(
                     onClick = {
                         haptics.contextClick()
-                        onSnooze10m()
+                        if (isOverdue && onExtend5m != null) {
+                            onExtend5m()
+                        } else {
+                            onSnooze10m()
+                        }
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
@@ -532,7 +543,7 @@ fun ActiveTimerCard(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("10 分钟", style = MaterialTheme.typography.labelLarge)
+                    Text(extendLabel, style = MaterialTheme.typography.labelLarge)
                 }
 
                 Button(

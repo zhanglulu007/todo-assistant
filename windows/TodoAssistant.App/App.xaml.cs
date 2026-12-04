@@ -332,7 +332,7 @@ public partial class App : Application
                     SpikeEventRecord rec = await database.InsertSpikeEventAsync(
                         category: "quiet_hours",
                         action: next ? "tray_dnd_enabled" : "tray_dnd_disabled",
-                        summary: next ? "通过系统托盘开启免打扰模式" : "通过系统托盘关闭免打扰模式").ConfigureAwait(false);
+                        summary: next ? "通过系统托盘开启夜间静默时段" : "通过系统托盘关闭夜间静默时段").ConfigureAwait(false);
                     diagnostics.AddSpikeEvent(rec);
                 }
                 catch

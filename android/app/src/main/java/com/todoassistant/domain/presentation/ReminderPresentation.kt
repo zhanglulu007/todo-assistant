@@ -52,6 +52,7 @@ object ReminderPresentation {
                 title = "${task.title} · 已到点",
                 subtitle = "超时 ${formatClockDuration(overtimeMs)}",
                 accent = PresentationAccent.DANGER,
+                indicatorAccent = PresentationAccent.DANGER,
                 icon = PresentationIcon.ALARM,
                 chronometer = ChronoSpec(baseEpochMs = due, countDown = false),
                 progress = 1f,
@@ -83,6 +84,7 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = "剩 ${formatClockDuration(remainingMs)} · 至 ${formatTime(effectiveMs, zone)}",
                 accent = PresentationAccent.WARNING,
+                indicatorAccent = PresentationAccent.WARNING,
                 icon = PresentationIcon.TIMER,
                 chronometer = ChronoSpec(baseEpochMs = effectiveMs, countDown = true),
                 progress = progress,
@@ -107,6 +109,7 @@ object ReminderPresentation {
                 title = "强提醒：${task.title}",
                 subtitle = subtitle,
                 accent = PresentationAccent.DANGER,
+                indicatorAccent = PresentationAccent.DANGER,
                 icon = PresentationIcon.ALARM,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
@@ -133,6 +136,7 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = subtitle,
                 accent = PresentationAccent.ACCENT,
+                indicatorAccent = PresentationAccent.WARNING,
                 icon = PresentationIcon.CONFIRM,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
@@ -157,6 +161,7 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = "已提醒 · $timeText",
                 accent = PresentationAccent.ACCENT,
+                indicatorAccent = PresentationAccent.NEUTRAL,
                 icon = PresentationIcon.REMINDER,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
@@ -179,6 +184,7 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = subtitle,
                 accent = PresentationAccent.AI,
+                indicatorAccent = if (task.ackMode == AckMode.ALARM) PresentationAccent.DANGER else PresentationAccent.AI,
                 icon = PresentationIcon.DEADLINE,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.ACKNOWLEDGE, "知道了"),
@@ -213,9 +219,14 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = "推迟至 $targetText",
                 accent = PresentationAccent.WARNING,
+                indicatorAccent = if (task.ackMode == AckMode.ALARM && isAlreadyDue) {
+                    PresentationAccent.DANGER
+                } else {
+                    PresentationAccent.WARNING
+                },
                 icon = PresentationIcon.SNOOZE,
                 actions = actions,
-                needsAttention = false,
+                needsAttention = isAlreadyDue && task.ackMode != AckMode.NOTIFY,
             )
         }
 
@@ -230,13 +241,18 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = "逾期 · 原定${formatRelativeDateTime(origMs, nowMs, zone)}",
                 accent = PresentationAccent.DANGER,
+                indicatorAccent = if (task.ackMode == AckMode.NOTIFY) {
+                    PresentationAccent.NEUTRAL
+                } else {
+                    PresentationAccent.DANGER
+                },
                 icon = PresentationIcon.ALERT,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
                     PresentationAction(PresentationActionKind.SNOOZE_10M, "10 分钟后"),
                     PresentationAction(PresentationActionKind.SNOOZE_TONIGHT, tonightLabel),
                 ),
-                needsAttention = true,
+                needsAttention = task.ackMode != AckMode.NOTIFY,
             )
         }
 
@@ -251,6 +267,11 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = "已过 ${formatElapsedPast(nowMs - effectiveMs)}",
                 accent = PresentationAccent.DANGER,
+                indicatorAccent = if (task.ackMode == AckMode.NOTIFY) {
+                    PresentationAccent.ACCENT
+                } else {
+                    PresentationAccent.DANGER
+                },
                 icon = PresentationIcon.NONE,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
@@ -270,6 +291,7 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = subtitle,
                 accent = PresentationAccent.DANGER,
+                indicatorAccent = PresentationAccent.DANGER,
                 icon = PresentationIcon.ALERT,
                 actions = listOf(
                     PresentationAction(PresentationActionKind.DONE, "完成", isPrimary = true),
@@ -289,6 +311,11 @@ object ReminderPresentation {
                 title = task.title,
                 subtitle = subtitle,
                 accent = if (occurrence.state == OccurrenceState.DONE) {
+                    PresentationAccent.SUCCESS
+                } else {
+                    PresentationAccent.NEUTRAL
+                },
+                indicatorAccent = if (occurrence.state == OccurrenceState.DONE) {
                     PresentationAccent.SUCCESS
                 } else {
                     PresentationAccent.NEUTRAL
@@ -321,6 +348,10 @@ object ReminderPresentation {
                 PresentationAccent.ACCENT
             } else {
                 PresentationAccent.NEUTRAL
+            },
+            indicatorAccent = when (task.ackMode) {
+                AckMode.ALARM -> PresentationAccent.DANGER
+                AckMode.CONFIRM, AckMode.NOTIFY -> PresentationAccent.ACCENT
             },
             icon = PresentationIcon.NONE,
             actions = listOf(

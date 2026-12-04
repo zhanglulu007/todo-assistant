@@ -252,7 +252,7 @@ public sealed class ReminderOrchestratorService : IDisposable
                         await LogSpikeEventAsync(
                             "quiet_hours",
                             "quiet_hours_suppressed",
-                            $"免打扰时段已静默补提醒：{single.Task.Title}",
+                            $"夜间静默时段已静默补提醒：{single.Task.Title}",
                             $"occ={single.Occurrence.Id}, ack={single.Task.AckMode.ToWireString()}, lead={res.IsLeadReminder}")
                             .ConfigureAwait(false);
                     }
@@ -339,7 +339,7 @@ public sealed class ReminderOrchestratorService : IDisposable
                     await LogSpikeEventAsync(
                         "quiet_hours",
                         "quiet_hours_suppressed",
-                        $"免打扰时段已静默 {suppressedCount} 条补提醒",
+                        $"夜间静默时段已静默 {suppressedCount} 条补提醒",
                         string.Join("、", suppressedTitles.Take(5))).ConfigureAwait(false);
                 }
 
@@ -570,7 +570,7 @@ public sealed class ReminderOrchestratorService : IDisposable
                         await LogSpikeEventAsync(
                             "quiet_hours",
                             "quiet_hours_suppressed",
-                            $"免打扰时段已静默提醒：{before.Task.Title}",
+                            $"夜间静默时段已静默提醒：{before.Task.Title}",
                             $"occ={occurrenceId}, ack={before.Task.AckMode.ToWireString()}, lead={result.IsLeadReminder}")
                             .ConfigureAwait(false);
                     }

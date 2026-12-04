@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>待办助手 Android v1.2 · 系统集成界面视觉稿</title>
+<style>
+  :root{
+    --blue:#007AFF;--red:#FF3B30;--orange:#FF9500;--green:#34C759;--gray:#8E8E93;
+    --redbg:#FFECEB;--orangebg:#FFF3E0;--canvas:#F2F2F7;--card:#FFFFFF;--label:#1C1C1E;--sec:#6C6C70;--sep:#E5E5EA;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;font-family:-apple-system,"PingFang SC","Microsoft YaHei UI",sans-serif;background:#ECECF1;color:var(--label)}
+  h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17px;margin:32px 0 6px;padding-top:12px;border-top:1px solid #d6d6dc}
+  .note{font-size:12px;color:var(--sec);margin:0 0 14px;line-height:1.6}
+  .row{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start}
+  .cap{font-size:12px;color:var(--sec);margin-top:6px;width:237px;line-height:1.5}
+  .wall{background:linear-gradient(160deg,#5b2a6e,#b0457a 45%,#3a2a7a);padding:14px;border-radius:22px}
+  /* ---------- widgets (1dp = 1px) ---------- */
+  .w{width:237px;height:246px;background:rgba(255,255,255,.96);border-radius:22px;padding:14px;display:flex;flex-direction:column;overflow:hidden;position:relative}
+  .w.dark{background:#1C1C1E;color:#fff}
+  .wh{display:flex;align-items:flex-start;justify-content:space-between}
+  .wt{font-size:17px;font-weight:600;line-height:22px}
+  .ws{font-size:12px;color:var(--sec);line-height:16px;white-space:nowrap}
+  .ws b{color:var(--label);font-weight:600}
+  .ws .r{color:var(--red);font-weight:600}
+  .plus{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;font-size:20px;line-height:30px;text-align:center;flex:none}
+  .moon{font-size:15px;margin-right:6px;line-height:30px}
+  .gh{font-size:11px;font-weight:600;margin:8px 0 3px 2px}
+  .gh.red{color:var(--red)} .gh.orange{color:var(--orange)} .gh.gray{color:var(--sec)}
+  .it{height:36px;border-radius:12px;background:#F2F2F7;display:flex;align-items:center;padding:0 10px;margin-bottom:4px;font-size:14px}
+  .w.dark .it{background:#2C2C2E}
+  .it.redbg{background:var(--redbg)} .it.orangebg{background:var(--orangebg)}
+  .ck{width:18px;height:18px;border-radius:50%;border:2px solid var(--blue);margin-right:9px;flex:none}
+  .ck.red{border-color:var(--red)} .ck.orange{border-color:var(--orange)} .ck.gray{border-color:#C7C7CC}
+  .ti{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tm{font-size:12px;color:var(--sec);margin-left:6px;white-space:nowrap}
+  .tm.red{color:var(--red);font-weight:600} .tm.orange{color:var(--orange);font-weight:600}
+  .ft{margin-top:auto;font-size:12px;color:var(--blue);font-weight:600}
+  .empty{flex:1;display:flex;flex-direction:column;justify-content:center;gap:6px}
+  .empty .big{font-size:16px;font-weight:600}
+  .chip{display:inline-block;font-size:12px;padding:4px 10px;border-radius:999px;background:#E9F2FF;color:var(--blue);font-weight:600}
+  .next{font-size:12px;color:var(--sec);background:#F2F2F7;border-radius:10px;padding:7px 9px}
+  /* timer widget */
+  .tile2{height:56px;border-radius:14px;background:#F2F2F7;display:flex;align-items:center;padding:0 12px;margin-top:8px;font-size:14px}
+  .tile2 .em{font-size:20px;margin-right:10px}
+  .tile2 .mn{color:var(--blue);font-size:13px;margin-left:auto;margin-right:10px}
+  .play{width:28px;height:28px;border-radius:50%;background:var(--blue);color:#fff;font-size:12px;text-align:center;line-height:28px}
+  .quick{display:flex;gap:6px;margin-top:auto}
+  .quick span{flex:1;text-align:center;font-size:12px;padding:7px 0;border-radius:10px;background:#F2F2F7;font-weight:600}
+  .quick span:last-child{color:var(--blue)}
+  .hero{font-size:34px;font-weight:600;font-variant-numeric:tabular-nums;line-height:40px;margin-top:16px}
+  .sub{font-size:12px;color:var(--sec)}
+  .bar{height:6px;border-radius:3px;background:#E5E5EA;margin:12px 0 0;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:3px}
+  .btns{display:flex;gap:8px;margin-top:auto}
+  .btn{flex:1;height:36px;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;background:#E5E5EA}
+  .btn.p{background:var(--blue);color:#fff} .btn.pr{background:var(--red);color:#fff}
+  .more{font-size:11px;color:var(--blue);font-weight:600}
+  /* status bar */
+  .sb{width:360px;height:40px;background:#000;border-radius:14px;display:flex;align-items:center;padding:0 14px;color:#fff;font-size:14px;font-weight:600;gap:10px}
+  .pill{background:#1c1c1e;border-radius:999px;padding:4px 12px;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums;margin:0 auto}
+  .pill .o{color:var(--orange)} .pill .rr{color:var(--red)}
+  .sig{font-size:11px;opacity:.85}
+  /* notifications */
+  .shade{width:360px;background:#D8D8DE;border-radius:22px;padding:12px;display:flex;flex-direction:column;gap:10px}
+  .n{background:#fff;border-radius:18px;padding:12px 14px;font-size:13px;position:relative}
+  .nh{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--sec);margin-bottom:6px}
+  .ic{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:#fff}
+  .lg{position:absolute;right:14px;top:30px;width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:17px}
+  .nt{font-size:14px;font-weight:600}
+  .nb{color:#3a3a3c;margin-top:2px}
+  .na{display:flex;gap:18px;margin-top:10px;font-weight:600;color:var(--blue);font-size:13px}
+  .na .pr{color:var(--red)}
+  .gl{margin-top:6px;font-size:13px;line-height:1.7}
+  .gl div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .badge{font-size:10px;padding:1px 6px;border-radius:999px;background:var(--orangebg);color:#B85C00;margin-left:6px;font-weight:600}
+  .hu{border:2px solid var(--red)}
+  /* lockscreen & app */
+  .lock{width:300px;height:420px;border-radius:28px;background:linear-gradient(170deg,#25335a,#5a2f5f);padding:22px 14px;color:#fff;display:flex;flex-direction:column;gap:10px}
+  .lock .clk{font-size:54px;font-weight:300;text-align:center;line-height:1}
+  .lock .dt{font-size:13px;text-align:center;opacity:.8;margin-bottom:10px}
+  .ln{background:rgba(255,255,255,.18);border-radius:16px;padding:10px 12px;font-size:13px;backdrop-filter:blur(8px)}
+  .ln .t{font-weight:600}
+  .ln .s{opacity:.8;font-size:12px;margin-top:2px}
+  .app{width:300px;background:var(--canvas);border-radius:24px;padding:18px 14px;}
+  .app .h{font-size:28px;font-weight:700}
+  .banner{margin-top:10px;background:#EEF0FF;color:#3A3A8C;border-radius:12px;padding:9px 12px;font-size:12.5px;display:flex;justify-content:space-between}
+  .banner.red{background:var(--redbg);color:#C81E1E;font-weight:600}
+  .tag{font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;background:#000;color:#fff;margin-right:6px;vertical-align:1px}
+  table{border-collapse:collapse;font-size:12px;background:#fff;border-radius:12px;overflow:hidden}
+  td,th{padding:7px 10px;border-bottom:1px solid var(--sep);text-align:left}
+  th{background:#F7F7FA}
+</style>
+</head>
+<body>
+<h1>待办助手 Android v1.2 · 系统集成界面视觉稿</h1>
+<p class="note">比例 1dp = 1px；小部件按小米 15 桌面 3×3 实测尺寸 237×246dp 绘制。规格见 <code>01-系统集成界面设计.md</code> 与 <code>02-勿扰模式提醒策略.md</code>。<br>
+颜色规则（01 §0）：强提醒 / 逾期 / 超时 = 红；催办中 / 计时进行中 = 橙；普通 = 蓝；仅通知已提醒 = 灰。</p>
+
+<h2>① 今日待办小部件 · 3×3（W2-01 / 02 / 04 / 06 / 13 / 14、DND-08）</h2>
+<div class="row">
+  <div>
+    <div class="wall"><div class="w">
+      <div class="wh"><div><div class="wt">12月2日 周三</div><div class="ws">十月廿四 · <span class="r">逾期 1</span> · <b>待处理 5 项</b></div></div><div class="plus">+</div></div>
+      <div class="gh red">需要处理</div>
+      <div class="it redbg"><div class="ck red"></div><div class="ti">1 分钟倒计时</div><div class="tm red">超时 3 分</div></div>
+      <div class="it"><div class="ck orange"></div><div class="ti">AuditConfirm</div><div class="tm orange">第 2/6 次</div></div>
+      <div class="gh">今日待办</div>
+      <div class="it"><div class="ck red"></div><div class="ti">⏰ 入学答辩最终检查</div><div class="tm">20:00</div></div>
+      <div class="ft">还有 3 项 ›</div>
+    </div></div>
+    <div class="cap">A · 按高度预算：3 行 + 2 个分组标题，<b>不再裁切</b>；底部显示按实际可见行数计算的「还有 N 项」。副标题去掉「农历丙午年」，超时计时归入「需要处理」（红），强提醒用红色描边 + ⏰。</div>
+  </div>
+  <div>
+    <div class="wall"><div class="w">
+      <div class="wh"><div><div class="wt">12月2日 周三</div><div class="ws">十月廿四 · <b>待处理 2 项</b></div></div><div style="display:flex"><span class="moon">🌙</span><div class="plus">+</div></div></div>
+      <div class="gh orange">计时中</div>
+      <div class="it orangebg"><div class="ck orange"></div><div class="ti">洗衣服</div><div class="tm orange">剩 12 分</div></div>
+      <div class="gh">今日待办</div>
+      <div class="it"><div class="ck"></div><div class="ti">Audit-Confirm-1h</div><div class="tm">14:07</div></div>
+      <div class="it"><div class="ck gray"></div><div class="ti" style="color:var(--sec)">取快递</div><div class="tm">已提醒</div></div>
+      <div class="ft">打开今日 ›</div>
+    </div></div>
+    <div class="cap">B · 系统勿扰中：去掉 ↻ 刷新按钮，换成 🌙。小部件是勿扰时最主要的静默信息面；仅通知已提醒显示为灰色，不计入待处理数。</div>
+  </div>
+  <div>
+    <div class="wall"><div class="w">
+      <div class="wh"><div><div class="wt">12月2日 周三</div><div class="ws">十月廿四 · 今日已全部完成</div></div><div class="plus">+</div></div>
+      <div class="empty">
+        <div class="big">今天没有待办 🎉</div>
+        <div class="ws">已完成 5 项</div>
+        <div class="next">下一项：周五 15:00 · 入学答辩最终检查</div>
+        <div><span class="chip">+ 添加</span></div>
+      </div>
+    </div></div>
+    <div class="cap">C · 空态：显示已完成数量，并预告<b>未来 7 天</b>内最近的一项（原来只查明天）。</div>
+  </div>
+  <div>
+    <div class="wall"><div class="w dark">
+      <div class="wh"><div><div class="wt">12月2日 周三</div><div class="ws" style="color:#FF6961;font-weight:600">⚠ 勿扰中强提醒无法响铃</div></div><div style="display:flex"><span class="moon">🌙</span><div class="plus">+</div></div></div>
+      <div class="gh red" style="color:#FF453A">需要处理</div>
+      <div class="it" style="background:#3A1918"><div class="ck red"></div><div class="ti">⏰ 吃药</div><div class="tm red">13:18</div></div>
+      <div class="gh gray" style="color:#98989F">今日待办</div>
+      <div class="it"><div class="ck"></div><div class="ti">周报</div><div class="tm">17:00</div></div>
+      <div class="ft" style="color:#0A84FF">打开今日 ›</div>
+    </div></div>
+    <div class="cap">D · 深色模式（跟随 App 主题设置）+ 系统勿扰不允许闹钟时的降级副标题（DND-04、W2-18）。</div>
+  </div>
+</div>
+
+<h2>② 一键计时小部件 · 3×3（W2-03 / 07 / 10 / 11）</h2>
+<div class="row">
+  <div>
+    <div class="wall"><div class="w">
+      <div class="wh"><div class="wt">一键计时</div><div class="more" style="line-height:22px">自定义 ›</div></div>
+      <div class="tile2"><span class="em">🧺</span>洗衣服<span class="mn">45 分钟</span><span class="play">▶</span></div>
+      <div class="tile2"><span class="em">🍅</span>番茄专注<span class="mn">25 分钟</span><span class="play">▶</span></div>
+      <div class="quick"><span>5 分</span><span>15 分</span><span>30 分</span><span>自定义</span></div>
+    </div></div>
+    <div class="cap">空闲 · 2 个模板：改成两行横向瓷砖（带 emoji），下方是快捷时长行，不再出现「高瘦门板」。</div>
+  </div>
+  <div>
+    <div class="wall"><div class="w">
+      <div class="wh"><div class="wt">⏳ 洗衣服</div><div class="more" style="line-height:22px">另有 1 个 ›</div></div>
+      <div class="hero" style="color:var(--orange)">12 分钟</div>
+      <div class="sub">至 13:07 结束</div>
+      <div class="bar"><i style="width:73%;background:var(--orange)"></i></div>
+      <div class="btns"><div class="btn">+10 分</div><div class="btn p">完成</div></div>
+    </div></div>
+    <div class="cap">运行：大号读数（分钟级，沿用 HyperOS 规避方案）+ 进度条 + 主次按钮；有多个计时时提示「另有 n 个」。</div>
+  </div>
+  <div>
+    <div class="wall"><div class="w" style="background:#FFF5F4">
+      <div class="wh"><div class="wt">⏰ 洗衣服</div></div>
+      <div class="hero" style="color:var(--red)">已超时 3 分</div>
+      <div class="sub">原定 13:07 结束 · 请确认完成</div>
+      <div class="bar"><i style="width:100%;background:var(--red)"></i></div>
+      <div class="btns"><div class="btn">+5 分</div><div class="btn pr">完成</div></div>
+    </div></div>
+    <div class="cap">超时：补上 +5 分（统一调用 extendMinutes），与通知、App 内的按钮集合一致。</div>
+  </div>
+</div>
+
+<h2>③ 状态栏胶囊 / 超级岛小岛（N2-02，01 §2.3–2.4）</h2>
+<div class="row">
+  <div><div class="sb">13:02<div class="pill"><span class="o">⌛</span>剩12分</div><span class="sig">5G ▂▄▆ 100</span></div><div class="cap" style="width:360px">运行（SP-3 实测选定方案 LA）：shortCriticalText 每分钟更新，胶囊紧凑，保留双卡 4G/5G 信号。</div></div>
+  <div><div class="sb">13:09<div class="pill"><span class="rr">⏰</span>超时</div><span class="sig">5G ▂▄▆ 100</span></div><div class="cap" style="width:360px">超时（方案 LO）：真机已验证效果良好。</div></div>
+  <div><div class="sb">13:18<div class="pill"><span class="rr">⏰</span>强提醒</div><span class="sig">5G ▂▄▆ 100</span></div><div class="cap" style="width:360px">强提醒响铃（SP-1 实测选定方案 A2）：PROMOTED_ONGOING 晋升上岛并置顶通知栏第 1 位。</div></div>
+</div>
+
+<h2>④ 通知栏（N2-01 / 03 / 04 / 08 / 09、N13）</h2>
+<div class="row">
+  <div class="shade">
+    <div class="n hu">
+      <div class="nh"><span class="ic" style="background:var(--red)">⏰</span>待办助手 · 强提醒 · 第 1/6 次 · 现在</div>
+      <div class="nt">吃药</div><div class="nb">计划 13:18 · 已响铃 0:24</div>
+      <div class="na"><span class="pr">完成</span><span>10 分钟后</span><span>今晚 20:00</span></div>
+    </div>
+    <div class="n">
+      <div class="nh"><span class="ic" style="background:var(--orange)">✓</span>待办助手 · 2 条待确认</div>
+      <div class="gl"><div><b>AuditConfirm</b> 第 2/6 次 · 下次 13:38<span class="badge">勿扰 · 振动</span></div><div><b>交房租</b> 已错过 · 催办 6 次未确认</div></div>
+    </div>
+    <div class="n" style="opacity:.92">
+      <div class="nh"><span class="ic" style="background:var(--gray)">🔔</span>待办助手 · 3 条已提醒</div>
+      <div class="gl" style="color:#3a3a3c"><div>取快递 · 13:14</div><div>买牛奶 · 13:14</div></div>
+    </div>
+    <div class="n">
+      <div class="nh"><span class="ic" style="background:var(--orange)">⌛</span>待办助手 · 计时</div>
+      <div class="lg" style="background:var(--orange)">⌛</div>
+      <div class="nt">洗衣服 · 12:34</div><div class="nb">至 13:07 结束</div>
+      <div class="bar" style="margin-right:50px"><i style="width:73%;background:var(--orange)"></i></div>
+      <div class="na"><span>+10 分钟</span><span>完成</span></div>
+    </div>
+    <div class="n">
+      <div class="nh"><span class="ic" style="background:var(--blue)">≡</span>待办助手 · 汇总</div>
+      <div class="nt">勿扰期间 3 条提醒 · 1 条待确认</div><div class="nb">AuditConfirm、取快递、买牛奶</div>
+      <div class="na"><span>查看</span><span>全部知道了</span></div>
+    </div>
+  </div>
+  <div style="max-width:430px">
+    <table>
+      <tr><th>卡片</th><th>v1.2 变化</th></tr>
+      <tr><td>强提醒</td><td>原地保留 alarm_v2（防 HyperOS 重置悬浮/锁屏权限），移除 setSilent 并启用方案 A2（PROMOTED_ONGOING + 排他音频焦点）→ <b>强制置顶第 1 位并默认展开大号按钮</b></td></tr>
+      <tr><td>2 条待确认</td><td>与「已提醒」<b>拆成两组</b>；独立常驻不超时消失；勿扰中 30 分钟节流轻振并带「勿扰 · 轻振」标记</td></tr>
+      <tr><td>3 条已提醒</td><td>仅通知 / 截止预警 / 勿扰静默统一合并为<b>单张可替换 InboxStyle 汇总卡</b>，杜绝 HyperOS 叠加多角标</td></tr>
+      <tr><td>计时</td><td>右侧语义色大图标替代蓝色应用图标；进度条显示下限 2%</td></tr>
+      <tr><td>勿扰期间摘要（N13）</td><td>勿扰结束时补发，全部处理完自动撤销</td></tr>
+    </table>
+  </div>
+</div>
+
+<h2>⑤ 锁屏隐私与今日页勿扰提示（01 §4、02 §5.3）</h2>
+<div class="row">
+  <div>
+    <div class="lock">
+      <div class="clk">13:18</div><div class="dt">12月2日 周三</div>
+      <div class="ln"><div class="t">需确认待办 · 13:18</div><div class="s">解锁后查看详情</div></div>
+      <div class="ln"><div class="t">⌛ 计时进行中 · 至 13:07</div><div class="s">12:34</div></div>
+      <div class="ln"><div class="t">2 条待办提醒</div><div class="s">待办助手</div></div>
+    </div>
+    <div class="cap" style="width:300px">「隐藏详情」档位：公共版本显示<b>级别与时间</b>，不显示标题；所有操作都需要解锁。另有「显示全部」（默认）和「不在锁屏显示」两档。</div>
+  </div>
+  <div>
+    <div class="app">
+      <div class="h">今天</div>
+      <div class="sub" style="margin-top:2px">12月2日 周三 · 十月廿四</div>
+      <div class="banner"><span>🌙 勿扰中 · 仅需确认和强提醒会提醒你</span><span>›</span></div>
+      <div class="banner red"><span>⚠ 勿扰中强提醒无法响铃 · 去处理</span><span>›</span></div>
+      <div class="sub" style="margin-top:12px">上：常规提示条（每天可收起一次）；下：系统不允许闹钟时显示，不可收起。</div>
+    </div>
+  </div>
+  <div>
+    <div class="app" style="width:320px">
+      <div style="font-weight:700;font-size:17px">系统勿扰时</div>
+      <div class="next" style="margin-top:10px;background:#fff">🌙 系统勿扰：开启中（优先模式）<br>允许：闹钟 ✓　提醒 ✓　日程 ✗<br><span style="color:var(--green)">强提醒可正常响铃 · 需确认会振动提醒</span></div>
+      <div class="sub" style="margin:12px 0 4px">处理方式</div>
+      <div class="next" style="background:#fff;line-height:1.9">◉ 按级别分流（推荐）<br>○ 全部静默<br>○ 不做调整（交给系统）</div>
+      <div class="sub" style="margin:12px 0 4px">穿透勿扰（可选）</div>
+      <div class="next" style="background:#fff;line-height:1.9">需确认 · 勿扰时允许 <span style="float:right;color:var(--blue)">一键开启</span><br>强提醒 · 勿扰时允许 <span style="float:right;color:var(--blue)">一键开启</span></div>
+    </div>
+    <div class="cap" style="width:320px">设置 › 提醒方式 › 系统勿扰时（02 §5.1）。</div>
+  </div>
+</div>
+</body>
+</html>

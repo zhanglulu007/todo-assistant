@@ -539,3 +539,24 @@ data class TimerTemplateLocalMetaEntity(
     @ColumnInfo(name = "last_used_at_ms")
     val lastUsedAtMs: Long = 0L,
 )
+
+/**
+ * Local-only log (NEVER synced) recording reminders silently delivered while Android system DND
+ * is active, used to post the N13 DND Digest when system DND turns off (v1.2 Decision D14 / T-B3).
+ */
+@Entity(tableName = "dnd_silenced_log")
+data class DndSilencedLogEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "occurrence_id")
+    val occurrenceId: String,
+    @ColumnInfo(name = "task_id")
+    val taskId: String,
+    @ColumnInfo(name = "title")
+    val title: String,
+    @ColumnInfo(name = "ack_mode")
+    val ackMode: String,
+    @ColumnInfo(name = "silenced_at_ms")
+    val silencedAtMs: Long,
+    @ColumnInfo(name = "needs_confirmation")
+    val needsConfirmation: Boolean,
+)

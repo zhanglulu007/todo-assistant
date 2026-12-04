@@ -2,6 +2,7 @@ package com.todoassistant.reminder
 
 import android.app.KeyguardManager
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -9,6 +10,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -80,8 +82,10 @@ import androidx.lifecycle.lifecycleScope
 import com.todoassistant.MainActivity
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.ReminderStateMachine
 import com.todoassistant.domain.presentation.ReminderPresentation
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.notify.TimerNotifier
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.ui.components.IosBadgePill
@@ -140,6 +144,12 @@ class FullScreenAlarmActivity : ComponentActivity() {
     lateinit var syncEngine: SyncEngine
 
     @Inject
+    lateinit var systemDndMonitor: SystemDndMonitor
+
+    @Inject
+    lateinit var preferencesRepository: DevicePreferencesRepository
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -151,7 +161,10 @@ class FullScreenAlarmActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+        )
 
         handleIntent(intent)
 
@@ -170,7 +183,14 @@ class FullScreenAlarmActivity : ComponentActivity() {
         setContent {
             TodoAssistantTheme(darkTheme = true) {
                 val ringerState by AlarmRingerService.state.collectAsStateWithLifecycle()
+                val dndSnapshot by systemDndMonitor.snapshot.collectAsStateWithLifecycle()
+                val privacyMode by preferencesRepository.lockscreenPrivacyModeFlow.collectAsStateWithLifecycle(
+                    initialValue = preferencesRepository.cachedLockscreenPrivacyMode,
+                )
                 val activeItem = ringerState.activeItem ?: directOccurrenceItem
+                val showMutedWarningBanner = !dndSnapshot.canStrongAlarmAudiblyRing || activeItem?.silentOnly == true
+                val hidePrivateDetails = privacyMode == DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE ||
+                    privacyMode == DevicePreferencesRepository.LOCKSCREEN_PRIVACY_SECRET
 
                 // Close when service queue empties after initial load (and not a spike test).
                 LaunchedEffect(ringerState.queue, directOccurrenceItem, spikePayload) {
@@ -192,6 +212,8 @@ class FullScreenAlarmActivity : ComponentActivity() {
                             item = activeItem,
                             queuedExtraCount = queuedExtra,
                             isMuted = ringerState.isMuted,
+                            showMutedWarningBanner = showMutedWarningBanner,
+                            hidePrivateDetails = hidePrivateDetails,
                             onComplete = { performComplete(activeItem) },
                             onMute = { AlarmRingerService.muteCurrent(this) },
                             onSnooze10m = { performSnooze(activeItem, minutes = 10, showBackToast = false) },
@@ -199,6 +221,7 @@ class FullScreenAlarmActivity : ComponentActivity() {
                             onSnoozeTonight = { performSnoozeTonight(activeItem) },
                             onExtendTimer = { mins -> performExtendTimer(activeItem, mins) },
                             onOpenDetail = { openDetailAfterUnlock(activeItem.occurrenceId) },
+                            onOpenDndSettings = { openDndSettingsAfterUnlock() },
                         )
                     }
 
@@ -377,6 +400,36 @@ class FullScreenAlarmActivity : ComponentActivity() {
         }
     }
 
+    private fun openDndSettingsAfterUnlock() {
+        AlarmRingerService.muteCurrent(this)
+        val launchDnd = {
+            startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("todoassistant://settings/dnd"),
+                    this,
+                    MainActivity::class.java,
+                ).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+            )
+            finishCleanly()
+        }
+        val km = getSystemService(KeyguardManager::class.java)
+        if (km != null && km.isKeyguardLocked) {
+            km.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        launchDnd()
+                    }
+                },
+            )
+        } else {
+            launchDnd()
+        }
+    }
+
     private fun advanceOrFinish(handledOccId: String) {
         if (directOccurrenceItem?.occurrenceId == handledOccId) {
             directOccurrenceItem = null
@@ -406,6 +459,8 @@ private fun LockscreenAlarmContent(
     item: AlarmRingItem,
     queuedExtraCount: Int,
     isMuted: Boolean,
+    showMutedWarningBanner: Boolean,
+    hidePrivateDetails: Boolean,
     onComplete: () -> Unit,
     onMute: () -> Unit,
     onSnooze10m: () -> Unit,
@@ -413,6 +468,7 @@ private fun LockscreenAlarmContent(
     onSnoozeTonight: () -> Unit,
     onExtendTimer: (Int) -> Unit,
     onOpenDetail: () -> Unit,
+    onOpenDndSettings: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -515,6 +571,25 @@ private fun LockscreenAlarmContent(
                     )
                 }
 
+                if (showMutedWarningBanner) {
+                    Surface(
+                        onClick = onOpenDndSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        color = alarmRed.copy(alpha = 0.24f),
+                        border = BorderStroke(1.dp, alarmRed.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "⚠ 系统静音/勿扰已阻止铃声 · 点按查看设置",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onDangerContainer,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
                 if (queuedExtraCount > 0) {
                     IosBadgePill(
                         text = "还有 $queuedExtraCount 个强提醒待处理",
@@ -542,32 +617,49 @@ private fun LockscreenAlarmContent(
                 )
 
                 if (item.notes.isNotBlank() || item.subtasksTotal > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cardDark,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { notesExpanded = !notesExpanded },
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    if (hidePrivateDetails) {
+                        Surface(
+                            onClick = onOpenDetail,
+                            shape = RoundedCornerShape(14.dp),
+                            color = cardDark,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            if (item.notes.isNotBlank()) {
-                                Text(
-                                    text = item.notes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = onDark.copy(alpha = 0.88f),
-                                    maxLines = if (notesExpanded) 12 else 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (item.subtasksTotal > 0) {
-                                Text(
-                                    text = "子任务进度：${item.subtasksDone}/${item.subtasksTotal}",
-                                    style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
-                                    color = onDark.copy(alpha = 0.65f),
-                                )
+                            Text(
+                                text = "备注与子任务已隐藏 · 解锁后查看详情",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = onDark.copy(alpha = 0.65f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cardDark,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { notesExpanded = !notesExpanded },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (item.notes.isNotBlank()) {
+                                    Text(
+                                        text = item.notes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = onDark.copy(alpha = 0.88f),
+                                        maxLines = if (notesExpanded) 12 else 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (item.subtasksTotal > 0) {
+                                    Text(
+                                        text = "子任务进度：${item.subtasksDone}/${item.subtasksTotal}",
+                                        style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
+                                        color = onDark.copy(alpha = 0.65f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -595,6 +687,7 @@ private fun LockscreenAlarmContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SlideToCompleteBar(
+                    resetKey = item.occurrenceId,
                     trackColor = cardDark,
                     knobColor = okGreen,
                     onCompleted = {
@@ -648,6 +741,7 @@ private fun LockscreenAlarmContent(
 
 @Composable
 private fun SlideToCompleteBar(
+    resetKey: String,
     trackColor: Color,
     knobColor: Color,
     onCompleted: () -> Unit,
@@ -655,8 +749,8 @@ private fun SlideToCompleteBar(
     val density = LocalDensity.current
     val knobSizeDp = 44.dp
     val paddingDp = 4.dp
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var triggered by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember(resetKey) { mutableFloatStateOf(0f) }
+    var triggered by remember(resetKey) { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = Modifier

@@ -412,7 +412,11 @@ class TaskEditorViewModel @Inject constructor(
         val parsedRrule = TaskEditorRruleCodec.parse(draftPayload?.rrule, defaultTarget.dayOfMonth)
         val initialAck = draftPayload?.ackModeWire?.let {
             runCatching { AckMode.fromWireName(it) }.getOrNull()
-        } ?: if (initialType == TriggerType.TIMER) AckMode.CONFIRM else defaults.defaultAckMode
+        } ?: if (initialType == TriggerType.TIMER) {
+            preferencesRepository.getTimerDefaultAckMode()
+        } else {
+            defaults.defaultAckMode
+        }
 
         val repeatPreset = mapTriggerToRepeatPreset(initialType, parsedRrule)
         val initial = TaskEditorUiState(
@@ -667,6 +671,12 @@ class TaskEditorViewModel @Inject constructor(
     fun updateIntervalDays(days: Int) = updateForm {
         val clamped = days.coerceIn(1, 365)
         it.copy(intervalDays = clamped, intervalDaysText = clamped.toString())
+    }
+
+    fun updateTimerMinutesText(raw: String) = updateForm { state ->
+        val digits = raw.filter { it.isDigit() }.take(4)
+        val parsed = digits.toIntOrNull()?.coerceIn(1, 1440)
+        state.copy(timerMinutesText = digits, timerMinutes = parsed ?: state.timerMinutes)
     }
 
     fun updateTimerMinutes(minutes: Int) = updateForm {

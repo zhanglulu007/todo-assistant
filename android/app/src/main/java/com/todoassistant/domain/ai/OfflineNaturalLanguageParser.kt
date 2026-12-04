@@ -199,9 +199,10 @@ object OfflineNaturalLanguageParser {
                     dueAtIso = dueAtIso,
                 )
 
-                val ackMode = obj.str("ackMode")?.let {
+                val parsedAckMode = obj.str("ackMode")?.let {
                     runCatching { AckMode.fromWireName(it.trim().lowercase()) }.getOrNull()
-                } ?: if (triggerType == TriggerType.TIMER) AckMode.CONFIRM else defaultAckMode
+                }
+                val ackMode = parsedAckMode ?: if (triggerType == TriggerType.TIMER) AckMode.CONFIRM else defaultAckMode
 
                 val calendarMode = obj.str("calendarMode")?.let {
                     runCatching { CalendarMode.fromWireName(it.trim().lowercase()) }.getOrNull()
@@ -228,6 +229,7 @@ object OfflineNaturalLanguageParser {
                     lunarDay = lunarDay,
                     lunarIsLeap = lunarIsLeap,
                     ackMode = ackMode,
+                    ackModeExplicit = parsedAckMode != null,
                     calendarMode = calendarMode,
                     tags = tags,
                     subtasks = subtasks,
@@ -787,6 +789,7 @@ object OfflineNaturalLanguageParser {
         }
         var leadReminders = RecurrenceEngine.normalizeLeadReminders(leadList)
 
+        val ackModeExplicit = ackMode != null
         val resolvedAckMode = ackMode ?: defaultAckMode
 
         // 3a. Workday
@@ -805,6 +808,7 @@ object OfflineNaturalLanguageParser {
                 triggerType = TriggerType.WORKDAY,
                 timeOfDayMinutes = timeOfDay,
                 ackMode = resolvedAckMode,
+                ackModeExplicit = ackModeExplicit,
                 calendarMode = defaultCalendarMode,
             )
         }
@@ -832,6 +836,7 @@ object OfflineNaturalLanguageParser {
                     lunarIsLeap = isLeap,
                     timeOfDayMinutes = timeOfDay,
                     ackMode = resolvedAckMode,
+                    ackModeExplicit = ackModeExplicit,
                     calendarMode = defaultCalendarMode,
                 )
             }
@@ -855,12 +860,13 @@ object OfflineNaturalLanguageParser {
                 intervalDays = days,
                 timeOfDayMinutes = timeOfDay,
                 ackMode = resolvedAckMode,
+                ackModeExplicit = ackModeExplicit,
                 calendarMode = defaultCalendarMode,
             )
         }
 
         // 3d. RRULE (weekly / daily / monthly last day / monthly day / yearly)
-        parseRruleCreate(remaining, clause, nowZdt, zoneId, resolvedAckMode, defaultCalendarMode)?.let {
+        parseRruleCreate(remaining, clause, nowZdt, zoneId, resolvedAckMode, ackModeExplicit, defaultCalendarMode)?.let {
             return it
         }
 
@@ -910,6 +916,7 @@ object OfflineNaturalLanguageParser {
                     dueAtIso = dueIso,
                     leadReminders = if (isDeadline) leadReminders else emptyList(),
                     ackMode = resolvedAckMode,
+                    ackModeExplicit = ackModeExplicit,
                     calendarMode = defaultCalendarMode,
                 )
             }
@@ -954,6 +961,7 @@ object OfflineNaturalLanguageParser {
                 dueAtIso = dueIso,
                 leadReminders = if (isDeadline) leadReminders else emptyList(),
                 ackMode = resolvedAckMode,
+                ackModeExplicit = ackModeExplicit,
                 calendarMode = defaultCalendarMode,
             )
         }
@@ -967,6 +975,7 @@ object OfflineNaturalLanguageParser {
             title = title,
             triggerType = TriggerType.INBOX,
             ackMode = resolvedAckMode,
+            ackModeExplicit = ackModeExplicit,
             calendarMode = defaultCalendarMode,
         )
     }
@@ -977,6 +986,7 @@ object OfflineNaturalLanguageParser {
         nowZdt: ZonedDateTime,
         zoneId: ZoneId,
         ackMode: AckMode,
+        ackModeExplicit: Boolean,
         calendarMode: CalendarMode,
     ): AiOperation? {
         val today = nowZdt.toLocalDate()
@@ -1010,6 +1020,7 @@ object OfflineNaturalLanguageParser {
                     dueAtIso = dueIso,
                     timeOfDayMinutes = timeOfDay,
                     ackMode = ackMode,
+                    ackModeExplicit = ackModeExplicit,
                     calendarMode = calendarMode,
                 )
             }
@@ -1042,6 +1053,7 @@ object OfflineNaturalLanguageParser {
                 dueAtIso = dueIso,
                 timeOfDayMinutes = timeOfDay,
                 ackMode = ackMode,
+                ackModeExplicit = ackModeExplicit,
                 calendarMode = calendarMode,
             )
         }
@@ -1076,6 +1088,7 @@ object OfflineNaturalLanguageParser {
                 dueAtIso = dueIso,
                 timeOfDayMinutes = timeOfDay,
                 ackMode = ackMode,
+                ackModeExplicit = ackModeExplicit,
                 calendarMode = calendarMode,
             )
         }
@@ -1119,6 +1132,7 @@ object OfflineNaturalLanguageParser {
                     dueAtIso = dueIso,
                     timeOfDayMinutes = timeOfDay,
                     ackMode = ackMode,
+                    ackModeExplicit = ackModeExplicit,
                     calendarMode = calendarMode,
                 )
             }
@@ -1164,6 +1178,7 @@ object OfflineNaturalLanguageParser {
                     dueAtIso = dueIso,
                     timeOfDayMinutes = timeOfDay,
                     ackMode = ackMode,
+                    ackModeExplicit = ackModeExplicit,
                     calendarMode = calendarMode,
                 )
             }

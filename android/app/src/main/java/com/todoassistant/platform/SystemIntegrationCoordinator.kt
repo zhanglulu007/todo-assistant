@@ -7,11 +7,17 @@ import android.util.Log
 import com.todoassistant.calendar.CalendarSyncManager
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
+import com.todoassistant.data.local.DndSilencedLogDao
+import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.OccurrenceState
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.DailyMaintenanceScheduler
 import com.todoassistant.reminder.LocalFireAlertDispatcher
 import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.reminder.TimerLiveUpdateController
+import com.todoassistant.reminder.notify.DigestNotifier
+import com.todoassistant.reminder.notify.ReminderHapticsPlayer
+import com.todoassistant.reminder.notify.ReminderNotifier
 import com.todoassistant.tile.QuickAddTileService
 import com.todoassistant.tile.QuickTimerTileService
 import com.todoassistant.widget.WidgetUpdater
@@ -25,19 +31,26 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Coordinates M3 Android system integrations on startup and whenever local or remote synced data changes:
+ * Coordinates M3 + v1.2 Android system integrations on startup and whenever local or remote synced data changes:
  * - Dedicated local CalendarContract sync
  * - Jetpack Glance home screen widgets
  * - Android 16/17 Live Updates countdown service
  * - Quick Settings Tile state refresh
  * - Daily Missed Summary Digest scheduling
  * - Peer-fired sync alert delivery (P0-3)
+ * - System DND end -> N13 DND Digest + resolution cleanup (v1.2 Decision D14)
  */
 @OptIn(FlowPreview::class)
 @Singleton
 class SystemIntegrationCoordinator @Inject constructor(
     @ApplicationContext private val context: Context,
     private val todoRepository: TodoRepository,
+    private val preferencesRepository: DevicePreferencesRepository,
+    private val systemDndMonitor: SystemDndMonitor,
+    private val dndSilencedLogDao: DndSilencedLogDao,
+    private val digestNotifier: DigestNotifier,
+    private val reminderNotifier: ReminderNotifier,
+    private val reminderHapticsPlayer: ReminderHapticsPlayer,
     private val calendarSyncManager: CalendarSyncManager,
     private val widgetUpdater: WidgetUpdater,
     private val timerLiveUpdateController: TimerLiveUpdateController,
@@ -94,6 +107,89 @@ class SystemIntegrationCoordinator @Inject constructor(
                 .collect {
                     refreshAllIntegrations("data_change")
                 }
+        }
+
+        // v1.2 (D14 / N13): Clean up DND log, haptics throttle, and single-card notified digest on resolution.
+        appScope.launch {
+            todoRepository.occurrenceResolvedFlow.collect { occurrenceId ->
+                runCatching {
+                    reminderHapticsPlayer.clearOccurrence(occurrenceId)
+                    dndSilencedLogDao.deleteByOccurrenceId(occurrenceId)
+                    reminderNotifier.removeFromNotifiedDigest(occurrenceId)
+                    reminderNotifier.refreshGroupSummary()
+                    if (dndSilencedLogDao.getCount() == 0) {
+                        digestNotifier.cancelDndDigest()
+                        resetDndDigestLatch()
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "OCC_RESOLVED_CLEANUP_ERROR occId=$occurrenceId err=${err.message}")
+                }
+            }
+        }
+
+        // v1.2 (D14 / N13): Post silent DND Digest when system DND turns off if any alerts were silenced.
+        appScope.launch {
+            systemDndMonitor.dndEndedFlow.collect { endedAtMs ->
+                maybePostPendingDndDigest(endedAtMs, reason = "dnd_ended_broadcast")
+            }
+        }
+
+        // Refresh widgets & catch up pending DND Digest whenever system DND / alarm volume changes
+        // (including process restart or foreground resume after DND turned off while process was dead).
+        appScope.launch {
+            var lastActive: Boolean? = null
+            var lastAudible: Boolean? = null
+            systemDndMonitor.snapshot.collect { snap ->
+                val changed = lastActive != null &&
+                    (snap.active != lastActive || snap.canStrongAlarmAudiblyRing != lastAudible)
+                lastActive = snap.active
+                lastAudible = snap.canStrongAlarmAudiblyRing
+                if (!snap.active) {
+                    maybePostPendingDndDigest(snap.readAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(), reason = "dnd_inactive_check")
+                }
+                if (changed) {
+                    runCatching { widgetUpdater.updateAllWidgets() }
+                }
+            }
+        }
+    }
+
+    private val dndDigestLastSignature = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    fun resetDndDigestLatch() {
+        dndDigestLastSignature.set(null)
+    }
+
+    private suspend fun maybePostPendingDndDigest(nowMs: Long, reason: String) {
+        runCatching {
+            val settings = preferencesRepository.getDndStrategySettings()
+            val silenced = dndSilencedLogDao.getAll()
+            if (silenced.isEmpty()) {
+                dndDigestLastSignature.set(null)
+                return@runCatching
+            }
+            if (settings.digestOnDndEndEnabled) {
+                val signature = buildString {
+                    append(silenced.size)
+                    append(':')
+                    append(silenced.maxOf { it.silencedAtMs })
+                    append(':')
+                    silenced.sortedBy { it.occurrenceId }.forEach {
+                        append(it.occurrenceId)
+                        append(',')
+                    }
+                }
+                if (dndDigestLastSignature.getAndSet(signature) != signature) {
+                    digestNotifier.showDndDigest(silenced, nowMs)
+                    Log.i(TAG, "DND_DIGEST_TRIGGERED reason=$reason count=${silenced.size}")
+                }
+            } else {
+                dndSilencedLogDao.deleteAll()
+                dndDigestLastSignature.set(null)
+            }
+            widgetUpdater.updateAllWidgets()
+        }.onFailure { err ->
+            Log.w(TAG, "DND_ENDED_DIGEST_ERROR reason=$reason err=${err.message}")
         }
     }
 

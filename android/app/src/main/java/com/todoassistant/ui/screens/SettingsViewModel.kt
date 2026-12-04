@@ -7,12 +7,17 @@ import android.service.quicksettings.TileService
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.todoassistant.calendar.CalendarSyncManager
+import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.ai.LlmTodoClient
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DefaultReminderSettings
+import com.todoassistant.domain.DndConfirmMode
+import com.todoassistant.domain.DndStrategy
+import com.todoassistant.domain.DndStrategySettings
+import com.todoassistant.domain.DndTimerDoneMode
 import com.todoassistant.domain.MissedSummaryPolicy
 import com.todoassistant.domain.QuietHoursPolicy
 import com.todoassistant.domain.QuietHoursWindow
@@ -22,7 +27,13 @@ import com.todoassistant.domain.ai.AiConfig
 import com.todoassistant.domain.ai.AsrProvider
 import com.todoassistant.platform.ReliabilityInspector
 import com.todoassistant.platform.ReliabilityReport
+import com.todoassistant.platform.dnd.DndSnapshot
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.MissedSummaryScheduler
+import com.todoassistant.reminder.OccurrenceAlarmScheduler
+import com.todoassistant.reminder.TimerLiveUpdateController
+import com.todoassistant.reminder.notify.ChannelBypassUpdateResult
+import com.todoassistant.reminder.notify.NotificationChannelRegistry
 import com.todoassistant.sync.SyncEngine
 import com.todoassistant.tile.QuickTimerTileService
 import com.todoassistant.ui.common.ErrorText
@@ -30,6 +41,7 @@ import com.todoassistant.ui.common.UiEventBus
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,9 +58,13 @@ class SettingsViewModel @Inject constructor(
     private val syncEngine: SyncEngine,
     private val calendarSyncManager: CalendarSyncManager,
     private val missedSummaryScheduler: MissedSummaryScheduler,
+    private val occurrenceAlarmScheduler: OccurrenceAlarmScheduler,
     private val llmTodoClient: LlmTodoClient,
     private val reliabilityInspector: ReliabilityInspector,
+    private val systemDndMonitor: SystemDndMonitor,
+    private val timerLiveUpdateController: TimerLiveUpdateController,
     private val widgetUpdater: WidgetUpdater,
+    @ApplicationScope private val appScope: CoroutineScope,
     val uiEventBus: UiEventBus,
 ) : ViewModel() {
 
@@ -61,13 +77,13 @@ class SettingsViewModel @Inject constructor(
     val lockscreenPrivacyMode: StateFlow<String> = preferencesRepository.lockscreenPrivacyModeFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PUBLIC,
+        initialValue = preferencesRepository.cachedLockscreenPrivacyMode,
     )
 
     val hyperIslandEnabled: StateFlow<Boolean> = preferencesRepository.hyperIslandEnabledFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = true,
+        initialValue = false,
     )
 
     val hapticsEnabled: StateFlow<Boolean> = preferencesRepository.hapticsEnabledFlow.stateIn(
@@ -80,6 +96,32 @@ class SettingsViewModel @Inject constructor(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = DevicePreferencesRepository.DEFAULT_ALARM_RING_TIMEOUT_SECONDS,
+    )
+
+    val alarmRingtoneUri: StateFlow<String?> = preferencesRepository.alarmRingtoneUriFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null,
+    )
+
+    val timerDefaultAckMode: StateFlow<AckMode> = preferencesRepository.timerDefaultAckModeFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = preferencesRepository.cachedTimerDefaultAckMode,
+    )
+
+    val dndSnapshot: StateFlow<DndSnapshot> = systemDndMonitor.snapshot
+
+    val dndStrategySettings: StateFlow<DndStrategySettings> = preferencesRepository.dndStrategySettingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = DndStrategySettings(),
+    )
+
+    val dndContinuousStartMs: StateFlow<Long> = preferencesRepository.dndContinuousStartMsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = 0L,
     )
 
     val quickAddDefaultPreset: StateFlow<String> = preferencesRepository.quickAddDefaultPresetFlow.stateIn(
@@ -177,6 +219,13 @@ class SettingsViewModel @Inject constructor(
         initialValue = AiConfig(),
     )
 
+    /** S2-06: Emits `null` until real DataStore value arrives so edit drafts never hydrate from synthetic defaults. */
+    val aiConfigLoaded: StateFlow<AiConfig?> = preferencesRepository.aiConfigFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null,
+    )
+
     private val _aiTestingConnection = MutableStateFlow(false)
     val aiTestingConnection: StateFlow<Boolean> = _aiTestingConnection.asStateFlow()
 
@@ -207,11 +256,24 @@ class SettingsViewModel @Inject constructor(
 
     // Display & Haptics
     fun setThemeMode(mode: String) {
-        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+        viewModelScope.launch {
+            preferencesRepository.setThemeMode(mode)
+            widgetUpdater.updateAllWidgets()
+        }
     }
 
     fun setLockscreenPrivacyMode(mode: String) {
-        viewModelScope.launch { preferencesRepository.setLockscreenPrivacyMode(mode) }
+        viewModelScope.launch {
+            preferencesRepository.setLockscreenPrivacyMode(mode)
+            runCatching { timerLiveUpdateController.syncLiveTimerState() }
+            runCatching { widgetUpdater.updateAllWidgets() }
+            runCatching {
+                TileService.requestListeningState(
+                    context,
+                    ComponentName(context, QuickTimerTileService::class.java),
+                )
+            }
+        }
     }
 
     fun setHyperIslandEnabled(enabled: Boolean) {
@@ -224,6 +286,83 @@ class SettingsViewModel @Inject constructor(
 
     fun setAlarmRingTimeoutSeconds(seconds: Int) {
         viewModelScope.launch { preferencesRepository.setAlarmRingTimeoutSeconds(seconds) }
+    }
+
+    fun setAlarmRingtoneUri(uri: String?) {
+        viewModelScope.launch {
+            preferencesRepository.setAlarmRingtoneUri(uri)
+            uiEventBus.showMessage(if (uri.isNullOrBlank()) "已恢复默认闹钟铃声" else "已更新强提醒铃声")
+        }
+    }
+
+    fun setTimerDefaultAckMode(ackMode: AckMode) {
+        viewModelScope.launch { preferencesRepository.setTimerDefaultAckMode(ackMode) }
+    }
+
+    // v1.2 System DND Strategy (02 §5)
+    fun refreshDndSnapshot() {
+        systemDndMonitor.refreshSnapshot(reason = "settings_dnd")
+    }
+
+    fun createPolicyAccessIntent(): Intent = systemDndMonitor.createPolicyAccessIntent()
+
+    fun createSoundSettingsIntent(): Intent = systemDndMonitor.createSoundSettingsIntent()
+
+    fun createZenModeSettingsIntent(): Intent = systemDndMonitor.createZenModeSettingsIntent()
+
+    fun setDndStrategy(strategy: DndStrategy) {
+        viewModelScope.launch { preferencesRepository.setDndStrategy(strategy) }
+    }
+
+    fun setDndConfirmMode(mode: DndConfirmMode) {
+        viewModelScope.launch { preferencesRepository.setDndConfirmMode(mode) }
+    }
+
+    fun setDndConfirmThrottleMinutes(minutes: Int) {
+        viewModelScope.launch { preferencesRepository.setDndConfirmThrottleMinutes(minutes) }
+    }
+
+    fun setDndTimerDoneMode(mode: DndTimerDoneMode) {
+        viewModelScope.launch { preferencesRepository.setDndTimerDoneMode(mode) }
+    }
+
+    fun setDndDigestEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDndDigestEnabled(enabled) }
+    }
+
+    fun setConfirmNoAlarmClock(noAlarmClock: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setConfirmNoAlarmClock(noAlarmClock)
+            runCatching { occurrenceAlarmScheduler.syncAllAlarms() }
+        }
+    }
+
+    fun setChannelBypassDnd(channelId: String, bypass: Boolean) {
+        val result = NotificationChannelRegistry.setChannelBypassDndResult(context, channelId, bypass)
+        systemDndMonitor.refreshSnapshot(reason = "channel_bypass_toggle")
+        when (result) {
+            ChannelBypassUpdateResult.UPDATED -> Unit
+            ChannelBypassUpdateResult.MISSING_POLICY_ACCESS -> {
+                uiEventBus.showMessage("请先授予「勿扰模式权限」", isError = true)
+            }
+            ChannelBypassUpdateResult.LOCKED_BY_USER_SETTINGS -> {
+                uiEventBus.showMessage(
+                    "该渠道已保留你的系统悬浮/锁屏设置，系统不允许原地改写「忽略勿扰」；优先勿扰已默认放行强提醒闹钟",
+                )
+            }
+        }
+    }
+
+    fun triggerTestDigestNow() {
+        viewModelScope.launch {
+            val res = runCatching { missedSummaryScheduler.triggerDigestNow(force = true) }.getOrNull()
+            when {
+                res == null -> uiEventBus.showMessage("发送测试汇总失败", isError = true)
+                res.missingNotificationPermission -> uiEventBus.showMessage("请先开启系统通知权限", isError = true)
+                res.posted -> uiEventBus.showMessage("已发送测试每日待办汇总通知（${res.itemCount} 项）")
+                else -> uiEventBus.showMessage("当前没有未处理或昨日逾期事项，无需汇总")
+            }
+        }
     }
 
     fun setQuickAddDefaultPreset(preset: String) {
@@ -369,7 +508,7 @@ class SettingsViewModel @Inject constructor(
 
     fun setQuietHoursRange(startMinutes: Int, endMinutes: Int): Boolean {
         if (startMinutes == endMinutes) {
-            uiEventBus.showMessage("免打扰开始时间与结束时间不能相同", isError = true)
+            uiEventBus.showMessage("夜间静默开始时间与结束时间不能相同", isError = true)
             return false
         }
         viewModelScope.launch { preferencesRepository.setQuietHoursRange(startMinutes, endMinutes) }
@@ -383,7 +522,7 @@ class SettingsViewModel @Inject constructor(
         }
         val current = quietHoursPolicy.value.extraWindows
         if (current.size >= 4) {
-            uiEventBus.showMessage("最多添加 4 个额外免打扰时段")
+            uiEventBus.showMessage("最多添加 4 个额外静默时段")
             return false
         }
         viewModelScope.launch {
@@ -447,8 +586,9 @@ class SettingsViewModel @Inject constructor(
     }
 
     // AI Assistant (S-07 & S-08: Explicit save; Test Connection NEVER persists unsaved drafts!)
+    // Uses appScope so "保存并退出" never cancels DataStore/Keystore persistence when popping the route.
     fun saveAiLlmSettings(baseUrl: String, model: String, optionalApiKey: String) {
-        viewModelScope.launch {
+        appScope.launch {
             preferencesRepository.setLlmBaseUrl(baseUrl)
             preferencesRepository.setLlmModel(model)
             val trimmedKey = optionalApiKey.trim()
@@ -497,7 +637,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun saveCustomAsrSettings(baseUrl: String, model: String, optionalApiKey: String) {
-        viewModelScope.launch {
+        appScope.launch {
             preferencesRepository.setAsrBaseUrl(baseUrl)
             preferencesRepository.setAsrModel(model)
             val trimmedKey = optionalApiKey.trim()
@@ -528,9 +668,9 @@ class SettingsViewModel @Inject constructor(
     fun importBackupJson(rawJson: String) {
         viewModelScope.launch {
             runCatching {
-                val count = todoRepository.importBackupJson(rawJson)
+                val outcome = todoRepository.importBackupJson(rawJson)
                 widgetUpdater.updateAllWidgets()
-                uiEventBus.showMessage("已导入并合并 $count 条记录")
+                uiEventBus.showMessage("已导入并合并 ${outcome.appliedCount} 条记录")
             }.onFailure { err ->
                 uiEventBus.showError(err, "备份文件格式无效，导入失败")
             }

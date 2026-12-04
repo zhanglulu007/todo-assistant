@@ -35,11 +35,18 @@ object HyperIslandParamBuilder {
         model: PresentationModel,
         scene: HyperIslandScene,
         enableFloat: Boolean = scene == HyperIslandScene.ALARM_RINGING || scene == HyperIslandScene.TIMER_OVERTIME,
+        contentOverride: String? = null,
     ): String {
         val picKey = picKeyFor(scene)
-        val ticker = "${model.title} ${model.subtitle}".trim().take(48)
+        // N2-05: Avoid stale static countdown string in running HyperIsland JSON content
+        val cleanContent = contentOverride ?: if (scene == HyperIslandScene.TIMER_RUNNING && model.subtitle.contains("·")) {
+            model.subtitle.substringAfter("·").trim()
+        } else {
+            model.subtitle
+        }
+        val ticker = "${model.title} $cleanContent".trim().take(48)
         val shortTitle = model.title.take(24)
-        val shortSub = model.subtitle.take(36)
+        val shortSub = cleanContent.take(36)
         val chrono = model.chronometer
 
         val root = buildJsonObject {
@@ -123,12 +130,18 @@ object HyperIslandParamBuilder {
         scene: HyperIslandScene,
         userEnabled: Boolean,
         enableFloat: Boolean = scene == HyperIslandScene.ALARM_RINGING || scene == HyperIslandScene.TIMER_OVERTIME,
+        contentOverride: String? = null,
     ): Boolean {
         if (!userEnabled) return false
         val cap = HyperIslandSupport.inspect(context)
         if (!cap.isAvailable) return false
 
-        val json = buildParamJson(model = model, scene = scene, enableFloat = enableFloat)
+        val json = buildParamJson(
+            model = model,
+            scene = scene,
+            enableFloat = enableFloat,
+            contentOverride = contentOverride,
+        )
         if (json.toByteArray(Charsets.UTF_8).size > MAX_JSON_BYTES) return false
 
         val picKey = picKeyFor(scene)

@@ -25,6 +25,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- v1.2 D13: Optional user-granted DND policy access for in-place channel bypassDnd on HyperOS 4.0 -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <!-- M4: Voice Recording for DeepSeek / OpenAI-Compatible ASR -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -115,6 +117,15 @@
             </intent-filter>
         </activity>
 
+        <!-- v1.2 (T-C3 / SP-4): Translucent Compose panel replacing AlertDialog for QuickTimerTileService -->
+        <activity
+            android:name=".tile.TilePanelActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TodoAssistant.Translucent" />
+
         <!-- v1.1: Foreground Service exclusively for active ALARM ringing -->
         <service
             android:name=".reminder.AlarmRingerService"
@@ -123,6 +134,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="alarm_ringing" />
+        </service>
+
+        <!-- Foreground Service active only while a countdown timer is running so custom shade card stays un-folded -->
+        <service
+            android:name=".reminder.TimerLiveForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="live_timer" />
         </service>
 
         <!-- M3: Quick Settings Tiles -->

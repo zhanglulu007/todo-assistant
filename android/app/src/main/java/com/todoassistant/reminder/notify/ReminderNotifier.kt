@@ -5,15 +5,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.todoassistant.MainActivity
 import com.todoassistant.R
+import com.todoassistant.data.AttentionCounter
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.Occurrence
 import com.todoassistant.domain.Task
+import com.todoassistant.domain.TodoJson
 import com.todoassistant.domain.presentation.PresentationAccent
 import com.todoassistant.domain.presentation.PresentationAction
 import com.todoassistant.domain.presentation.PresentationActionKind
@@ -21,27 +24,48 @@ import com.todoassistant.domain.presentation.PresentationIcon
 import com.todoassistant.domain.presentation.PresentationKind
 import com.todoassistant.domain.presentation.PresentationModel
 import com.todoassistant.domain.presentation.ReminderPresentation
+import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.OccurrenceActionReceiver
+import com.todoassistant.reminder.delivery.DeliveryPlan
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
 
+@Serializable
+data class NotifiedDigestEntry(
+    val occurrenceId: String,
+    val taskId: String,
+    val title: String,
+    val subtitle: String,
+    val timezone: String,
+    val firedAtMs: Long,
+    val isLeadReminder: Boolean = false,
+)
+
 /**
- * T-B1 / 01 §3: Production notification builder for N1 (NOTIFY), N2 (CONFIRM), N4 (DEADLINE LEAD),
- * N9 (MISSED), N10 (QUIET), N11 (RELIABILITY STATUS), and N12 (GROUP SUMMARY).
- *
- * Strictly driven by [ReminderPresentation.of] with deep links, per-type monochrome small icons,
- * semantic accent tint (never `setColorized`), lockscreen privacy `publicVersion`, `deleteIntent`,
- * `timeoutAfter`, and reminder group summary.
+ * T-B4 / T-B6 / T-A1 (`docs/android-v1.2/01-系统集成界面设计.md` §2):
+ * - Separates CONFIRM / MISSED into `GROUP_ATTENTION` (`todo_attention`, ongoing cards, NO `setTimeoutAfter`),
+ *   with its summary carrying `setNumber(attentionCounter.countNow().needsAttention)`.
+ * - Collapses ALL normal NOTIFY / DEADLINE LEAD / quiet informational alerts into a single replaceable
+ *   notification card `NotificationIds.NOTIFIED_DIGEST` (`900_010`) (`InboxStyle` when >= 2 unread, `setNumber(0)`),
+ *   preventing HyperOS 4.0 from inflating launcher badges to 4 / 8 (SP-2b / N2-03).
+ * - Enforces 3-tier `LockscreenPrivacy` (`PUBLIC` / `PRIVATE` / `SECRET`) and Decision D17 `setAuthenticationRequired`.
  */
 @Singleton
 class ReminderNotifier @Inject constructor(
     @ApplicationContext private val context: Context,
     private val preferencesRepository: DevicePreferencesRepository,
+    private val attentionCounter: AttentionCounter,
 ) {
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
+    private val digestLock = Any()
+    private val digestPrefs by lazy {
+        context.getSharedPreferences(NOTIFIED_DIGEST_PREFS, Context.MODE_PRIVATE)
+    }
 
     suspend fun showReminder(
         occurrence: Occurrence,
@@ -50,6 +74,7 @@ class ReminderNotifier @Inject constructor(
         isLeadReminder: Boolean = false,
         firedLeadMinutes: Int? = null,
         silentQuietDelivery: Boolean = false,
+        deliveryPlan: DeliveryPlan? = null,
     ) {
         NotificationChannelRegistry.ensureChannels(context)
         val privacyMode = preferencesRepository.getLockscreenPrivacyMode()
@@ -63,8 +88,47 @@ class ReminderNotifier @Inject constructor(
             firedLeadMinutes = firedLeadMinutes,
         )
 
-        val channelId = resolveChannelId(model.kind, task.ackMode, isLeadReminder, silentQuietDelivery)
+        val shouldMergeIntoNotifiedDigest = deliveryPlan?.mergeIntoNotifiedDigest
+            ?: (model.kind == PresentationKind.DELIVERED ||
+                model.kind == PresentationKind.LEAD_WARNING ||
+                (silentQuietDelivery && task.ackMode == AckMode.NOTIFY))
+
+        if (shouldMergeIntoNotifiedDigest) {
+            val channelId = deliveryPlan?.channelId ?: resolveChannelId(
+                kind = model.kind,
+                ackMode = task.ackMode,
+                isLeadReminder = isLeadReminder,
+                silentQuietDelivery = silentQuietDelivery,
+            )
+            val isSilent = deliveryPlan?.suppressChannelSound ?: silentQuietDelivery
+            val subBadge = deliveryPlan?.subTextBadge ?: if (silentQuietDelivery) "夜间静默" else null
+            postOrUpdateNotifiedDigest(
+                entry = NotifiedDigestEntry(
+                    occurrenceId = occurrence.id,
+                    taskId = task.id,
+                    title = task.title,
+                    subtitle = model.subtitle,
+                    timezone = task.timezone,
+                    firedAtMs = firedAtMs,
+                    isLeadReminder = isLeadReminder,
+                ),
+                channelId = channelId,
+                category = deliveryPlan?.category ?: NotificationCompat.CATEGORY_REMINDER,
+                isSilent = isSilent,
+                subTextBadge = subBadge,
+                privacyMode = privacyMode,
+            )
+            return
+        }
+
+        val channelId = deliveryPlan?.channelId ?: resolveChannelId(
+            kind = model.kind,
+            ackMode = task.ackMode,
+            isLeadReminder = isLeadReminder,
+            silentQuietDelivery = silentQuietDelivery,
+        )
         val notifId = NotificationIds.occurrenceNotificationId(occurrence.id)
+        val attentionBadgeCount = runCatching { attentionCounter.countNow().needsAttention.coerceAtLeast(1) }.getOrDefault(1)
 
         val builder = buildOccurrenceNotificationBuilder(
             context = context,
@@ -75,13 +139,16 @@ class ReminderNotifier @Inject constructor(
             firedAtMs = firedAtMs,
             privacyMode = privacyMode,
             silentQuietDelivery = silentQuietDelivery,
+            deliveryPlan = deliveryPlan,
+            attentionBadgeCount = attentionBadgeCount,
         )
 
         runCatching {
             notificationManager.notify(notifId, builder.build())
             Log.i(
                 AlarmConstants.PROD_LOG_TAG,
-                "NOTIFY_V2 occId=${occurrence.id} notifId=$notifId kind=${model.kind} channel=$channelId quiet=$silentQuietDelivery",
+                "NOTIFY_V2 occId=${occurrence.id} notifId=$notifId kind=${model.kind} channel=$channelId " +
+                    "quiet=$silentQuietDelivery plan=${deliveryPlan?.reason ?: "legacy"}",
             )
         }.onFailure { err ->
             Log.e(AlarmConstants.PROD_LOG_TAG, "NOTIFY_V2_FAILED occId=${occurrence.id} err=${err.message}", err)
@@ -91,7 +158,7 @@ class ReminderNotifier @Inject constructor(
     }
 
     /**
-     * N9: Replaces residual "第 6/6 次提醒" ongoing notification with a dismissible, silent "已错过" card.
+     * N9: Replaces residual ongoing nag notification with a dismissible, silent "已错过" card in `todo_attention`.
      */
     suspend fun showMissedNotification(
         occurrence: Occurrence,
@@ -109,26 +176,56 @@ class ReminderNotifier @Inject constructor(
         )
         val notifId = NotificationIds.occurrenceNotificationId(occurrence.id)
         val nagCount = occurrence.nagCount.coerceAtLeast(1)
-        val body = "${model.subtitle}（催办 ${nagCount} 次未确认）"
+        val body = "${model.subtitle}（催办${nagCount}次未确认）"
+        val missedClock = ReminderPresentation.formatTime(missedAtMs, zone)
+        val cardActions = model.actions.take(3).mapNotNull { act ->
+            val pi = buildPendingIntentForAction(context, occurrence.id, task.timezone, act.kind)
+                ?: return@mapNotNull null
+            NotifCardAction(
+                label = act.label.replace(" ", ""),
+                pendingIntent = pi,
+                style = if (act.isPrimary) NotifButtonStyle.PRIMARY_RED else NotifButtonStyle.SECONDARY,
+            )
+        }
+        val cards = NotificationCardRenderer.buildReminderCard(
+            context = context,
+            theme = NotifCardTheme.RED,
+            iconRes = R.drawable.ic_stat_confirm,
+            headerText = "已错过 · $missedClock",
+            badgeText = "已错过",
+            title = task.title,
+            body = body,
+            actions = cardActions,
+        )
 
         val builder = NotificationCompat.Builder(context, NotificationChannelRegistry.CHANNEL_CONFIRM_V2)
             .setSmallIcon(R.drawable.ic_stat_confirm)
             .setColor(accentColorInt(PresentationAccent.DANGER))
             .setContentTitle("${task.title} · 已错过")
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setWhen(missedAtMs)
             .setShowWhen(true)
             .setSilent(true)
             .setOngoing(false)
             .setAutoCancel(true)
+            .setSortKey("a")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setGroup(NotificationIds.GROUP_REMINDERS)
+            .setGroup(NotificationIds.GROUP_ATTENTION)
             .setContentIntent(buildDeepLinkOccurrenceIntent(context, occurrence.id))
             .setDeleteIntent(buildDismissedPendingIntent(context, occurrence.id, task.timezone))
+        NotificationCardRenderer.applyCustomCard(builder, cards, enableHeadsUp = false)
 
-        applyPrivacy(context, builder, privacyMode, isTimer = false, chronoBaseMs = null)
-        addActions(context, builder, occurrence, task, model.actions)
+        applyPrivacy(
+            context = context,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = PresentationKind.MISSED,
+            timeEpochMs = occurrence.scheduledAtMs ?: missedAtMs,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = NotificationChannelRegistry.CHANNEL_CONFIRM_V2,
+            smallIconRes = R.drawable.ic_stat_confirm,
+        )
 
         runCatching {
             notificationManager.notify(notifId, builder.build())
@@ -137,6 +234,239 @@ class ReminderNotifier @Inject constructor(
             Log.e(AlarmConstants.PROD_LOG_TAG, "NOTIFY_MISSED_FAILED occId=${occurrence.id} err=${err.message}", err)
         }
         refreshGroupSummary(justPostedNotifId = notifId)
+    }
+
+    /**
+     * T-B4: Single replaceable notification (`NotificationIds.NOTIFIED_DIGEST = 900_010`) for all
+     * NOTIFY / DEADLINE LEAD / quiet informational alerts.
+     */
+    suspend fun postOrUpdateNotifiedDigest(
+        entry: NotifiedDigestEntry,
+        channelId: String,
+        category: String,
+        isSilent: Boolean,
+        subTextBadge: String?,
+        privacyMode: String,
+    ) {
+        val entries = synchronized(digestLock) {
+            val cutoff = entry.firedAtMs - NOTIFIED_ENTRY_TTL_MS
+            val current = loadNotifiedEntriesLocked()
+                .filter { it.occurrenceId != entry.occurrenceId && it.firedAtMs >= cutoff }
+                .toMutableList()
+            current.add(0, entry)
+            val trimmed = current.take(MAX_NOTIFIED_ENTRIES)
+            saveNotifiedEntriesLocked(trimmed)
+            trimmed
+        }
+        renderNotifiedDigest(
+            entries = entries,
+            channelId = channelId,
+            category = category,
+            isSilent = isSilent,
+            subTextBadge = subTextBadge,
+            privacyMode = privacyMode,
+        )
+    }
+
+    fun removeFromNotifiedDigest(occurrenceId: String) {
+        val remaining = synchronized(digestLock) {
+            val current = loadNotifiedEntriesLocked()
+            val filtered = current.filterNot { it.occurrenceId == occurrenceId }
+            if (filtered.size == current.size) return
+            saveNotifiedEntriesLocked(filtered)
+            filtered
+        }
+        if (remaining.isEmpty()) {
+            notificationManager.cancel(NotificationIds.NOTIFIED_DIGEST)
+        } else {
+            val privacyMode = preferencesRepository.cachedLockscreenPrivacyMode
+            renderNotifiedDigest(
+                entries = remaining,
+                channelId = NotificationChannelRegistry.CHANNEL_QUIET_V2,
+                category = NotificationCompat.CATEGORY_EVENT,
+                isSilent = true,
+                subTextBadge = null,
+                privacyMode = privacyMode,
+            )
+        }
+    }
+
+    fun dismissNotifiedDigestAll() {
+        synchronized(digestLock) {
+            saveNotifiedEntriesLocked(emptyList())
+        }
+        notificationManager.cancel(NotificationIds.NOTIFIED_DIGEST)
+    }
+
+    private fun renderNotifiedDigest(
+        entries: List<NotifiedDigestEntry>,
+        channelId: String,
+        category: String,
+        isSilent: Boolean,
+        subTextBadge: String?,
+        privacyMode: String,
+    ) {
+        if (entries.isEmpty()) {
+            notificationManager.cancel(NotificationIds.NOTIFIED_DIGEST)
+            return
+        }
+
+        val dismissAllPi = buildBroadcastAction(
+            context = context,
+            action = AlarmConstants.ACTION_NOTIFIED_DIGEST_DISMISS_ALL,
+            requestCode = 4_900_010,
+        )
+
+        val builder = if (entries.size == 1) {
+            val single = entries.first()
+            val donePi = buildActionBroadcast(
+                context = context,
+                occurrenceId = single.occurrenceId,
+                action = AlarmConstants.ACTION_OCCURRENCE_DONE,
+                timezone = single.timezone,
+                codeBase = 2_300_000,
+            )
+            val ackPi = buildActionBroadcast(
+                context = context,
+                occurrenceId = single.occurrenceId,
+                action = AlarmConstants.ACTION_OCCURRENCE_ACKNOWLEDGE,
+                timezone = single.timezone,
+                codeBase = 4_400_000,
+            )
+            val zone = runCatching { ZoneId.of(single.timezone) }.getOrDefault(ZoneId.systemDefault())
+            val clock = ReminderPresentation.formatTime(single.firedAtMs, zone)
+            val theme = if (single.isLeadReminder) NotifCardTheme.INDIGO else NotifCardTheme.BLUE
+            val sub = subTextBadge ?: if (single.isLeadReminder) "截止预警" else null
+            val header = if (single.isLeadReminder) {
+                "截止预警 · $clock"
+            } else {
+                "提醒 · $clock"
+            }
+            val cards = NotificationCardRenderer.buildReminderCard(
+                context = context,
+                theme = theme,
+                iconRes = R.drawable.ic_stat_reminder,
+                headerText = header,
+                badgeText = sub,
+                title = single.title,
+                body = single.subtitle,
+                actions = listOf(
+                    NotifCardAction("知道了", ackPi, NotifButtonStyle.SECONDARY),
+                    NotifCardAction("完成", donePi, NotifButtonStyle.PRIMARY_BLUE),
+                ),
+            )
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_reminder)
+                .setColor(accentColorInt(if (single.isLeadReminder) PresentationAccent.AI else PresentationAccent.ACCENT))
+                .setContentTitle(single.title)
+                .setContentText(single.subtitle)
+                .setWhen(single.firedAtMs)
+                .setShowWhen(true)
+                .setNumber(0)
+                .setCategory(category)
+                .setPriority(if (isSilent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+                .setSilent(isSilent)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setContentIntent(
+                    buildDeepLinkOccurrenceIntent(
+                        context = context,
+                        occurrenceId = single.occurrenceId,
+                        clearDigest = "notified_digest",
+                    ),
+                )
+                .setDeleteIntent(dismissAllPi)
+                .apply {
+                    NotificationCardRenderer.applyCustomCard(this, cards, enableHeadsUp = !isSilent)
+                    val subLabel = subTextBadge ?: if (single.isLeadReminder) "截止预警" else null
+                    if (subLabel != null) setSubText(subLabel)
+                }
+        } else {
+            val title = "${entries.size}条已提醒待办"
+            val top = entries.take(5)
+            val openTodayPi = buildOpenTodayPendingIntent(
+                context = context,
+                requestCode = NotificationIds.NOTIFIED_DIGEST,
+                clearDigest = "notified_digest",
+            )
+            val compact = top.joinToString("、") { it.title }
+            val zone = ZoneId.systemDefault()
+            val latestClock = ReminderPresentation.formatTime(entries.first().firedAtMs, zone)
+            val cardLines = entries.take(4).map { e -> "• ${e.title}（${e.subtitle}）" }
+            val extraForCard = (entries.size - cardLines.size).coerceAtLeast(0)
+            val cards = NotificationCardRenderer.buildDigestCard(
+                context = context,
+                theme = NotifCardTheme.BLUE,
+                iconRes = R.drawable.ic_stat_reminder,
+                headerText = "已提醒 · $latestClock",
+                badgeText = subTextBadge ?: "${entries.size}条",
+                title = title,
+                compactSummary = compact,
+                lines = cardLines,
+                moreText = if (extraForCard > 0) "另有 ${extraForCard} 条" else null,
+                actions = listOf(
+                    NotifCardAction("全部知道了", dismissAllPi, NotifButtonStyle.SECONDARY),
+                    NotifCardAction("打开今日", openTodayPi, NotifButtonStyle.PRIMARY_BLUE),
+                ),
+            )
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_reminder)
+                .setColor(accentColorInt(PresentationAccent.ACCENT))
+                .setContentTitle(title)
+                .setContentText(compact)
+                .setWhen(entries.first().firedAtMs)
+                .setShowWhen(true)
+                .setNumber(0)
+                .setCategory(category)
+                .setPriority(if (isSilent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+                .setSilent(isSilent)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setContentIntent(openTodayPi)
+                .setDeleteIntent(dismissAllPi)
+                .apply {
+                    NotificationCardRenderer.applyCustomCard(this, cards, enableHeadsUp = !isSilent)
+                    if (subTextBadge != null) setSubText(subTextBadge)
+                }
+        }
+
+        applyPrivacy(
+            context = context,
+            builder = builder,
+            privacyMode = privacyMode,
+            kind = if (entries.size == 1 && entries.first().isLeadReminder) PresentationKind.LEAD_WARNING else PresentationKind.DELIVERED,
+            timeEpochMs = entries.first().firedAtMs,
+            count = entries.size,
+            isTimer = false,
+            chronoBaseMs = null,
+            channelId = channelId,
+            smallIconRes = R.drawable.ic_stat_reminder,
+        )
+
+        runCatching {
+            notificationManager.notify(NotificationIds.NOTIFIED_DIGEST, builder.build())
+            Log.i(
+                AlarmConstants.PROD_LOG_TAG,
+                "NOTIFIED_DIGEST_POSTED count=${entries.size} channel=$channelId silent=$isSilent",
+            )
+        }.onFailure { err ->
+            Log.e(AlarmConstants.PROD_LOG_TAG, "NOTIFIED_DIGEST_FAILED err=${err.message}", err)
+        }
+    }
+
+    private fun loadNotifiedEntriesLocked(): List<NotifiedDigestEntry> {
+        val raw = digestPrefs.getString(KEY_NOTIFIED_ENTRIES, null) ?: return emptyList()
+        return runCatching {
+            TodoJson.json.decodeFromString<List<NotifiedDigestEntry>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveNotifiedEntriesLocked(entries: List<NotifiedDigestEntry>) {
+        if (entries.isEmpty()) {
+            digestPrefs.edit().remove(KEY_NOTIFIED_ENTRIES).apply()
+        } else {
+            digestPrefs.edit().putString(KEY_NOTIFIED_ENTRIES, TodoJson.json.encodeToString(entries)).apply()
+        }
     }
 
     /**
@@ -166,6 +496,18 @@ class ReminderNotifier @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val cards = NotificationCardRenderer.buildReminderCard(
+            context = context,
+            theme = NotifCardTheme.ORANGE,
+            iconRes = R.drawable.ic_stat_status,
+            headerText = "提醒可靠性",
+            badgeText = "待检查",
+            title = "提醒可能不准时：$missingSummary",
+            body = "前往配置以保证准时送达",
+            actions = listOf(
+                NotifCardAction("去配置", pi, NotifButtonStyle.PRIMARY_BLUE),
+            ),
+        )
         val notif = NotificationCompat.Builder(context, NotificationChannelRegistry.CHANNEL_STATUS_V2)
             .setSmallIcon(R.drawable.ic_stat_status)
             .setColor(accentColorInt(PresentationAccent.WARNING))
@@ -174,6 +516,7 @@ class ReminderNotifier @Inject constructor(
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
+            .also { NotificationCardRenderer.applyCustomCard(it, cards, enableHeadsUp = false) }
             .build()
 
         return runCatching {
@@ -187,19 +530,18 @@ class ReminderNotifier @Inject constructor(
         notificationManager.cancel(NotificationIds.RELIABILITY_STATUS)
     }
 
-    fun cancelOccurrenceNotification(occurrenceId: String) {
+    suspend fun cancelOccurrenceNotification(occurrenceId: String) {
         val notifId = NotificationIds.occurrenceNotificationId(occurrenceId)
         notificationManager.cancel(notifId)
+        removeFromNotifiedDigest(occurrenceId)
         refreshGroupSummary(justCancelledNotifId = notifId)
     }
 
     /**
-     * N12 / P2-1: Posts or cancels the `todo_reminders` group summary with launcher badge count (`setNumber`).
-     * Accounts for synchronous [justPostedNotifId] / [justCancelledNotifId] so NMS async enqueue
-     * never causes stale summary counts. Timer Live Updates are intentionally NOT in `todo_reminders`.
+     * N12 / T-A1 / T-B4: Maintains `todo_attention` group summary (>= 2 active attention cards)
+     * and sets launcher badge strictly via `AttentionCounter.countNow().needsAttention`.
      */
-    fun refreshGroupSummary(
-        attentionBadgeCount: Int? = null,
+    suspend fun refreshGroupSummary(
         justPostedNotifId: Int? = null,
         justCancelledNotifId: Int? = null,
     ) {
@@ -207,7 +549,7 @@ class ReminderNotifier @Inject constructor(
             val activeIds = notificationManager.activeNotifications
                 .filter { sbn ->
                     sbn.id != NotificationIds.GROUP_SUMMARY &&
-                        sbn.notification.group == NotificationIds.GROUP_REMINDERS
+                        sbn.notification.group == NotificationIds.GROUP_ATTENTION
                 }
                 .mapTo(LinkedHashSet()) { it.id }
             if (justPostedNotifId != null && justPostedNotifId != NotificationIds.GROUP_SUMMARY) {
@@ -221,29 +563,17 @@ class ReminderNotifier @Inject constructor(
                 return
             }
 
-            val count = (attentionBadgeCount ?: activeIds.size).coerceAtLeast(activeIds.size)
-            val openTodayIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("todoassistant://tab/today"),
-                context,
-                MainActivity::class.java,
-            ).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val contentPi = PendingIntent.getActivity(
-                context,
-                NotificationIds.GROUP_SUMMARY,
-                openTodayIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val unifiedAttentionCount = attentionCounter.countNow().needsAttention.coerceAtLeast(activeIds.size)
+            val contentPi = buildOpenTodayPendingIntent(context, NotificationIds.GROUP_SUMMARY)
 
-            val summary = NotificationCompat.Builder(context, NotificationChannelRegistry.CHANNEL_REMINDER_V2)
-                .setSmallIcon(R.drawable.ic_stat_digest)
-                .setColor(accentColorInt(PresentationAccent.ACCENT))
-                .setContentTitle("${activeIds.size} 条待办提醒")
+            val summary = NotificationCompat.Builder(context, NotificationChannelRegistry.CHANNEL_CONFIRM_V2)
+                .setSmallIcon(R.drawable.ic_stat_confirm)
+                .setColor(accentColorInt(PresentationAccent.WARNING))
+                .setContentTitle("${activeIds.size} 条需确认待办")
                 .setContentText("点击展开查看并处理")
-                .setNumber(count)
-                .setGroup(NotificationIds.GROUP_REMINDERS)
+                .setNumber(unifiedAttentionCount)
+                .setSortKey("a")
+                .setGroup(NotificationIds.GROUP_ATTENTION)
                 .setGroupSummary(true)
                 .setSilent(true)
                 .setAutoCancel(true)
@@ -257,6 +587,11 @@ class ReminderNotifier @Inject constructor(
     }
 
     companion object {
+        private const val NOTIFIED_DIGEST_PREFS = "todo_notified_digest_v1"
+        private const val KEY_NOTIFIED_ENTRIES = "entries_json"
+        private const val MAX_NOTIFIED_ENTRIES = 20
+        private const val NOTIFIED_ENTRY_TTL_MS = 24L * 3_600_000L
+
         fun resolveChannelId(
             kind: PresentationKind,
             ackMode: AckMode,
@@ -279,8 +614,13 @@ class ReminderNotifier @Inject constructor(
             firedAtMs: Long,
             privacyMode: String,
             silentQuietDelivery: Boolean = false,
+            deliveryPlan: DeliveryPlan? = null,
+            attentionBadgeCount: Int = 1,
         ): NotificationCompat.Builder {
-            val isConfirmNag = model.kind == PresentationKind.NAGGING && !silentQuietDelivery
+            // Only app-level Night Quiet Hours downgrades CONFIRM ongoing/priority; System DND keeps CONFIRM persistent.
+            val isAppNightQuiet = silentQuietDelivery
+            val isConfirmNag = (model.kind == PresentationKind.NAGGING || task.ackMode == AckMode.CONFIRM) &&
+                !isAppNightQuiet
             val isLead = model.kind == PresentationKind.LEAD_WARNING
             val notesFirstLine = task.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
             val body = if (!notesFirstLine.isNullOrBlank()) {
@@ -288,44 +628,102 @@ class ReminderNotifier @Inject constructor(
             } else {
                 model.subtitle
             }
+            val suppressSound = deliveryPlan?.suppressChannelSound ?: isAppNightQuiet
+            val onlyAlertOnce = deliveryPlan?.onlyAlertOnce ?: isAppNightQuiet
+            val category = deliveryPlan?.category ?: if (model.kind == PresentationKind.ALARM_RINGING) {
+                NotificationCompat.CATEGORY_ALARM
+            } else {
+                NotificationCompat.CATEGORY_REMINDER
+            }
+
+            val subText = when {
+                isConfirmNag -> {
+                    val countPart = ReminderPresentation.formatNagCountSummary(occurrence, task)
+                    val badge = deliveryPlan?.subTextBadge
+                    if (badge != null) "$countPart · $badge" else countPart
+                }
+                isLead -> "截止预警"
+                deliveryPlan?.subTextBadge != null -> deliveryPlan.subTextBadge
+                isAppNightQuiet -> "夜间静默"
+                else -> null
+            }
+
+            val zone = runCatching { ZoneId.of(task.timezone) }.getOrDefault(ZoneId.systemDefault())
+            val clock = ReminderPresentation.formatTime(firedAtMs, zone)
+            val cardTheme = when {
+                model.kind == PresentationKind.ALARM_RINGING -> NotifCardTheme.RED
+                isLead -> NotifCardTheme.INDIGO
+                isConfirmNag -> NotifCardTheme.BLUE
+                isAppNightQuiet -> NotifCardTheme.GRAY
+                else -> NotifCardTheme.BLUE
+            }
+            val headerKind = when {
+                model.kind == PresentationKind.ALARM_RINGING -> "强提醒"
+                isLead -> "截止预警"
+                isConfirmNag -> "需确认"
+                else -> "提醒"
+            }
+            val cardActions = model.actions.take(3).mapNotNull { act ->
+                val pi = buildPendingIntentForAction(context, occurrence.id, task.timezone, act.kind)
+                    ?: return@mapNotNull null
+                val style = when {
+                    act.isPrimary && cardTheme == NotifCardTheme.RED -> NotifButtonStyle.PRIMARY_RED
+                    act.isPrimary -> NotifButtonStyle.PRIMARY_BLUE
+                    else -> NotifButtonStyle.SECONDARY
+                }
+                NotifCardAction(
+                    label = act.label.replace(" ", ""),
+                    pendingIntent = pi,
+                    style = style,
+                )
+            }
+            val cards = NotificationCardRenderer.buildReminderCard(
+                context = context,
+                theme = cardTheme,
+                iconRes = smallIconResFor(model.icon, model.kind),
+                headerText = "$headerKind · $clock",
+                badgeText = subText,
+                title = model.title,
+                body = body,
+                actions = cardActions,
+            )
 
             val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(smallIconResFor(model.icon, model.kind))
-                .setColor(accentColorInt(model.accent))
+                .setColor(accentColorInt(model.indicatorAccent))
                 .setContentTitle(model.title)
                 .setContentText(model.subtitle)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setWhen(firedAtMs)
                 .setShowWhen(true)
-                .setCategory(
-                    if (model.kind == PresentationKind.ALARM_RINGING) {
-                        NotificationCompat.CATEGORY_ALARM
-                    } else {
-                        NotificationCompat.CATEGORY_REMINDER
-                    },
-                )
+                .setNumber(attentionBadgeCount.coerceAtLeast(1))
+                .setCategory(category)
                 .setPriority(
-                    if (silentQuietDelivery) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH,
+                    if (isAppNightQuiet) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH,
                 )
                 .setAutoCancel(!isConfirmNag)
                 .setOngoing(isConfirmNag)
-                .setSilent(silentQuietDelivery)
-                .setGroup(NotificationIds.GROUP_REMINDERS)
+                .setSilent(suppressSound)
+                .setOnlyAlertOnce(onlyAlertOnce)
+                .setSortKey("a")
+                .setGroup(NotificationIds.GROUP_ATTENTION)
                 .setContentIntent(buildDeepLinkOccurrenceIntent(context, occurrence.id))
                 .setDeleteIntent(buildDismissedPendingIntent(context, occurrence.id, task.timezone))
-
-            if (isConfirmNag) {
-                builder.setSubText(ReminderPresentation.formatNagCountSummary(occurrence, task))
-                val timeoutMs = task.nagPolicy.safeIntervalMinutes.coerceAtLeast(1) * 60_000L
-                builder.setTimeoutAfter(timeoutMs)
-            } else if (isLead) {
-                builder.setSubText("截止预警")
-            } else if (silentQuietDelivery) {
-                builder.setSubText("免打扰静默")
+            NotificationCardRenderer.applyCustomCard(builder, cards, enableHeadsUp = !suppressSound)
+            if (subText != null) {
+                builder.setSubText(subText)
             }
 
-            applyPrivacy(context, builder, privacyMode, isTimer = false, chronoBaseMs = null)
-            addActions(context, builder, occurrence, task, model.actions)
+            applyPrivacy(
+                context = context,
+                builder = builder,
+                privacyMode = privacyMode,
+                kind = model.kind,
+                timeEpochMs = occurrence.scheduledAtMs ?: firedAtMs,
+                isTimer = false,
+                chronoBaseMs = null,
+                channelId = channelId,
+                smallIconRes = smallIconResFor(model.icon, model.kind),
+            )
             return builder
         }
 
@@ -333,22 +731,42 @@ class ReminderNotifier @Inject constructor(
             context: Context,
             builder: NotificationCompat.Builder,
             privacyMode: String,
+            kind: PresentationKind? = null,
+            timeEpochMs: Long? = null,
+            count: Int = 1,
             isTimer: Boolean,
             chronoBaseMs: Long?,
             chronoCountDown: Boolean = true,
+            channelId: String? = null,
+            smallIconRes: Int? = null,
+            largeIconBitmap: Bitmap? = null,
         ) {
+            builder.setVisibility(LockscreenPrivacy.notificationVisibility(privacyMode))
             if (privacyMode == DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PRIVATE) {
-                builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                val pubChannel = if (isTimer) {
+                val redacted = LockscreenPrivacy.redactedForKind(
+                    kind = kind ?: if (isTimer) PresentationKind.TIMER_RUNNING else PresentationKind.DELIVERED,
+                    timeEpochMs = chronoBaseMs ?: timeEpochMs,
+                    count = count,
+                )
+                val pubChannel = channelId ?: if (isTimer) {
                     NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
                 } else {
                     NotificationChannelRegistry.CHANNEL_REMINDER_V2
                 }
+                val pubIcon = smallIconRes ?: when {
+                    isTimer -> R.drawable.ic_stat_timer
+                    kind == PresentationKind.ALARM_RINGING -> R.drawable.ic_stat_alarm
+                    kind == PresentationKind.NAGGING || kind == PresentationKind.MISSED -> R.drawable.ic_stat_confirm
+                    else -> R.drawable.ic_stat_reminder
+                }
                 val pub = NotificationCompat.Builder(context, pubChannel)
-                    .setSmallIcon(if (isTimer) R.drawable.ic_stat_timer else R.drawable.ic_stat_reminder)
-                    .setContentTitle(if (isTimer) "计时进行中" else "待办助手")
-                    .setContentText(if (isTimer) "解锁后查看计时详情" else "有待办提醒，解锁后查看详情")
+                    .setSmallIcon(pubIcon)
+                    .setContentTitle(redacted.title)
+                    .setContentText(redacted.text)
                     .apply {
+                        if (largeIconBitmap != null) {
+                            setLargeIcon(largeIconBitmap)
+                        }
                         if (isTimer && chronoBaseMs != null) {
                             setUsesChronometer(true)
                             setChronometerCountDown(chronoCountDown)
@@ -359,7 +777,7 @@ class ReminderNotifier @Inject constructor(
                     .build()
                 builder.setPublicVersion(pub)
             } else {
-                builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                builder.setPublicVersion(null)
             }
         }
 
@@ -369,11 +787,17 @@ class ReminderNotifier @Inject constructor(
             occurrence: Occurrence,
             task: Task,
             actions: List<PresentationAction>,
+            privacyMode: String = DevicePreferencesRepository.LOCKSCREEN_PRIVACY_PUBLIC,
         ) {
             actions.take(3).forEach { action ->
                 val pi = buildPendingIntentForAction(context, occurrence.id, task.timezone, action.kind)
                 if (pi != null) {
-                    builder.addAction(0, action.label, pi)
+                    val authRequired = LockscreenPrivacy.requiresAuthentication(privacyMode, action.kind)
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(0, action.label, pi)
+                            .setAuthenticationRequired(authRequired)
+                            .build(),
+                    )
                 }
             }
         }
@@ -430,6 +854,23 @@ class ReminderNotifier @Inject constructor(
             )
         }
 
+        fun buildBroadcastAction(
+            context: Context,
+            action: String,
+            requestCode: Int,
+        ): PendingIntent {
+            val intent = Intent(context, OccurrenceActionReceiver::class.java).apply {
+                this.action = action
+                data = Uri.parse("todoassistant://occ-action/$action")
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
         fun buildDismissedPendingIntent(
             context: Context,
             occurrenceId: String,
@@ -442,19 +883,51 @@ class ReminderNotifier @Inject constructor(
             codeBase = 4_700_000,
         )
 
-        fun buildDeepLinkOccurrenceIntent(context: Context, occurrenceId: String): PendingIntent {
+        fun buildOpenTodayPendingIntent(
+            context: Context,
+            requestCode: Int,
+            clearDigest: String? = null,
+        ): PendingIntent {
+            val uri = if (clearDigest.isNullOrBlank()) {
+                "todoassistant://tab/today"
+            } else {
+                "todoassistant://tab/today?clear=${Uri.encode(clearDigest)}"
+            }
             val intent = Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("todoassistant://occurrence/${Uri.encode(occurrenceId)}"),
+                Uri.parse(uri),
+                context,
+                MainActivity::class.java,
+            ).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            return PendingIntent.getActivity(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        fun buildDeepLinkOccurrenceIntent(
+            context: Context,
+            occurrenceId: String,
+            clearDigest: String? = null,
+        ): PendingIntent {
+            val suffix = if (clearDigest.isNullOrBlank()) "" else "?clear=${Uri.encode(clearDigest)}"
+            val intent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("todoassistant://occurrence/${Uri.encode(occurrenceId)}$suffix"),
                 context,
                 MainActivity::class.java,
             ).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(AlarmConstants.EXTRA_OCCURRENCE_ID, occurrenceId)
             }
+            val codeKey = if (clearDigest.isNullOrBlank()) "open:$occurrenceId" else "open:$occurrenceId:$clearDigest"
             return PendingIntent.getActivity(
                 context,
-                2_000_000 + (NotificationIds.stableHashPositive("open:$occurrenceId") % 250_000),
+                2_000_000 + (NotificationIds.stableHashPositive(codeKey) % 250_000),
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )

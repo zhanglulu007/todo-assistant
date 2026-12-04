@@ -119,7 +119,7 @@ public sealed class TrayIconService : IDisposable
     }
 
     /// <summary>
-    /// Syncs the "免打扰模式" menu toggle and tray tooltip text safely on the UI thread.
+    /// Syncs the "夜间静默时段" menu toggle and tray tooltip text safely on the UI thread.
     /// </summary>
     public void UpdateQuietHoursState(bool enabled)
     {
@@ -143,7 +143,36 @@ public sealed class TrayIconService : IDisposable
 
             if (_taskbarIcon is not null)
             {
-                _taskbarIcon.ToolTipText = BuildToolTipText(enabled);
+                _taskbarIcon.ToolTipText = BuildToolTipText(_isQuietHoursEnabled, _needsAttentionCount, _activeTimerCount);
+            }
+        });
+    }
+
+    private int _needsAttentionCount;
+    private int _activeTimerCount;
+
+    /// <summary>
+    /// D11: Syncs unified AttentionRules counts into the system tray tooltip.
+    /// </summary>
+    public void UpdateAttentionCounts(int needsAttentionCount, int activeTimerCount)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _diagnostics.RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _needsAttentionCount = Math.Max(0, needsAttentionCount);
+            _activeTimerCount = Math.Max(0, activeTimerCount);
+            if (_taskbarIcon is not null)
+            {
+                _taskbarIcon.ToolTipText = BuildToolTipText(_isQuietHoursEnabled, _needsAttentionCount, _activeTimerCount);
             }
         });
     }
@@ -172,7 +201,7 @@ public sealed class TrayIconService : IDisposable
 
             var quietHoursItem = new ToggleMenuFlyoutItem
             {
-                Text = "免打扰模式",
+                Text = "夜间静默时段",
                 IsChecked = _isQuietHoursEnabled,
                 Command = toggleQuietHoursCommand
             };
@@ -272,8 +301,23 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    private static string BuildToolTipText(bool quietHoursEnabled) =>
-        quietHoursEnabled ? "待办助手 (免打扰已开启)" : "待办助手";
+    private static string BuildToolTipText(bool quietHoursEnabled, int needsAttentionCount = 0, int activeTimerCount = 0)
+    {
+        var parts = new List<string>();
+        if (needsAttentionCount > 0)
+        {
+            parts.Add($"待处理 {needsAttentionCount} 项");
+        }
+        if (activeTimerCount > 0)
+        {
+            parts.Add($"计时中 {activeTimerCount}");
+        }
+        if (quietHoursEnabled)
+        {
+            parts.Add("夜间静默已开启");
+        }
+        return parts.Count == 0 ? "待办助手" : $"待办助手 ({string.Join(" · ", parts)})";
+    }
 
     public void Dispose()
     {

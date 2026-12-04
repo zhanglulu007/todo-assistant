@@ -218,7 +218,7 @@ private fun TilePreferencesContent(
                                             color = colors.textPrimary,
                                         )
                                         Text(
-                                            text = "${task.timerMinutes ?: 1} 分钟",
+                                            text = task.timerMinutes?.let { "$it 分钟" } ?: "未设置",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary,
                                         )

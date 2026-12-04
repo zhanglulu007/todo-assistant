@@ -1,19 +1,18 @@
 package com.todoassistant.tile
 
-import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
+import android.graphics.drawable.Icon
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
-import com.todoassistant.MainActivity
+import com.todoassistant.R
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
-import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Task
+import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.reminder.DailyMaintenanceScheduler
 import com.todoassistant.reminder.notify.TimerNotifier
 import com.todoassistant.sync.SyncEngine
@@ -30,11 +29,12 @@ import java.time.ZoneId
 import javax.inject.Inject
 
 /**
- * v1.1 Quick Settings Tile for One-Tap Timer (`01-系统集成界面设计.md` §9).
- * - Idle: starts user-configured default template (or most recently used), displays absolute subtitle.
- * - Running / Overtime: does NOT spawn a duplicate timer; opens a native control dialog via `showDialog`
- *   offering `+10 分钟 / 完成 / 取消 / 打开` (or `完成 / +5 分钟 / 打开` when overtime).
- * - Subtitle shows absolute end time `"至 HH:mm"` so no per-minute wakeups are needed.
+ * v1.2 Quick Settings Tile for One-Tap Timer (`T-C3` / SP-4 / W2-05 / W2-19):
+ * - Replaces broken `showDialog(AlertDialog)` with translucent [TilePanelActivity] launched via
+ *   `startActivityAndCollapse(PendingIntent)` (wrapped in `unlockAndRun` when device is locked).
+ * - Dynamically switches between active (`ic_tile_quick_timer_active`) and idle (`ic_tile_quick_timer`) icons.
+ * - Redacts subtitle via [LockscreenPrivacy.redactTileSubtitle] when locked (D17).
+ * - When idle with an explicit configured default template, starts it one-tap; otherwise opens [TilePanelActivity].
  */
 @AndroidEntryPoint
 class QuickTimerTileService : TileService() {
@@ -68,144 +68,92 @@ class QuickTimerTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        appScope.launch {
-            runCatching {
-                val activeTimers = todoRepository.getActiveTimersSnapshot()
-                if (activeTimers.isNotEmpty()) {
-                    val primary = activeTimers.first()
-                    withContext(Dispatchers.Main) {
-                        showActiveTimerControlDialog(primary, extraCount = activeTimers.size - 1)
+        val action = {
+            appScope.launch {
+                runCatching {
+                    val activeTimers = todoRepository.getActiveTimersSnapshot()
+                    if (activeTimers.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            launchTilePanel(showPicker = false)
+                        }
+                        return@launch
                     }
-                    return@launch
-                }
 
-                val defaultTemplate = resolveDefaultTemplate()
-                if (defaultTemplate == null) {
-                    withContext(Dispatchers.Main) {
-                        openTimerTab()
-                    }
-                    return@launch
-                }
-
-                val minutes = defaultTemplate.timerMinutes ?: 1
-                val started = todoRepository.startTimer(defaultTemplate.id, allowDuplicate = false)
-                if (started != null) {
-                    timerNotifier.sync()
-                    dailyMaintenanceScheduler.scheduleNextWidgetBoundary()
-                    widgetUpdater.updateAllWidgets()
-                    val dueMs = started.snoozeUntilMs ?: started.scheduledAtMs ?: (System.currentTimeMillis() + minutes * 60_000L)
-                    val endText = TodoFormatting.formatEpochTime(dueMs, ZoneId.systemDefault())
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            applicationContext,
-                            "已开始：${defaultTemplate.title} ${minutes} 分钟",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        qsTile?.apply {
-                            state = Tile.STATE_ACTIVE
-                            subtitle = "${defaultTemplate.title} · 至 $endText"
-                            updateTile()
+                    val explicitDefaultId = preferencesRepository.tileDefaultTimerTemplateIdFlow.first()
+                    if (!explicitDefaultId.isNullOrBlank()) {
+                        val snap = todoRepository.observeTimerWidgetSnapshot().first()
+                        val explicitTemplate = snap.templates.firstOrNull { it.id == explicitDefaultId }
+                        if (explicitTemplate != null) {
+                            startTemplateOneTap(explicitTemplate)
+                            return@launch
                         }
                     }
-                    syncSilently("qs_tile_start_timer")
-                } else {
+
+                    // Otherwise open translucent TilePanelActivity with templates + 5/15/25 quick chips
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(applicationContext, "启动失败，请打开应用查看", Toast.LENGTH_SHORT).show()
+                        launchTilePanel(showPicker = true)
                     }
-                }
-            }.onFailure { err ->
-                Log.e(TAG, "QS_TIMER_CLICK_ERROR err=${err.message}", err)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(applicationContext, "启动失败，请打开应用查看", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Log.e(TAG, "QS_TIMER_CLICK_ERROR err=${err.message}", err)
+                    withContext(Dispatchers.Main) {
+                        runCatching { launchTilePanel(showPicker = true) }
+                    }
                 }
             }
         }
-    }
 
-    private fun showActiveTimerControlDialog(primary: OccurrenceWithTask, extraCount: Int) {
-        val nowMs = System.currentTimeMillis()
-        val dueMs = primary.occurrence.snoozeUntilMs ?: primary.occurrence.scheduledAtMs ?: nowMs
-        val isOvertime = dueMs <= nowMs
-        val diffMs = kotlin.math.abs(dueMs - nowMs)
-        val statusLine = if (isOvertime) {
-            "已到点（超时 ${TodoFormatting.formatCountdown(diffMs)}）"
+        if (isLocked) {
+            unlockAndRun { action() }
         } else {
-            val endTime = TodoFormatting.formatEpochTime(dueMs, ZoneId.systemDefault())
-            "剩余 ${TodoFormatting.formatCountdown(diffMs)}（至 $endTime）"
+            action()
         }
-        val extraHint = if (extraCount > 0) "\n另有 $extraCount 个计时正在运行" else ""
+    }
 
-        val items = if (isOvertime) {
-            arrayOf("完成", "+5 分钟", "打开计时页")
+    private suspend fun startTemplateOneTap(template: Task) {
+        val minutes = template.timerMinutes?.takeIf { it > 0 }
+        if (minutes == null) {
+            withContext(Dispatchers.Main) {
+                launchTilePanel(showPicker = true)
+            }
+            return
+        }
+        val started = todoRepository.startTimer(template.id, allowDuplicate = false)
+        if (started != null) {
+            timerNotifier.sync()
+            dailyMaintenanceScheduler.scheduleNextWidgetBoundary()
+            widgetUpdater.updateAllWidgets()
+            val dueMs = started.snoozeUntilMs ?: started.scheduledAtMs ?: (System.currentTimeMillis() + minutes * 60_000L)
+            val endText = TodoFormatting.formatEpochTime(dueMs, ZoneId.systemDefault())
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    applicationContext,
+                    "已开始：${template.title} $minutes 分钟",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                qsTile?.apply {
+                    state = Tile.STATE_ACTIVE
+                    icon = Icon.createWithResource(applicationContext, R.drawable.ic_tile_quick_timer_active)
+                    subtitle = "${template.title} · 至 $endText"
+                    updateTile()
+                }
+            }
+            syncSilently("qs_tile_start_timer")
         } else {
-            arrayOf("+10 分钟", "完成", "取消计时", "打开计时页")
-        }
-
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(primary.task.title)
-            .setItems(items) { d, which ->
-                d.dismiss()
-                if (isOvertime) {
-                    when (which) {
-                        0 -> performActionAndRefresh("完成") { todoRepository.markDone(primary.occurrence.id) }
-                        1 -> performActionAndRefresh("已延长 5 分钟") { todoRepository.snoozeMinutes(primary.occurrence.id, 5) }
-                        2 -> openTimerTab()
-                    }
-                } else {
-                    when (which) {
-                        0 -> performActionAndRefresh("已延长 10 分钟") { todoRepository.extendMinutes(primary.occurrence.id, 10) }
-                        1 -> performActionAndRefresh("已完成") { todoRepository.markDone(primary.occurrence.id) }
-                        2 -> performActionAndRefresh("已取消计时") { todoRepository.markSkipped(primary.occurrence.id) }
-                        3 -> openTimerTab()
-                    }
-                }
-            }
-            .setNegativeButton("关闭", null)
-            .create()
-        dialog.setMessage(statusLine + extraHint)
-
-        runCatching {
-            showDialog(dialog)
-        }.onFailure { err ->
-            Log.w(TAG, "QS_TIMER_SHOW_DIALOG_FALLBACK err=${err.message}")
-            openTimerTab()
-        }
-    }
-
-    private fun performActionAndRefresh(toastMsg: String, block: suspend () -> Any?) {
-        appScope.launch {
-            runCatching {
-                block()
-                timerNotifier.sync()
-                dailyMaintenanceScheduler.scheduleNextWidgetBoundary()
-                widgetUpdater.updateAllWidgets()
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(applicationContext, toastMsg, Toast.LENGTH_SHORT).show()
-                }
-                refreshTileState()
-                syncSilently("qs_tile_action")
-            }.onFailure { err ->
-                Log.e(TAG, "QS_TIMER_DIALOG_ACTION_ERROR err=${err.message}", err)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(applicationContext, "操作失败，请打开应用查看", Toast.LENGTH_SHORT).show()
-                }
+            withContext(Dispatchers.Main) {
+                launchTilePanel(showPicker = true)
             }
         }
     }
 
-    private fun openTimerTab() {
-        val openIntent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("todoassistant://tab/timer"),
-            this,
-            MainActivity::class.java,
-        ).apply {
+    private fun launchTilePanel(showPicker: Boolean) {
+        val panelIntent = Intent(this, TilePanelActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(TilePanelActivity.EXTRA_SHOW_PICKER, showPicker)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
             REQUEST_CODE,
-            openIntent,
+            panelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         startActivityAndCollapse(pendingIntent)
@@ -231,8 +179,10 @@ class QuickTimerTileService : TileService() {
                 val nowMs = System.currentTimeMillis()
                 val zone = ZoneId.systemDefault()
                 val activeTimers = todoRepository.getActiveTimersSnapshot()
+                val privacyMode = preferencesRepository.cachedLockscreenPrivacyMode
+                val locked = isLocked
 
-                val (tileState, tileSubtitle) = if (activeTimers.isNotEmpty()) {
+                val (tileState, iconRes, rawSubtitle) = if (activeTimers.isNotEmpty()) {
                     val primary = activeTimers.first()
                     val dueMs = primary.occurrence.snoozeUntilMs ?: primary.occurrence.scheduledAtMs ?: nowMs
                     val label = if (dueMs > nowMs) {
@@ -240,20 +190,42 @@ class QuickTimerTileService : TileService() {
                     } else {
                         "${primary.task.title} · 已到点"
                     }
-                    Tile.STATE_ACTIVE to label
+                    Triple(Tile.STATE_ACTIVE, R.drawable.ic_tile_quick_timer_active, label)
                 } else {
                     val defaultTemplate = resolveDefaultTemplate()
                     if (defaultTemplate != null) {
-                        Tile.STATE_INACTIVE to "${defaultTemplate.title} · ${defaultTemplate.timerMinutes ?: 1}分"
+                        val minsText = defaultTemplate.timerMinutes?.let { "${it}分" } ?: "未设置"
+                        Triple(Tile.STATE_INACTIVE, R.drawable.ic_tile_quick_timer, "${defaultTemplate.title} · $minsText")
                     } else {
-                        Tile.STATE_INACTIVE to "添加计时模板"
+                        Triple(Tile.STATE_INACTIVE, R.drawable.ic_tile_quick_timer, "一键开始倒计时")
                     }
                 }
+
+                val redactedSub = if (activeTimers.isNotEmpty()) {
+                    val primary = activeTimers.first()
+                    val dueMs = primary.occurrence.snoozeUntilMs ?: primary.occurrence.scheduledAtMs ?: nowMs
+                    if (dueMs > nowMs) {
+                        val ceilMins = ((dueMs - nowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                        "剩 ${ceilMins} 分"
+                    } else {
+                        "计时已到点"
+                    }
+                } else {
+                    "一键开始倒计时"
+                }
+
+                val safeSubtitle = LockscreenPrivacy.redactTileSubtitle(
+                    privacyMode = privacyMode,
+                    isLocked = locked,
+                    fullSubtitle = rawSubtitle,
+                    redactedSubtitle = redactedSub,
+                )
 
                 withContext(Dispatchers.Main) {
                     qsTile?.apply {
                         state = tileState
-                        subtitle = tileSubtitle
+                        icon = Icon.createWithResource(applicationContext, iconRes)
+                        subtitle = safeSubtitle
                         updateTile()
                     }
                 }

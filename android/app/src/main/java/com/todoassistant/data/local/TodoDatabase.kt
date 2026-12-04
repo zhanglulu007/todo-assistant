@@ -18,8 +18,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CalendarEventMappingEntity::class,
         AdhocTimerTaskEntity::class,
         TimerTemplateLocalMetaEntity::class,
+        DndSilencedLogEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class TodoDatabase : RoomDatabase() {
@@ -33,6 +34,7 @@ abstract class TodoDatabase : RoomDatabase() {
     abstract fun calendarEventMappingDao(): CalendarEventMappingDao
     abstract fun adhocTimerDao(): AdhocTimerDao
     abstract fun timerTemplateLocalMetaDao(): TimerTemplateLocalMetaDao
+    abstract fun dndSilencedLogDao(): DndSilencedLogDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -231,6 +233,24 @@ abstract class TodoDatabase : RoomDatabase() {
                         `sort_order` INTEGER NOT NULL,
                         `last_used_at_ms` INTEGER NOT NULL,
                         PRIMARY KEY(`task_id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `dnd_silenced_log` (
+                        `occurrence_id` TEXT NOT NULL,
+                        `task_id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `ack_mode` TEXT NOT NULL,
+                        `silenced_at_ms` INTEGER NOT NULL,
+                        `needs_confirmation` INTEGER NOT NULL,
+                        PRIMARY KEY(`occurrence_id`)
                     )
                     """.trimIndent(),
                 )

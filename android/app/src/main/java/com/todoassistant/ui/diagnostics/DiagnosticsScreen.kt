@@ -122,6 +122,7 @@ fun DiagnosticsScreen(
     val manualEndpoint by viewModel.manualEndpointInput.collectAsStateWithLifecycle()
     val pingState by viewModel.pingState.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
+    val hyperIslandEnabled by viewModel.hyperIslandEnabled.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissions()
@@ -190,6 +191,37 @@ fun DiagnosticsScreen(
                             }
                         },
                     )
+                }
+            }
+
+            // 1b. Experimental HyperOS Super Island toggle (moved from Settings per N2-05)
+            item(key = "hyper_island_experimental") {
+                val hyperCap = remember(context) { com.todoassistant.platform.hyperos.HyperIslandSupport.inspect(context) }
+                val hyperSupported = hyperCap.protocolVersion >= 3
+                IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("小米超级岛协议（实验）", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text(
+                                text = if (hyperSupported) {
+                                    "默认关闭（Android 16 原生实时活动已支持顶部胶囊与息屏显示）；开启后附加 miui.focus.param 协议 v${hyperCap.protocolVersion}。"
+                                } else {
+                                    "当前设备不支持 HyperOS 超级岛协议 v3，自动使用标准实时活动。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = hyperSupported && hyperIslandEnabled,
+                            enabled = hyperSupported,
+                            onCheckedChange = viewModel::setHyperIslandEnabled,
+                        )
+                    }
                 }
             }
 

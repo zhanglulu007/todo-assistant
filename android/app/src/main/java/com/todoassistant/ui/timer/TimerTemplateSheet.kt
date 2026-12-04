@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.Task
+import com.todoassistant.domain.TimerEmojiGuesser
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.IosNumericStepper
 import com.todoassistant.ui.components.IosSegmentedControl
@@ -61,8 +62,9 @@ private val TIMER_EMOJIS = listOf("⏱", "🧺", "🍚", "🍅", "☕", "🍳", 
 private val DURATION_PRESETS = listOf(5, 10, 15, 25, 30, 45, 60)
 
 /**
- * Dedicated compact ModalBottomSheet for creating & editing timer templates (`02-交互与易用性改造.md` §6.2).
- * Only asks for Name, Emoji, Duration, Alert Mode, and optional Notes.
+ * T-D3 / S2-07 / Q2-06: Dedicated compact ModalBottomSheet for creating & editing timer templates.
+ * - Uses `colors.canvas` background (Q2-06), removes auto-focus keyboard hijack, keeps single Save CTA,
+ *   and integrates [TimerEmojiGuesser] auto-suggestion when user hasn't manually chosen an emoji.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,26 +78,26 @@ fun TimerTemplateSheet(
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val titleFocusRequester = remember { FocusRequester() }
 
     var title by remember(editingTask?.id) { mutableStateOf(editingTask?.title.orEmpty()) }
-    var emoji by remember(editingTask?.id, initialEmoji) { mutableStateOf(initialEmoji.ifBlank { "⏱" }) }
+    var emoji by remember(editingTask?.id, initialEmoji) {
+        mutableStateOf(
+            TimerEmojiGuesser.guess(editingTask?.title.orEmpty(), initialEmoji),
+        )
+    }
+    var userPickedEmoji by remember(editingTask?.id) {
+        mutableStateOf(initialEmoji.isNotBlank() && initialEmoji != TimerEmojiGuesser.DEFAULT_EMOJI)
+    }
     var minutes by remember(editingTask?.id) { mutableIntStateOf((editingTask?.timerMinutes ?: 25).coerceIn(1, 1440)) }
     var minutesText by remember(editingTask?.id) { mutableStateOf(minutes.toString()) }
     var ackMode by remember(editingTask?.id) { mutableStateOf(editingTask?.ackMode ?: defaultAckMode) }
     var notes by remember(editingTask?.id) { mutableStateOf(editingTask?.notes.orEmpty()) }
     var titleError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(editingTask?.id) {
-        if (editingTask == null) {
-            runCatching { titleFocusRequester.requestFocus() }
-        }
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier
@@ -121,21 +123,7 @@ fun TimerTemplateSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
-                TextButton(
-                    onClick = {
-                        val trimmed = title.trim()
-                        if (trimmed.isEmpty()) {
-                            haptics.reject()
-                            titleError = "请输入计时名称"
-                            return@TextButton
-                        }
-                        val safeMins = (minutesText.toIntOrNull() ?: minutes).coerceIn(1, 1440)
-                        haptics.confirm()
-                        onSave(trimmed, emoji, safeMins, ackMode, notes.trim())
-                    },
-                ) {
-                    Text("保存", color = colors.accent, fontWeight = FontWeight.SemiBold)
-                }
+                Spacer(modifier = Modifier.size(48.dp))
             }
 
             // Emoji Selector
@@ -149,6 +137,7 @@ fun TimerTemplateSheet(
                         onClick = {
                             haptics.segmentTick()
                             emoji = item
+                            userPickedEmoji = true
                         },
                         shape = CircleShape,
                         color = if (selected) colors.accentContainer else colors.inputFill,
@@ -171,6 +160,9 @@ fun TimerTemplateSheet(
                 onValueChange = {
                     title = it
                     titleError = null
+                    if (!userPickedEmoji) {
+                        emoji = TimerEmojiGuesser.guess(it)
+                    }
                 },
                 label = { Text("名称") },
                 placeholder = { Text("例如：洗衣服 / 泡茶 / 番茄钟") },
@@ -185,9 +177,7 @@ fun TimerTemplateSheet(
                     focusedBorderColor = colors.accent,
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(titleFocusRequester),
+                modifier = Modifier.fillMaxWidth(),
             )
 
             // Duration Presets + Stepper
@@ -211,11 +201,21 @@ fun TimerTemplateSheet(
                             }
                         },
                         onDecrement = {
-                            val next = (minutes - 5).coerceAtLeast(1)
+                            val next = (minutes - 1).coerceAtLeast(1)
                             minutes = next
                             minutesText = next.toString()
                         },
                         onIncrement = {
+                            val next = (minutes + 1).coerceAtMost(1440)
+                            minutes = next
+                            minutesText = next.toString()
+                        },
+                        onLongDecrement = {
+                            val next = (minutes - 5).coerceAtLeast(1)
+                            minutes = next
+                            minutesText = next.toString()
+                        },
+                        onLongIncrement = {
                             val next = (minutes + 5).coerceAtMost(1440)
                             minutes = next
                             minutesText = next.toString()
@@ -223,6 +223,14 @@ fun TimerTemplateSheet(
                         unitLabel = "分钟",
                         decrementEnabled = minutes > 1,
                         incrementEnabled = minutes < 1440,
+                    )
+                }
+                val parsedVal = minutesText.toIntOrNull()
+                if (minutesText.isNotEmpty() && (parsedVal == null || parsedVal !in 1..1440)) {
+                    Text(
+                        text = "请输入 1～1440 分钟之间的有效时长",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.danger,
                     )
                 }
 

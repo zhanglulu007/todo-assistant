@@ -472,7 +472,7 @@
       "expectTitle": "换滤芯",
       "expectSubtitleContains": ["逾期", "11月25日 10:00"],
       "expectAccent": "DANGER",
-      "expectNeedsAttention": true
+      "expectNeedsAttention": false
     },
     {
       "name": "overdue_snoozed_to_yesterday",

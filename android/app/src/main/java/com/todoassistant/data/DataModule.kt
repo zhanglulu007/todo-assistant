@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.todoassistant.data.local.ActionLogDao
 import com.todoassistant.data.local.AdhocTimerDao
 import com.todoassistant.data.local.CalendarEventMappingDao
+import com.todoassistant.data.local.DndSilencedLogDao
 import com.todoassistant.data.local.MetaDao
 import com.todoassistant.data.local.OccurrenceDao
 import com.todoassistant.data.local.SpikeAlarmLogDao
@@ -49,6 +50,7 @@ object DataModule {
                 TodoDatabase.MIGRATION_2_3,
                 TodoDatabase.MIGRATION_3_4,
                 TodoDatabase.MIGRATION_4_5,
+                TodoDatabase.MIGRATION_5_6,
             )
             .build()
 
@@ -91,6 +93,10 @@ object DataModule {
     @Provides
     fun provideTimerTemplateLocalMetaDao(database: TodoDatabase): TimerTemplateLocalMetaDao =
         database.timerTemplateLocalMetaDao()
+
+    @Provides
+    fun provideDndSilencedLogDao(database: TodoDatabase): DndSilencedLogDao =
+        database.dndSilencedLogDao()
 
     @Provides
     @Singleton

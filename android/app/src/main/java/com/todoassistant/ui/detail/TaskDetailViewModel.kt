@@ -77,11 +77,34 @@ class TaskDetailViewModel @Inject constructor(
     fun reopen(item: OccurrenceWithTask) {
         viewModelScope.launch {
             runCatching {
-                todoRepository.reopen(item.occurrence.id)
+                val res = todoRepository.reopenWithUndo(item.occurrence.id)
                 timerLiveUpdateController.syncLiveTimerState()
-                uiEventBus.showMessage("已重新打开「${item.task.title}」")
+                if (res != null) {
+                    uiEventBus.showMessage(
+                        message = "已重新打开「${item.task.title}」",
+                        undoToken = res.second,
+                    )
+                }
             }.onFailure { err ->
                 uiEventBus.showError(err, "重新打开失败")
+            }
+        }
+    }
+
+    fun extendTimerMinutes(item: OccurrenceWithTask, minutes: Int, onDismiss: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val res = todoRepository.extendMinutesWithUndo(item.occurrence.id, minutes)
+                timerLiveUpdateController.syncLiveTimerState()
+                if (res != null) {
+                    uiEventBus.showMessage(
+                        message = "已延长「${item.task.title}」$minutes 分钟",
+                        undoToken = res.second,
+                    )
+                    onDismiss()
+                }
+            }.onFailure { err ->
+                uiEventBus.showError(err, "延长计时失败")
             }
         }
     }
@@ -131,8 +154,10 @@ class TaskDetailViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (item.task.triggerType == TriggerType.INBOX) {
-                    todoRepository.scheduleInboxTask(item.task.id, targetEpochMs)
-                    uiEventBus.showMessage("已安排至 $label")
+                    val res = todoRepository.scheduleInboxTaskWithUndo(item.task.id, targetEpochMs)
+                    if (res != null) {
+                        uiEventBus.showMessage("已安排至 $label", undoToken = res.second)
+                    }
                     onDismiss()
                 } else {
                     val res = todoRepository.snoozeWithUndo(item.occurrence.id, targetEpochMs)

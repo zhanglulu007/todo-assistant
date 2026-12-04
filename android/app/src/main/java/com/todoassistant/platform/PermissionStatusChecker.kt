@@ -113,18 +113,31 @@ class PermissionStatusChecker @Inject constructor(
                 state = if (fullScreenOk) PermissionBadgeState.GRANTED else PermissionBadgeState.MISSING,
                 actionLabel = "全屏设置",
             ),
-            PermissionCheckItem(
-                id = PermissionCheckId.XIAOMI_AUTOSTART,
-                title = "小米自启动管理",
-                subtitle = if (isXiaomiFamily) {
-                    "HyperOS 必选：允许自启动，否则后台/重启后可能拦截闹钟"
+            run {
+                val autoStartOp = if (isXiaomiFamily) {
+                    MiuiAppOpsInspector.checkOp(context, MiuiAppOpsInspector.OP_AUTO_START)
                 } else {
-                    "非小米机型可在应用详情中检查后台启动策略"
-                },
-                statusText = if (hasMiuiAutoStartActivity) "需手动确认" else "打开应用详情",
-                state = PermissionBadgeState.MANUAL_CHECK,
-                actionLabel = "去开启",
-            ),
+                    MiuiOpState.UNAVAILABLE
+                }
+                val (statusText, state) = when (autoStartOp) {
+                    MiuiOpState.ALLOWED -> "已开启" to PermissionBadgeState.GRANTED
+                    MiuiOpState.DENIED -> "未开启" to PermissionBadgeState.MISSING
+                    MiuiOpState.UNAVAILABLE ->
+                        (if (hasMiuiAutoStartActivity) "需手动确认" else "打开应用详情") to PermissionBadgeState.MANUAL_CHECK
+                }
+                PermissionCheckItem(
+                    id = PermissionCheckId.XIAOMI_AUTOSTART,
+                    title = "小米自启动管理",
+                    subtitle = if (isXiaomiFamily) {
+                        "HyperOS 必选：允许自启动，否则后台/重启后可能拦截闹钟"
+                    } else {
+                        "非小米机型可在应用详情中检查后台启动策略"
+                    },
+                    statusText = statusText,
+                    state = state,
+                    actionLabel = if (state == PermissionBadgeState.GRANTED) "查看设置" else "去开启",
+                )
+            },
             PermissionCheckItem(
                 id = PermissionCheckId.NOTIFICATION_CHANNEL,
                 title = "系统通知渠道设置",

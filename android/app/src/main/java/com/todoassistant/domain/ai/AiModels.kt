@@ -78,6 +78,7 @@ data class AiOperation(
     val lunarDay: Int? = null,
     val lunarIsLeap: Boolean = false,
     val ackMode: AckMode? = null,
+    val ackModeExplicit: Boolean = false,
     val calendarMode: CalendarMode? = null,
     val tags: List<String> = emptyList(),
     val subtasks: List<String> = emptyList(),
@@ -167,6 +168,10 @@ data class AiConfig(
     val isOnlineLlmReady: Boolean
         get() = !preferOfflineParser && hasLlmApiKey && llmBaseUrl.isNotBlank()
 
+    /** S2-04: Friendly human-readable model label instead of raw API model identifiers. */
+    val friendlyLlmModelLabel: String
+        get() = formatFriendlyModelName(llmModel)
+
     companion object {
         const val DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
         const val DEFAULT_LLM_MODEL = "deepseek-flash"
@@ -175,6 +180,20 @@ data class AiConfig(
             "deepseek-v4-pro",
             "deepseek-chat",
         )
+
+        fun formatFriendlyModelName(rawModel: String?): String {
+            val cleaned = rawModel?.trim().orEmpty()
+            if (cleaned.isEmpty()) return "在线模型"
+            return when (cleaned.lowercase()) {
+                "deepseek-flash" -> "DeepSeek 快速模型"
+                "deepseek-v4-pro" -> "DeepSeek Pro 模型"
+                "deepseek-chat" -> "DeepSeek 对话模型"
+                "deepseek-reasoner" -> "DeepSeek 推理模型"
+                "gpt-4o-mini" -> "GPT-4o Mini"
+                "gpt-4o" -> "GPT-4o"
+                else -> cleaned
+            }
+        }
     }
 }
 

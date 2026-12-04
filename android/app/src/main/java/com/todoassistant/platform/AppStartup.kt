@@ -6,6 +6,7 @@ import android.util.Log
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.DailyMaintenanceScheduler
 import com.todoassistant.reminder.MissedSummaryScheduler
@@ -34,6 +35,7 @@ class AppStartup @Inject constructor(
     private val occurrenceAlarmSchedulerProvider: Provider<OccurrenceAlarmScheduler>,
     private val syncTriggerCoordinatorProvider: Provider<SyncTriggerCoordinator>,
     private val systemIntegrationCoordinatorProvider: Provider<SystemIntegrationCoordinator>,
+    private val systemDndMonitorProvider: Provider<SystemDndMonitor>,
     private val missedSummarySchedulerProvider: Provider<MissedSummaryScheduler>,
     private val dailyMaintenanceSchedulerProvider: Provider<DailyMaintenanceScheduler>,
     private val widgetUpdaterProvider: Provider<WidgetUpdater>,
@@ -64,6 +66,7 @@ class AppStartup @Inject constructor(
         val firstStart = coordinatorsStarted.compareAndSet(false, true)
         if (firstStart) {
             Log.i(AlarmConstants.PROD_LOG_TAG, "APP_STARTUP_COORDINATORS_START reason=$reason")
+            systemDndMonitorProvider.get().start()
             syncTriggerCoordinatorProvider.get().start()
             systemIntegrationCoordinatorProvider.get().start()
         }
@@ -85,6 +88,7 @@ class AppStartup @Inject constructor(
         if (migratedNow || pendingV2ChannelsNotice.compareAndSet(true, false)) {
             preferencesProvider.get().setV2ChannelsNoticePending(true)
         }
+        preferencesProvider.get().warmupCaches()
         preferencesProvider.get().getOrCreateDeviceId()
         val expanded = todoRepositoryProvider.get().initializeAndExpand(nowMs)
         val synced = occurrenceAlarmSchedulerProvider.get().syncAllAlarms(nowMs)

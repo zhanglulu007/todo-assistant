@@ -1,10 +1,14 @@
 package com.todoassistant.reminder
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.service.quicksettings.TileService
 import com.todoassistant.data.ApplicationScope
 import com.todoassistant.reminder.notify.TimerNotifier
+import com.todoassistant.tile.QuickAddTileService
+import com.todoassistant.tile.QuickTimerTileService
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +35,19 @@ class TimerProgressReceiver : BroadcastReceiver() {
             try {
                 timerNotifier.sync()
                 widgetUpdater.updateAllWidgets()
+                val appCtx = context.applicationContext
+                runCatching {
+                    TileService.requestListeningState(
+                        appCtx,
+                        ComponentName(appCtx, QuickTimerTileService::class.java),
+                    )
+                }
+                runCatching {
+                    TileService.requestListeningState(
+                        appCtx,
+                        ComponentName(appCtx, QuickAddTileService::class.java),
+                    )
+                }
             } finally {
                 pendingResult.finish()
             }

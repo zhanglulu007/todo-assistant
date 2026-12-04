@@ -1,6 +1,5 @@
 package com.todoassistant.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,17 +23,13 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Weekend
 import androidx.compose.material.icons.rounded.WorkOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SelectableDates
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -54,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,8 +70,11 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 /**
- * iOS-style snapping wheel time picker (`02-交互与易用性改造.md` §2.5).
- * Replaces M3 clock dial across TaskEditor, Settings, and Reschedule sheets.
+ * T-D4 / Q2-05: iOS-style circular snapping wheel time picker.
+ * - Circular wrap-around (`23 -> 00`, `59 -> 00`) via centered virtual index space.
+ * - External static unit labels (`时` / `分`) so digits never jitter horizontally while scrolling.
+ * - Pixel-accurate `itemHeightPx / 2` snap threshold via `LocalDensity`.
+ * - Synchronizes scroll position when `initialTime` updates externally.
  */
 @Composable
 fun WheelTimePicker(
@@ -92,7 +90,7 @@ fun WheelTimePicker(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(196.dp),
+            .height(200.dp),
         contentAlignment = Alignment.Center,
     ) {
         // Center selection band
@@ -109,69 +107,91 @@ fun WheelTimePicker(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NumberWheelColumn(
-                range = 0..23,
+            CircularNumberWheelColumn(
+                count = 24,
                 selectedValue = selectedHour,
                 onValueSelected = { h ->
                     selectedHour = h
                     haptics.segmentTick()
                     onTimeChange(LocalTime.of(h, selectedMinute))
                 },
-                labelSuffix = "时",
-                modifier = Modifier.width(104.dp),
+                modifier = Modifier.width(72.dp),
+            )
+            Text(
+                text = "时",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(end = 10.dp),
             )
             Text(
                 text = ":",
                 style = MaterialTheme.typography.headlineSmall.tnumTextStyle(),
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = 6.dp),
             )
-            NumberWheelColumn(
-                range = 0..59,
+            CircularNumberWheelColumn(
+                count = 60,
                 selectedValue = selectedMinute,
                 onValueSelected = { m ->
                     selectedMinute = m
                     haptics.segmentTick()
                     onTimeChange(LocalTime.of(selectedHour, m))
                 },
-                labelSuffix = "分",
-                modifier = Modifier.width(104.dp),
+                modifier = Modifier.width(72.dp),
+            )
+            Text(
+                text = "分",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(start = 2.dp),
             )
         }
     }
 }
 
+private const val WHEEL_VIRTUAL_COUNT = 240_000
+
 @Composable
-private fun NumberWheelColumn(
-    range: IntRange,
+private fun CircularNumberWheelColumn(
+    count: Int,
     selectedValue: Int,
     onValueSelected: (Int) -> Unit,
-    labelSuffix: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = TodoTheme.colors
-    val items = remember(range) { range.toList() }
     val itemHeight = 40.dp
-    // 2 empty padding rows above and below so item index `i` centers when `firstVisibleItemIndex == i`.
-    val initialIndex = (selectedValue - range.first).coerceIn(0, items.lastIndex)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val halfItemHeightPx = with(LocalDensity.current) { (itemHeight / 2).toPx() }
+    val baseCycle = remember(count) { (WHEEL_VIRTUAL_COUNT / 2 / count) * count }
+    val initialVirtualIndex = remember(count) { baseCycle + selectedValue.coerceIn(0, count - 1) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialVirtualIndex)
     val snapBehavior = rememberSnapFlingBehavior(lazyListState = listState)
 
-    val centerIndex by remember {
+    val centerVirtualIndex by remember(halfItemHeightPx) {
         derivedStateOf {
-            val idx = listState.firstVisibleItemIndex +
-                if (listState.firstVisibleItemScrollOffset > 40) 1 else 0
-            idx.coerceIn(0, items.lastIndex)
+            listState.firstVisibleItemIndex +
+                if (listState.firstVisibleItemScrollOffset > halfItemHeightPx) 1 else 0
         }
     }
 
-    LaunchedEffect(listState) {
-        snapshotFlow { centerIndex }
+    // Keep external `selectedValue` changes synced without disrupting active user drags.
+    LaunchedEffect(selectedValue) {
+        val currentValue = ((centerVirtualIndex % count) + count) % count
+        if (currentValue != selectedValue && !listState.isScrollInProgress) {
+            listState.scrollToItem(baseCycle + selectedValue.coerceIn(0, count - 1))
+        }
+    }
+
+    val currentOnValueSelected by androidx.compose.runtime.rememberUpdatedState(onValueSelected)
+
+    LaunchedEffect(listState, count) {
+        snapshotFlow { ((centerVirtualIndex % count) + count) % count }
             .distinctUntilChanged()
             .drop(1)
-            .collect { idx ->
-                onValueSelected(items[idx])
+            .collect { value ->
+                currentOnValueSelected(value)
             }
     }
 
@@ -182,9 +202,9 @@ private fun NumberWheelColumn(
         modifier = modifier.height(itemHeight * 5),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        items(items.size, key = { items[it] }) { idx ->
-            val value = items[idx]
-            val distance = kotlin.math.abs(idx - centerIndex)
+        items(WHEEL_VIRTUAL_COUNT, key = { it }) { virtualIdx ->
+            val value = ((virtualIdx % count) + count) % count
+            val distance = kotlin.math.abs(virtualIdx - centerVirtualIndex)
             val isSelected = distance == 0
             val alpha = when (distance) {
                 0 -> 1f
@@ -199,9 +219,9 @@ private fun NumberWheelColumn(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = String.format(Locale.US, "%02d%s", value, if (isSelected) " $labelSuffix" else ""),
+                    text = String.format(Locale.US, "%02d", value),
                     style = MaterialTheme.typography.titleLarge.tnumTextStyle().copy(
-                        fontSize = if (isSelected) 21.sp else 17.sp,
+                        fontSize = if (isSelected) 22.sp else 17.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     ),
                     color = if (isSelected) colors.textPrimary else colors.textSecondary,
@@ -216,17 +236,19 @@ private fun NumberWheelColumn(
 fun WheelTimePickerSheet(
     title: String = "选择时间",
     initialTime: LocalTime,
+    minTimeInclusive: LocalTime? = null,
     onConfirm: (LocalTime) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = TodoTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var picked by remember(initialTime) { mutableStateOf(initialTime) }
+    val isPastError = minTimeInclusive != null && picked.isBefore(minTimeInclusive)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier
@@ -250,8 +272,15 @@ fun WheelTimePickerSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
-                TextButton(onClick = { onConfirm(picked) }) {
-                    Text("完成", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                TextButton(
+                    onClick = { onConfirm(picked) },
+                    enabled = !isPastError,
+                ) {
+                    Text(
+                        text = "完成",
+                        color = if (isPastError) colors.textDisabled else colors.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
 
@@ -259,12 +288,23 @@ fun WheelTimePickerSheet(
                 initialTime = initialTime,
                 onTimeChange = { picked = it },
             )
+
+            if (isPastError) {
+                val minText = String.format(Locale.US, "%02d:%02d", minTimeInclusive.hour, minTimeInclusive.minute)
+                Text(
+                    text = "今天的时间需晚于当前时刻（请选择 $minText 及以后）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
 
 /**
- * Shared Reschedule / Schedule Date-Time Sheet (`02-交互与易用性改造.md` §4.3, §5).
+ * Shared Reschedule / Schedule Date-Time Sheet (`T-D4`, Q2-06, Q2-10).
  * Used for left-swiping future tasks ("改时间…"), inbox tasks ("安排…"), and TaskDetailSheet ("改到…").
  */
 @Composable
@@ -279,7 +319,8 @@ fun RescheduleDateSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val nowMs = remember { System.currentTimeMillis() }
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember(nowMs) { Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate() }
+    val nowZdt = remember(nowMs) { Instant.ofEpochMilli(nowMs).atZone(zone) }
+    val today = remember(nowZdt) { nowZdt.toLocalDate() }
 
     val tonightTarget = remember(nowMs) {
         ReminderStateMachine.computeSnoozeTonightMs(nowMs, zone.id)
@@ -290,9 +331,9 @@ fun RescheduleDateSheet(
     val tomorrow9Ms = remember(today) {
         ZonedDateTime.of(today.plusDays(1), LocalTime.of(9, 0), zone).toInstant().toEpochMilli()
     }
-    val weekendDate = remember(today) {
+    val weekendDate = remember(today, nowZdt) {
         val nextSat = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY))
-        if (nextSat == today && Instant.ofEpochMilli(nowMs).atZone(zone).hour >= 10) {
+        if (nextSat == today && nowZdt.hour >= 10) {
             today.with(TemporalAdjusters.next(DayOfWeek.SUNDAY))
         } else {
             nextSat
@@ -311,7 +352,10 @@ fun RescheduleDateSheet(
     var showCustomDatePicker by remember { mutableStateOf(false) }
     var customPickedDate by remember {
         mutableStateOf(
-            initialDateTimeMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } ?: today,
+            initialDateTimeMs?.let {
+                val d = Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
+                if (d.isBefore(today)) today else d
+            } ?: today,
         )
     }
     var customPickedTime by remember {
@@ -325,7 +369,7 @@ fun RescheduleDateSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.elevatedSurface,
+        containerColor = colors.canvas,
     ) {
         Column(
             modifier = Modifier
@@ -423,6 +467,22 @@ fun RescheduleDateSheet(
                         if (selectedMs != null) {
                             customPickedDate = Instant.ofEpochMilli(selectedMs).atZone(ZoneOffset.UTC).toLocalDate()
                         }
+                        // Q2-10: If user picks today and the initial clock time is already past, nudge to now + 10 min
+                        // (or tomorrow 09:00 if already at 23:59 so LocalTime.plusMinutes(1) never wraps to 00:00).
+                        val currentNow = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
+                        if (customPickedDate == currentNow.toLocalDate()) {
+                            val nowTime = currentNow.toLocalTime()
+                            if (nowTime.hour == 23 && nowTime.minute >= 59) {
+                                customPickedDate = currentNow.toLocalDate().plusDays(1)
+                                customPickedTime = LocalTime.of(9, 0)
+                            } else {
+                                val minAllowed = nowTime.plusMinutes(1).withSecond(0).withNano(0)
+                                if (customPickedTime.isBefore(minAllowed)) {
+                                    customPickedTime = nowTime.plusMinutes(10).withSecond(0).withNano(0)
+                                        .let { t -> if (t.isBefore(minAllowed)) LocalTime.of(23, 59) else t }
+                                }
+                            }
+                        }
                         showCustomDatePicker = false
                         showCustomTimeWheel = true
                     },
@@ -451,9 +511,21 @@ fun RescheduleDateSheet(
     }
 
     if (showCustomTimeWheel) {
+        val currentNow = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
+        val minTimeForToday = if (customPickedDate == currentNow.toLocalDate()) {
+            val nowTime = currentNow.toLocalTime()
+            if (nowTime.hour == 23 && nowTime.minute >= 59) {
+                LocalTime.MAX
+            } else {
+                nowTime.plusMinutes(1).withSecond(0).withNano(0)
+            }
+        } else {
+            null
+        }
         WheelTimePickerSheet(
             title = "${TodoFormatting.formatSolarHeader(customPickedDate)} · 选择时间",
             initialTime = customPickedTime,
+            minTimeInclusive = minTimeForToday,
             onConfirm = { pickedTime ->
                 customPickedTime = pickedTime
                 showCustomTimeWheel = false

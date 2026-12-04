@@ -17,6 +17,9 @@ import androidx.core.content.ContextCompat
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
+import com.todoassistant.domain.DndStrategySettings
+import com.todoassistant.platform.dnd.DndSnapshot
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.platform.hyperos.HyperIslandSupport
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.TestReminderReceiver
@@ -40,6 +43,7 @@ enum class ReliabilityStatus {
 }
 
 enum class ReliabilityCheckId {
+    SYSTEM_DND,
     NOTIFICATIONS,
     V2_CHANNELS,
     FULL_SCREEN_AND_ALARM,
@@ -72,15 +76,21 @@ data class ReliabilityReport(
     val requiredMissingCount: Int = 0,
     val isXiaomiDevice: Boolean = false,
     val lastTestResult: String? = null,
+    val dndSnapshot: DndSnapshot = DndSnapshot(),
+    val dndStrategySettings: DndStrategySettings = DndStrategySettings(),
 ) {
     val allRequiredReady: Boolean get() = requiredMissingCount == 0
     val allScoredReady: Boolean get() = scoredTotalCount > 0 && scoredReadyCount >= scoredTotalCount
 }
 
 /**
- * T-E1 / `02-交互与易用性改造.md` §3.2:
- * Comprehensive 11-item reliability inspection engine backing Onboarding, Today warning banner,
+ * T-B3 / T-E1: Comprehensive reliability inspection engine backing Onboarding, Today warning banner,
  * Settings badge, and the Reliability Center screen.
+ * v1.2 upgrades:
+ * - Real-time `SYSTEM_DND` + `STREAM_ALARM == 0` detection pinned at top when active/muted.
+ * - Reflection-based Xiaomi/HyperOS AppOps auto-inspection (`10008/10020/10021/10033`) replacing
+ *   manual checkboxes whenever available (SP-5).
+ * - Single-switch `ACTION_NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS` for DND bypass (SP-2).
  */
 @Singleton
 class ReliabilityInspector @Inject constructor(
@@ -88,6 +98,7 @@ class ReliabilityInspector @Inject constructor(
     private val preferencesRepository: DevicePreferencesRepository,
     private val todoRepository: TodoRepository,
     private val liveUpdateDiagnostics: LiveUpdateDiagnostics,
+    private val systemDndMonitor: SystemDndMonitor,
 ) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
@@ -128,10 +139,33 @@ class ReliabilityInspector @Inject constructor(
         val alarmChannel = coreChannels.firstOrNull { it.channelId == NotificationChannelRegistry.CHANNEL_ALARM_V2 }
         val alarmFullOk = fullScreenOk && (alarmChannel?.isDegraded != true)
 
+        val dnd = systemDndMonitor.refreshSnapshot(reason = "reliability_inspect")
+        val dndSettings = preferencesRepository.getDndStrategySettings()
         val autostartConfirmed = preferencesRepository.hyperosAutostartConfirmedFlow.first()
         val lockscreenConfirmed = preferencesRepository.hyperosLockscreenConfirmedFlow.first()
         val bgPopupConfirmed = preferencesRepository.hyperosBgPopupConfirmedFlow.first()
         val hyperLockAndPopupOk = lockscreenConfirmed && bgPopupConfirmed
+
+        val miuiAutoStartOp = if (isXiaomiFamily) {
+            MiuiAppOpsInspector.checkOp(context, MiuiAppOpsInspector.OP_AUTO_START)
+        } else {
+            MiuiOpState.UNAVAILABLE
+        }
+        val miuiLockOp = if (isXiaomiFamily) {
+            MiuiAppOpsInspector.checkOp(context, MiuiAppOpsInspector.OP_SHOW_WHEN_LOCKED)
+        } else {
+            MiuiOpState.UNAVAILABLE
+        }
+        val miuiBgPopupOp = if (isXiaomiFamily) {
+            MiuiAppOpsInspector.checkOp(context, MiuiAppOpsInspector.OP_BACKGROUND_START_ACTIVITY)
+        } else {
+            MiuiOpState.UNAVAILABLE
+        }
+        val miuiFocusOp = if (isXiaomiFamily) {
+            MiuiAppOpsInspector.checkOp(context, MiuiAppOpsInspector.OP_FOCUS_NOTIFICATION)
+        } else {
+            MiuiOpState.UNAVAILABLE
+        }
 
         val isApi36Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
         val canPostPromoted = liveUpdateDiagnostics.canPostPromotedNotifications()
@@ -140,7 +174,11 @@ class ReliabilityInspector @Inject constructor(
         val hyperIslandEnabled = preferencesRepository.hyperIslandEnabledFlow.first()
         val hyperIslandCap = HyperIslandSupport.inspect(context)
         val hyperSupported = hyperIslandCap.protocolVersion >= 3
-        val hyperHasFocus = hyperIslandCap.canShowFocus
+        val hyperHasFocus = when (miuiFocusOp) {
+            MiuiOpState.ALLOWED -> true
+            MiuiOpState.DENIED -> false
+            MiuiOpState.UNAVAILABLE -> hyperIslandCap.canShowFocus
+        }
         val lastTestResult = preferencesRepository.lastTestReminderResultFlow.first()
 
         val alarmCanBypassDnd = alarmChannel?.canBypassDnd == true
@@ -150,7 +188,14 @@ class ReliabilityInspector @Inject constructor(
         val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+        val dndItem = buildSystemDndItem(dnd)
+        val pinDndToTop = dnd.active || dnd.isAlarmStreamMuted
+
         val items = buildList {
+            if (pinDndToTop) {
+                add(dndItem)
+            }
+
             // 1. Notifications
             add(
                 ReliabilityCheckItem(
@@ -222,36 +267,65 @@ class ReliabilityInspector @Inject constructor(
                 ),
             )
 
-            // 6. HyperOS Autostart
+            // 6. HyperOS Autostart (auto-detected via AppOps 10008 on HyperOS, SP-5)
             if (isXiaomiFamily) {
+                val autoStartResolved = miuiAutoStartOp != MiuiOpState.UNAVAILABLE
+                val autoStartOk = if (autoStartResolved) miuiAutoStartOp == MiuiOpState.ALLOWED else autostartConfirmed
                 add(
                     ReliabilityCheckItem(
                         id = ReliabilityCheckId.HYPEROS_AUTOSTART,
                         title = "HyperOS 自启动",
                         description = "开机或被系统清理后重新接管闹钟调度。未开启时重启手机可能漏提醒。",
-                        statusText = if (autostartConfirmed) "已确认开启" else "需手动确认",
-                        status = if (autostartConfirmed) ReliabilityStatus.READY else ReliabilityStatus.WARNING,
+                        statusText = when {
+                            autoStartResolved && autoStartOk -> "已开启（实时检测）"
+                            autoStartResolved -> "未开启（实时检测）"
+                            autostartConfirmed -> "已确认开启"
+                            else -> "需手动确认"
+                        },
+                        status = if (autoStartOk) ReliabilityStatus.READY else ReliabilityStatus.WARNING,
                         tier = ReliabilityTier.RECOMMENDED,
-                        actionLabel = if (autostartConfirmed) "查看设置" else "去开启",
-                        supportsManualConfirm = true,
-                        manualConfirmed = autostartConfirmed,
+                        actionLabel = if (autoStartOk) "查看设置" else "去开启",
+                        supportsManualConfirm = !autoStartResolved,
+                        manualConfirmed = autoStartOk,
                     ),
                 )
 
-                // 7. HyperOS Lockscreen & Background Popup
+                // 7. HyperOS Lockscreen & Background Popup (AppOps 10020 + 10021, SP-5)
+                val bothResolved = miuiLockOp != MiuiOpState.UNAVAILABLE && miuiBgPopupOp != MiuiOpState.UNAVAILABLE
+                val lockAndPopupOk = if (bothResolved) {
+                    miuiLockOp == MiuiOpState.ALLOWED && miuiBgPopupOp == MiuiOpState.ALLOWED
+                } else {
+                    hyperLockAndPopupOk
+                }
+                val lockPopupStatusText = when {
+                    bothResolved && lockAndPopupOk -> "均已开启（实时检测）"
+                    bothResolved -> {
+                        val missing = buildList {
+                            if (miuiLockOp != MiuiOpState.ALLOWED) add("锁屏显示")
+                            if (miuiBgPopupOp != MiuiOpState.ALLOWED) add("后台弹出界面")
+                        }
+                        "未开启：${missing.joinToString("、")}"
+                    }
+                    hyperLockAndPopupOk -> "已确认开启"
+                    else -> "需手动确认"
+                }
                 add(
                     ReliabilityCheckItem(
                         id = ReliabilityCheckId.HYPEROS_LOCKSCREEN_AND_POPUP,
                         title = "锁屏显示与后台弹出界面",
                         description = "HyperOS 下强提醒全屏响铃需开启「锁屏显示」与「后台弹出界面」。",
-                        statusText = if (hyperLockAndPopupOk) "已确认开启" else "需手动确认",
-                        status = if (hyperLockAndPopupOk) ReliabilityStatus.READY else ReliabilityStatus.WARNING,
+                        statusText = lockPopupStatusText,
+                        status = if (lockAndPopupOk) ReliabilityStatus.READY else ReliabilityStatus.WARNING,
                         tier = ReliabilityTier.RECOMMENDED,
                         actionLabel = "权限设置",
-                        supportsManualConfirm = true,
-                        manualConfirmed = hyperLockAndPopupOk,
+                        supportsManualConfirm = !bothResolved,
+                        manualConfirmed = lockAndPopupOk,
                     ),
                 )
+            }
+
+            if (!pinDndToTop) {
+                add(dndItem)
             }
 
             // 8. Live Update (Android 16+)
@@ -266,7 +340,7 @@ class ReliabilityInspector @Inject constructor(
                 ReliabilityCheckItem(
                     id = ReliabilityCheckId.LIVE_UPDATE,
                     title = "实时活动（Live Update）",
-                    description = "计时进行中在状态栏与锁屏常驻实时倒计时胶囊。",
+                    description = "计时与强提醒在状态栏与锁屏常驻胶囊；HyperOS 需同步在通知设置中开启「实时动态」。",
                     statusText = liveText,
                     status = when {
                         !isApi36Plus -> ReliabilityStatus.INFO
@@ -280,16 +354,16 @@ class ReliabilityInspector @Inject constructor(
 
             // 9. HyperOS Super Island
             val islandText = when {
-                !hyperSupported -> "当前设备不支持（自动使用标准实时活动）"
-                !hyperIslandEnabled -> "已在显示设置中关闭"
-                !hyperHasFocus -> "设备支持，需系统授权焦点通知"
-                else -> "已支持（协议 v${hyperIslandCap.protocolVersion}）"
+                !hyperSupported -> "系统不支持（已用标准实时活动）"
+                !hyperIslandEnabled -> "标准实时活动（默认）"
+                !hyperHasFocus -> "需系统授权焦点通知"
+                else -> "已启用（协议 v${hyperIslandCap.protocolVersion}）"
             }
             add(
                 ReliabilityCheckItem(
                     id = ReliabilityCheckId.HYPER_ISLAND,
                     title = "小米超级岛（实验）",
-                    description = "计时与响铃时在顶部灵动岛展示实时状态；不可用时自动回退标准通知。",
+                    description = "默认使用 Android 16 原生实时活动即可覆盖状态栏与息屏显示；如需实验特性可在开发者选项中开启。",
                     statusText = islandText,
                     status = if (hyperSupported && hyperHasFocus && hyperIslandEnabled) {
                         ReliabilityStatus.READY
@@ -297,20 +371,25 @@ class ReliabilityInspector @Inject constructor(
                         ReliabilityStatus.INFO
                     },
                     tier = ReliabilityTier.OPTIONAL,
-                    actionLabel = if (hyperSupported && !hyperHasFocus) "通知设置" else null,
+                    actionLabel = if (hyperSupported && !hyperHasFocus && hyperIslandEnabled) "通知设置" else null,
                 ),
             )
 
-            // 10. DND bypass on alarm_v2 (user-controlled per 01 §2.2)
+            // 10. DND bypass on alarm_v2 (SP-2 single-switch page)
             add(
                 ReliabilityCheckItem(
                     id = ReliabilityCheckId.ALARM_BYPASS_DND,
-                    title = "勿扰模式时允许强提醒",
-                    description = "如需在系统勿扰下仍让强提醒响铃，请在「强提醒」渠道手动开启「忽略勿扰」。",
-                    statusText = if (alarmCanBypassDnd) "已开启忽略勿扰" else "遵循系统勿扰",
-                    status = if (alarmCanBypassDnd) ReliabilityStatus.READY else ReliabilityStatus.INFO,
+                    title = "勿扰模式时允许强提醒穿透",
+                    description = "授予单页「勿扰模式权限」后，可在应用内一键开关「强提醒 / 需确认」是否穿透系统勿扰。",
+                    statusText = when {
+                        dnd.policyAccessGranted && alarmCanBypassDnd -> "已授权 · 强提醒可穿透"
+                        dnd.policyAccessGranted -> "已授权 · 遵循系统勿扰"
+                        alarmCanBypassDnd -> "强提醒已穿透"
+                        else -> "未授权（按系统勿扰策略）"
+                    },
+                    status = if (dnd.policyAccessGranted || alarmCanBypassDnd) ReliabilityStatus.READY else ReliabilityStatus.INFO,
                     tier = ReliabilityTier.OPTIONAL,
-                    actionLabel = "渠道设置",
+                    actionLabel = if (dnd.policyAccessGranted) "勿扰策略" else "去授权",
                 ),
             )
 
@@ -344,6 +423,50 @@ class ReliabilityInspector @Inject constructor(
             requiredMissingCount = requiredMissing,
             isXiaomiDevice = isXiaomiFamily,
             lastTestResult = lastTestResult,
+            dndSnapshot = dnd,
+            dndStrategySettings = dndSettings,
+        )
+    }
+
+    private fun buildSystemDndItem(dnd: DndSnapshot): ReliabilityCheckItem = when {
+        dnd.isAlarmStreamMuted -> ReliabilityCheckItem(
+            id = ReliabilityCheckId.SYSTEM_DND,
+            title = "系统闹钟音量为 0",
+            description = "当前系统「闹钟音量」已被调至 0，强提醒到点时将无法发出响铃声音，建议立即调高闹钟音量。",
+            statusText = "闹钟音量 0/${dnd.alarmStreamMaxVolume} · 强提醒无声",
+            status = ReliabilityStatus.MISSING,
+            tier = ReliabilityTier.REQUIRED,
+            actionLabel = "调整音量",
+        )
+
+        !dnd.canStrongAlarmAudiblyRing -> ReliabilityCheckItem(
+            id = ReliabilityCheckId.SYSTEM_DND,
+            title = "系统勿扰已静音所有闹钟",
+            description = "当前系统处于「${dnd.filterLabelZh}」且拦截闹钟音频，强提醒将无法响铃（仍会弹出界面并振动）。",
+            statusText = "勿扰：${dnd.filterLabelZh} · 强提醒受阻",
+            status = ReliabilityStatus.MISSING,
+            tier = ReliabilityTier.REQUIRED,
+            actionLabel = "勿扰设置",
+        )
+
+        dnd.active -> ReliabilityCheckItem(
+            id = ReliabilityCheckId.SYSTEM_DND,
+            title = "系统勿扰已开启",
+            description = "当前「${dnd.filterLabelZh}」（响铃：${dnd.ringerLabelZh}），将按勿扰策略分流，强提醒仍可响铃。",
+            statusText = "勿扰中（${dnd.filterLabelZh}）· 强提醒可响铃",
+            status = ReliabilityStatus.INFO,
+            tier = ReliabilityTier.OPTIONAL,
+            actionLabel = "勿扰策略",
+        )
+
+        else -> ReliabilityCheckItem(
+            id = ReliabilityCheckId.SYSTEM_DND,
+            title = "系统勿扰与响铃状态",
+            description = "系统勿扰当前关闭，响铃模式为「${dnd.ringerLabelZh}」，闹钟音量 ${dnd.alarmStreamVolume}/${dnd.alarmStreamMaxVolume}。",
+            statusText = "正常 · 勿扰已关闭",
+            status = ReliabilityStatus.READY,
+            tier = ReliabilityTier.OPTIONAL,
+            actionLabel = "勿扰策略",
         )
     }
 
@@ -351,6 +474,15 @@ class ReliabilityInspector @Inject constructor(
     fun createActionIntent(id: ReliabilityCheckId): Intent {
         val packageUri = Uri.parse("package:${context.packageName}")
         val candidate = when (id) {
+            ReliabilityCheckId.SYSTEM_DND -> {
+                val snap = systemDndMonitor.readSnapshot()
+                when {
+                    snap.isAlarmStreamMuted -> systemDndMonitor.createSoundSettingsIntent()
+                    !snap.canStrongAlarmAudiblyRing && snap.policyAccessGranted -> systemDndMonitor.createZenModeSettingsIntent()
+                    else -> systemDndMonitor.createPolicyAccessIntent()
+                }
+            }
+
             ReliabilityCheckId.NOTIFICATIONS, ReliabilityCheckId.HYPER_ISLAND ->
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -386,10 +518,7 @@ class ReliabilityInspector @Inject constructor(
                 liveUpdateDiagnostics.createPromotionSettingsIntent()
 
             ReliabilityCheckId.ALARM_BYPASS_DND ->
-                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    putExtra(Settings.EXTRA_CHANNEL_ID, NotificationChannelRegistry.CHANNEL_ALARM_V2)
-                }
+                systemDndMonitor.createPolicyAccessIntent()
 
             ReliabilityCheckId.FEATURE_PERMISSIONS ->
                 createAppDetailsIntent(packageUri)

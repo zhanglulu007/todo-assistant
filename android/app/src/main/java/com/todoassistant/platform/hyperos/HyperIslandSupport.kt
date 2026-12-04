@@ -88,6 +88,12 @@ object HyperIslandSupport {
         return cap
     }
 
+    fun isXiaomiHyperOs(): Boolean {
+        val mfr = Build.MANUFACTURER.orEmpty().lowercase(Locale.ROOT)
+        val brand = Build.BRAND.orEmpty().lowercase(Locale.ROOT)
+        return mfr in XIAOMI_BRANDS || brand in XIAOMI_BRANDS
+    }
+
     /**
      * P0-2: HyperOS 3/4's Flutter-bridged launcher (`com.miui.home`) miscomputes `RemoteViews`
      * countdown `Chronometer` bases (displaying `elapsedRealtime + remaining` ~100h+) and
@@ -95,10 +101,7 @@ object HyperIslandSupport {
      * refreshed on minute boundaries via `TimerProgressScheduler`.
      */
     fun usesStaticWidgetTimerCountdown(context: Context): Boolean {
-        val mfr = Build.MANUFACTURER.orEmpty().lowercase(Locale.ROOT)
-        val brand = Build.BRAND.orEmpty().lowercase(Locale.ROOT)
-        val isXiaomiFamily = mfr in XIAOMI_BRANDS || brand in XIAOMI_BRANDS
-        if (!isXiaomiFamily) return false
+        if (!isXiaomiHyperOs()) return false
         return Build.VERSION.SDK_INT >= 35 || protocolVersion(context) >= 3
     }
 

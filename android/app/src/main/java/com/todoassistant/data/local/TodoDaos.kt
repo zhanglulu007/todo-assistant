@@ -351,3 +351,21 @@ interface TimerTemplateLocalMetaDao {
     @Query("DELETE FROM timer_template_local_meta WHERE task_id = :taskId")
     suspend fun deleteByTaskId(taskId: String)
 }
+
+@Dao
+interface DndSilencedLogDao {
+    @Query("SELECT * FROM dnd_silenced_log ORDER BY silenced_at_ms DESC")
+    suspend fun getAll(): List<DndSilencedLogEntity>
+
+    @Query("SELECT COUNT(*) FROM dnd_silenced_log")
+    suspend fun getCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DndSilencedLogEntity)
+
+    @Query("DELETE FROM dnd_silenced_log WHERE occurrence_id = :occurrenceId")
+    suspend fun deleteByOccurrenceId(occurrenceId: String)
+
+    @Query("DELETE FROM dnd_silenced_log")
+    suspend fun deleteAll()
+}

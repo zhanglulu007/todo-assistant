@@ -20,6 +20,9 @@ import com.todoassistant.data.local.TodoDatabase
 import com.todoassistant.data.undo.UndoToken
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.ActionLogType
+import com.todoassistant.domain.AttentionClass
+import com.todoassistant.domain.AttentionCounts
+import com.todoassistant.domain.AttentionRules
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.DigestRecordRow
 import com.todoassistant.domain.DigestTaskTagRow
@@ -100,17 +103,11 @@ data class TodaySnapshot(
     val todayPending: List<OccurrenceWithTask> = emptyList(),
     val inboxItems: List<OccurrenceWithTask> = emptyList(),
     val tomorrowPreview: List<OccurrenceWithTask> = emptyList(),
+    val nextUpcoming7d: OccurrenceWithTask? = null,
     val todayCompleted: List<OccurrenceWithTask> = emptyList(),
     val timerStartedAtMap: Map<String, Long> = emptyMap(),
-) {
-    val needsAttentionCount: Int
-        get() = overdueOrMissed.size + activeTimers.count {
-            val due = it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE
-            it.occurrence.state == OccurrenceState.FIRED ||
-                it.occurrence.state == OccurrenceState.MISSED ||
-                due <= System.currentTimeMillis()
-        }
-}
+    val attentionCounts: AttentionCounts = AttentionCounts(),
+)
 
 data class TodayWidgetSnapshot(
     val items: List<OccurrenceWithTask> = emptyList(),
@@ -122,12 +119,14 @@ data class TodayWidgetSnapshot(
     val tomorrowFirstItem: OccurrenceWithTask? = null,
     val timerStartedAtMap: Map<String, Long> = emptyMap(),
     val activeTimerCount: Int = 0,
+    val overtimeTimerCount: Int = 0,
     val overdueCount: Int = 0,
     val todayPendingCount: Int = 0,
+    val attentionCounts: AttentionCounts = AttentionCounts(),
     val generatedAtMs: Long = 0L,
 ) {
     val totalAttentionCount: Int
-        get() = activeTimerCount + overdueCount + todayPendingCount
+        get() = attentionCounts.needsAttention + attentionCounts.todayPending
 }
 
 data class TimerWidgetSnapshot(
@@ -339,8 +338,9 @@ class TodoRepository @Inject constructor(
         return daySnapshotCache.getOrPut(key) {
             val (dayStartMs, dayEndMs) = localDayBoundsMs(date, zoneId)
             val tomorrowEndMs = date.plusDays(2).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            val upcomingEndMs = date.plusDays(8).atStartOfDay(zoneId).toInstant().toEpochMilli()
             val windowStartMs = dayStartMs - DAY_MS
-            observeWindowedOccurrencesWithTasks(windowStartMs, tomorrowEndMs)
+            observeWindowedOccurrencesWithTasks(windowStartMs, upcomingEndMs)
                 .mapLatest { items ->
                     val isSelectedToday = date == LocalDate.now(zoneId)
                     buildDaySnapshot(
@@ -348,6 +348,9 @@ class TodoRepository @Inject constructor(
                         dayStartMs = dayStartMs,
                         dayEndMs = dayEndMs,
                         tomorrowEndMs = tomorrowEndMs,
+                        upcomingEndMs = upcomingEndMs,
+                        nowMs = System.currentTimeMillis(),
+                        zoneId = zoneId,
                         includeGlobalNeedsAttention = isSelectedToday,
                     )
                 }
@@ -380,16 +383,22 @@ class TodoRepository @Inject constructor(
     ): Flow<TodayWidgetSnapshot> {
         val (dayStartMs, dayEndMs) = localDayBoundsMs(day, zoneId)
         val tomorrowEndMs = day.plusDays(2).atStartOfDay(zoneId).toInstant().toEpochMilli()
-        return observeWindowedOccurrencesWithTasks(dayStartMs - DAY_MS, tomorrowEndMs)
+        val upcomingEndMs = day.plusDays(8).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return observeWindowedOccurrencesWithTasks(dayStartMs - DAY_MS, upcomingEndMs)
             .mapLatest { items ->
+                val nowMs = System.currentTimeMillis()
                 val snap = buildDaySnapshot(
                     items = items,
                     dayStartMs = dayStartMs,
                     dayEndMs = dayEndMs,
                     tomorrowEndMs = tomorrowEndMs,
+                    upcomingEndMs = upcomingEndMs,
+                    nowMs = nowMs,
+                    zoneId = zoneId,
                     includeGlobalNeedsAttention = true,
                 )
-                val prioritized = (snap.overdueOrMissed + snap.activeTimers + snap.todayPending).take(10)
+                val prioritized = (snap.overdueOrMissed + snap.activeTimers + snap.todayPending).take(12)
+                val counts = snap.attentionCounts
                 TodayWidgetSnapshot(
                     items = prioritized,
                     needsAttention = snap.overdueOrMissed,
@@ -397,12 +406,14 @@ class TodoRepository @Inject constructor(
                     todayPending = snap.todayPending,
                     inboxItems = snap.inboxItems,
                     todayCompleted = snap.todayCompleted,
-                    tomorrowFirstItem = snap.tomorrowPreview.firstOrNull(),
+                    tomorrowFirstItem = snap.nextUpcoming7d ?: snap.tomorrowPreview.firstOrNull(),
                     timerStartedAtMap = snap.timerStartedAtMap,
-                    activeTimerCount = snap.activeTimers.size,
-                    overdueCount = snap.overdueOrMissed.size,
-                    todayPendingCount = snap.todayPending.size,
-                    generatedAtMs = System.currentTimeMillis(),
+                    activeTimerCount = counts.timerRunning,
+                    overtimeTimerCount = counts.overtimeTimers,
+                    overdueCount = counts.needsAttention,
+                    todayPendingCount = counts.todayPending,
+                    attentionCounts = counts,
+                    generatedAtMs = nowMs,
                 )
             }
             .flowOn(Dispatchers.Default)
@@ -444,6 +455,9 @@ class TodoRepository @Inject constructor(
         dayStartMs: Long,
         dayEndMs: Long,
         tomorrowEndMs: Long,
+        upcomingEndMs: Long,
+        nowMs: Long,
+        zoneId: ZoneId,
         includeGlobalNeedsAttention: Boolean,
     ): TodaySnapshot {
         val activeTimers = ArrayList<OccurrenceWithTask>()
@@ -451,29 +465,12 @@ class TodoRepository @Inject constructor(
         val todayPending = ArrayList<OccurrenceWithTask>()
         val inboxItems = ArrayList<OccurrenceWithTask>()
         val tomorrowPreview = ArrayList<OccurrenceWithTask>()
+        val upcoming7d = ArrayList<OccurrenceWithTask>()
         val todayCompleted = ArrayList<OccurrenceWithTask>()
 
         for (item in items) {
             val occ = item.occurrence
             val task = item.task
-            val scheduled = occ.scheduledAtMs
-
-            if (task.triggerType == TriggerType.TIMER) {
-                when (occ.state) {
-                    OccurrenceState.PENDING, OccurrenceState.FIRED, OccurrenceState.SNOOZED, OccurrenceState.MISSED -> {
-                        if (includeGlobalNeedsAttention) {
-                            activeTimers.add(item)
-                        }
-                    }
-                    OccurrenceState.DONE -> {
-                        if ((occ.completedAtMs ?: 0L) in dayStartMs until dayEndMs) {
-                            todayCompleted.add(item)
-                        }
-                    }
-                    OccurrenceState.SKIPPED -> Unit
-                }
-                continue
-            }
 
             if (task.triggerType == TriggerType.INBOX) {
                 when (occ.state) {
@@ -488,39 +485,54 @@ class TodoRepository @Inject constructor(
                 continue
             }
 
-            when (occ.state) {
-                OccurrenceState.DONE -> {
-                    if ((occ.completedAtMs ?: 0L) in dayStartMs until dayEndMs) {
+            val attentionClass = AttentionRules.classifyWithDayBounds(
+                occurrence = occ,
+                task = task,
+                nowMs = nowMs,
+                startOfTodayMs = dayStartMs,
+                endOfTodayMs = dayEndMs,
+            )
+
+            when (attentionClass) {
+                AttentionClass.DONE -> {
+                    if (occ.state == OccurrenceState.DONE &&
+                        (occ.completedAtMs ?: 0L) in dayStartMs until dayEndMs
+                    ) {
                         todayCompleted.add(item)
                     }
                 }
-                OccurrenceState.SKIPPED -> Unit
-                OccurrenceState.MISSED -> {
+
+                AttentionClass.TIMER_RUNNING -> {
+                    if (includeGlobalNeedsAttention) {
+                        activeTimers.add(item)
+                    }
+                }
+
+                AttentionClass.NEEDS_ATTENTION -> {
                     if (includeGlobalNeedsAttention) {
                         needsAttention.add(item)
                     }
                 }
-                OccurrenceState.PENDING, OccurrenceState.FIRED, OccurrenceState.SNOOZED -> {
-                    // Decision D2: Prior-day NOTIFY+FIRED is excluded from Overdue/Needs Attention & Badge.
-                    if (ReminderPresentation.isPriorDayNotifyDelivered(occ, task, dayStartMs)) {
-                        continue
+
+                AttentionClass.TODAY_PENDING -> {
+                    todayPending.add(item)
+                }
+
+                AttentionClass.NOTIFIED -> {
+                    val eff = occ.snoozeUntilMs ?: occ.scheduledAtMs
+                    if (eff != null && eff in dayStartMs until dayEndMs) {
+                        todayPending.add(item)
                     }
+                }
 
-                    val effectiveMs = occ.snoozeUntilMs ?: scheduled ?: continue
-
-                    // U-04: Group by effectiveMs so a snoozed overdue item leaves Overdue and appears on its target day!
-                    val isConfirmOrAlarmFired = occ.state == OccurrenceState.FIRED &&
-                        (task.ackMode == AckMode.CONFIRM || task.ackMode == AckMode.ALARM)
-
-                    when {
-                        includeGlobalNeedsAttention && (isConfirmOrAlarmFired || effectiveMs < dayStartMs) -> {
-                            needsAttention.add(item)
-                        }
-                        effectiveMs in dayStartMs until dayEndMs -> {
-                            todayPending.add(item)
-                        }
-                        includeGlobalNeedsAttention && effectiveMs in dayEndMs until tomorrowEndMs -> {
+                AttentionClass.UPCOMING -> {
+                    val eff = occ.snoozeUntilMs ?: occ.scheduledAtMs
+                    if (includeGlobalNeedsAttention && eff != null) {
+                        if (eff in dayEndMs until tomorrowEndMs) {
                             tomorrowPreview.add(item)
+                        }
+                        if (eff in dayEndMs until upcomingEndMs) {
+                            upcoming7d.add(item)
                         }
                     }
                 }
@@ -530,7 +542,21 @@ class TodoRepository @Inject constructor(
         val sortedTimers = activeTimers.sortedBy {
             it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE
         }
-        val timerIds = sortedTimers.map { it.occurrence.id }
+        val sortedNeedsAttention = needsAttention.sortedWith(
+            compareBy<OccurrenceWithTask>(
+                {
+                    when {
+                        it.task.ackMode == AckMode.ALARM && it.occurrence.state == OccurrenceState.FIRED -> 0
+                        it.task.triggerType == TriggerType.TIMER -> 1
+                        else -> 2
+                    }
+                },
+                { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE },
+            ),
+        )
+        val timerIds = (sortedTimers + sortedNeedsAttention.filter { it.task.triggerType == TriggerType.TIMER })
+            .map { it.occurrence.id }
+            .distinct()
         val startedMap = if (timerIds.isEmpty()) {
             emptyMap()
         } else {
@@ -539,15 +565,14 @@ class TodoRepository @Inject constructor(
                     .associate { it.occurrenceId to it.startedAtMs }
             }
         }
+        val counts = AttentionRules.summarize(items, nowMs = nowMs, zone = zoneId)
+        val sortedUpcoming7d = upcoming7d.sortedBy {
+            it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE
+        }
 
         return TodaySnapshot(
             activeTimers = sortedTimers,
-            overdueOrMissed = needsAttention.sortedWith(
-                compareBy<OccurrenceWithTask>(
-                    { if (it.task.ackMode == AckMode.ALARM && it.occurrence.state == OccurrenceState.FIRED) 0 else 1 },
-                    { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE },
-                ),
-            ),
+            overdueOrMissed = sortedNeedsAttention,
             todayPending = todayPending.sortedWith(
                 compareBy<OccurrenceWithTask>(
                     { it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE },
@@ -557,8 +582,10 @@ class TodoRepository @Inject constructor(
             tomorrowPreview = tomorrowPreview.sortedBy {
                 it.occurrence.snoozeUntilMs ?: it.occurrence.scheduledAtMs ?: Long.MAX_VALUE
             },
+            nextUpcoming7d = sortedUpcoming7d.firstOrNull(),
             todayCompleted = todayCompleted.sortedByDescending { it.occurrence.completedAtMs ?: 0L },
             timerStartedAtMap = startedMap,
+            attentionCounts = counts,
         )
     }
 
@@ -668,7 +695,6 @@ class TodoRepository @Inject constructor(
         ) { taskEntities, occEntities, tagsByTask, adhocIds ->
             val adhocSet = adhocIds.toSet()
             val nowMs = System.currentTimeMillis()
-            val startOfTodayMs = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val occsByTask = occEntities.groupBy { it.taskId }
             taskEntities.mapNotNull { entity ->
                 if (entity.id in adhocSet) return@mapNotNull null
@@ -684,17 +710,10 @@ class TodoRepository @Inject constructor(
                     }
                     .minByOrNull { it.snoozeUntilMs ?: it.scheduledAtMs ?: Long.MAX_VALUE }
 
-                // Overdue / missed count (excluding D2 prior-day NOTIFY+FIRED)
+                // T-A1 / U2-03: Unified AttentionRules classification (D11: NOTIFY never counts as overdue)
+                val zoneId = ZoneId.systemDefault()
                 val overdueCount = taskOccs.count { occ ->
-                    when {
-                        occ.state == OccurrenceState.MISSED -> true
-                        occ.state.isTerminal -> false
-                        ReminderPresentation.isPriorDayNotifyDelivered(occ, task, startOfTodayMs) -> false
-                        else -> {
-                            val eff = occ.snoozeUntilMs ?: occ.scheduledAtMs
-                            eff != null && eff < nowMs && (occ.state == OccurrenceState.FIRED || eff < startOfTodayMs)
-                        }
-                    }
+                    AttentionRules.classify(occ, task, nowMs, zoneId) == AttentionClass.NEEDS_ATTENTION
                 }
 
                 TaskWithDetails(
@@ -831,36 +850,36 @@ class TodoRepository @Inject constructor(
     // M3 / v1.1 Snapshot Queries (Missed Summary, Glance Widgets, Calendar)
     // -------------------------------------------------------------------------
 
+    suspend fun getAttentionCountsNow(
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): AttentionCounts = withContext(Dispatchers.IO) {
+        val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
+        val items = occurrenceDao.getAllNonDeleted().mapNotNull { entity ->
+            val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
+            OccurrenceWithTask(occurrence = entity.toDomain(), task = task)
+        }
+        AttentionRules.summarize(items, nowMs = nowMs, zone = zoneId)
+    }
+
     /**
-     * Eligible items for Daily Missed Summary Digest per `spec/recurrence.md` §5.2 & Decision D2:
-     * excludes prior-day NOTIFY+FIRED occurrences.
+     * Eligible items for Daily Missed Summary Digest per `spec/recurrence.md` §5.2 & §6 (Decision D11):
+     * unified via `AttentionRules.classify == NEEDS_ATTENTION`.
      */
     suspend fun getMissedSummaryItems(
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): List<OccurrenceWithTask> = withContext(Dispatchers.IO) {
         val localDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-        val startOfTodayMs = localDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val (startOfTodayMs, endOfTodayMs) = localDayBoundsMs(localDate, zoneId)
         val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
         val nonDeletedOccs = occurrenceDao.getAllNonDeleted()
 
         nonDeletedOccs.mapNotNull { entity ->
             val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
             val occ = entity.toDomain()
-            if (ReminderPresentation.isPriorDayNotifyDelivered(occ, task, startOfTodayMs)) {
-                return@mapNotNull null
-            }
-            val eligible = when (occ.state) {
-                OccurrenceState.MISSED -> true
-                OccurrenceState.FIRED -> {
-                    occ.scheduledAtMs != null &&
-                        occ.scheduledAtMs <= nowMs &&
-                        task.ackMode != AckMode.NOTIFY
-                }
-                OccurrenceState.PENDING -> occ.scheduledAtMs != null && occ.scheduledAtMs < startOfTodayMs
-                OccurrenceState.SNOOZED, OccurrenceState.DONE, OccurrenceState.SKIPPED -> false
-            }
-            if (eligible) OccurrenceWithTask(occurrence = occ, task = task) else null
+            val cls = AttentionRules.classifyWithDayBounds(occ, task, nowMs, startOfTodayMs, endOfTodayMs)
+            if (cls == AttentionClass.NEEDS_ATTENTION) OccurrenceWithTask(occurrence = occ, task = task) else null
         }.sortedBy { it.occurrence.scheduledAtMs ?: it.occurrence.lastFiredAtMs ?: Long.MAX_VALUE }
     }
 
@@ -871,6 +890,7 @@ class TodoRepository @Inject constructor(
         val localDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         val (dayStartMs, dayEndMs) = localDayBoundsMs(localDate, zoneId)
         val tomorrowEndMs = localDate.plusDays(2).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val upcomingEndMs = localDate.plusDays(8).atStartOfDay(zoneId).toInstant().toEpochMilli()
         val activeTasksById = taskDao.getAllActiveUnarchived().associate { it.id to it.toDomain() }
         val items = occurrenceDao.getAllNonDeleted().mapNotNull { entity ->
             val task = activeTasksById[entity.taskId] ?: return@mapNotNull null
@@ -881,9 +901,13 @@ class TodoRepository @Inject constructor(
             dayStartMs = dayStartMs,
             dayEndMs = dayEndMs,
             tomorrowEndMs = tomorrowEndMs,
+            upcomingEndMs = upcomingEndMs,
+            nowMs = nowMs,
+            zoneId = zoneId,
             includeGlobalNeedsAttention = true,
         )
-        val prioritized = (snap.overdueOrMissed + snap.activeTimers + snap.todayPending).take(10)
+        val prioritized = (snap.overdueOrMissed + snap.activeTimers + snap.todayPending).take(12)
+        val counts = snap.attentionCounts
         TodayWidgetSnapshot(
             items = prioritized,
             needsAttention = snap.overdueOrMissed,
@@ -891,11 +915,13 @@ class TodoRepository @Inject constructor(
             todayPending = snap.todayPending,
             inboxItems = snap.inboxItems,
             todayCompleted = snap.todayCompleted,
-            tomorrowFirstItem = snap.tomorrowPreview.firstOrNull(),
+            tomorrowFirstItem = snap.nextUpcoming7d ?: snap.tomorrowPreview.firstOrNull(),
             timerStartedAtMap = snap.timerStartedAtMap,
-            activeTimerCount = snap.activeTimers.size,
-            overdueCount = snap.overdueOrMissed.size,
-            todayPendingCount = snap.todayPending.size,
+            activeTimerCount = counts.timerRunning,
+            overtimeTimerCount = counts.overtimeTimers,
+            overdueCount = counts.needsAttention,
+            todayPendingCount = counts.todayPending,
+            attentionCounts = counts,
             generatedAtMs = nowMs,
         )
     }
@@ -2023,10 +2049,20 @@ class TodoRepository @Inject constructor(
         taskId: String,
         dueAtMs: Long,
         nowMs: Long = System.currentTimeMillis(),
-    ): Task? = withContext(Dispatchers.IO) {
+    ): Task? = scheduleInboxTaskWithUndo(taskId, dueAtMs, nowMs)?.first
+
+    /**
+     * T-D6 / U2-14: Schedules an inbox task to a concrete due time and returns an [UndoToken.InboxScheduleUndo].
+     */
+    suspend fun scheduleInboxTaskWithUndo(
+        taskId: String,
+        dueAtMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Task, UndoToken.InboxScheduleUndo>? = withContext(Dispatchers.IO) {
         val existing = taskDao.getById(taskId)?.toDomain() ?: return@withContext null
+        val prevOccs = occurrenceDao.getAllByTaskId(taskId).filter { !it.deleted }.map { it.toDomain() }
         val tagIds = getTaskTagIds(taskId)
-        updateTask(
+        val updated = updateTask(
             taskId = taskId,
             draft = TaskDraft(
                 title = existing.title,
@@ -2042,7 +2078,102 @@ class TodoRepository @Inject constructor(
                 archived = existing.archived,
             ),
             nowMs = nowMs,
+        ) ?: return@withContext null
+        updated to UndoToken.InboxScheduleUndo(
+            taskId = taskId,
+            previousTask = existing,
+            previousOccurrences = prevOccs,
         )
+    }
+
+    /**
+     * T-D6 / U2-14: Reopens a terminal occurrence and returns an [UndoToken.OccurrenceUndo].
+     */
+    suspend fun reopenWithUndo(
+        occurrenceId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Occurrence, UndoToken.OccurrenceUndo>? = withContext(Dispatchers.IO) {
+        val prev = occurrenceDao.getById(occurrenceId)?.toDomain() ?: return@withContext null
+        val updated = reopen(occurrenceId, nowMs) ?: return@withContext null
+        updated to UndoToken.OccurrenceUndo(previous = prev, fromAction = "reopen")
+    }
+
+    /**
+     * T-D6 / U2-14: Soft-deletes a tag and its links and returns an [UndoToken.TagDeleteUndo].
+     */
+    suspend fun deleteTagWithUndo(
+        tagId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): UndoToken.TagDeleteUndo? = withContext(Dispatchers.IO) {
+        val existing = tagDao.getTagById(tagId)?.toDomain() ?: return@withContext null
+        val linkedTaskIds = tagDao.getTaskTagsForTag(tagId).filter { !it.deleted }.map { it.taskId }
+        deleteTag(tagId, nowMs)
+        UndoToken.TagDeleteUndo(tag = existing, linkedTaskIds = linkedTaskIds)
+    }
+
+    /**
+     * T-D1 / U2-12: Atomically completes the earliest non-terminal occurrence (including overdue/missed!)
+     * for each selected task inside a single Room transaction and returns a single [UndoToken.BatchUndo].
+     */
+    suspend fun batchCompleteTasksWithUndo(
+        taskIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): UndoToken.BatchUndo? = withContext(Dispatchers.IO) {
+        if (taskIds.isEmpty()) return@withContext null
+        val tokens = ArrayList<UndoToken>()
+        database.withTransaction {
+            for (taskId in taskIds) {
+                val nonTerminal = occurrenceDao.getAllByTaskId(taskId)
+                    .filter { !it.deleted }
+                    .map { it.toDomain() }
+                    .filter { !it.state.isTerminal }
+                    .sortedWith(
+                        compareBy<Occurrence> { it.snoozeUntilMs ?: it.scheduledAtMs ?: Long.MAX_VALUE }
+                            .thenBy { it.updatedAtMs },
+                    )
+                val targetOcc = nonTerminal.firstOrNull() ?: continue
+                val res = markDoneWithUndo(targetOcc.id, nowMs)
+                if (res != null) {
+                    tokens.add(res.second)
+                }
+            }
+        }
+        if (tokens.isEmpty()) null else UndoToken.BatchUndo(tokens)
+    }
+
+    /**
+     * T-D1 / U2-12: Atomically archives/unarchives selected tasks inside a single Room transaction.
+     */
+    suspend fun batchArchiveTasksWithUndo(
+        taskIds: Set<String>,
+        archived: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): UndoToken.BatchUndo? = withContext(Dispatchers.IO) {
+        if (taskIds.isEmpty()) return@withContext null
+        val tokens = ArrayList<UndoToken>()
+        database.withTransaction {
+            for (taskId in taskIds) {
+                setTaskArchivedWithUndo(taskId, archived, nowMs)?.let { tokens.add(it) }
+            }
+        }
+        if (tokens.isEmpty()) null else UndoToken.BatchUndo(tokens)
+    }
+
+    /**
+     * T-D1 / U2-12: Atomically soft-deletes selected tasks inside a single Room transaction.
+     */
+    suspend fun batchDeleteTasksWithUndo(
+        taskIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): UndoToken.BatchUndo? = withContext(Dispatchers.IO) {
+        if (taskIds.isEmpty()) return@withContext null
+        val tokens = ArrayList<UndoToken>()
+        database.withTransaction {
+            for (taskId in taskIds) {
+                softDeleteTaskWithUndo(taskId, nowMs)?.let { tokens.add(it) }
+            }
+        }
+        if (tokens.isEmpty()) null else UndoToken.BatchUndo(tokens)
     }
 
     /**
@@ -2058,8 +2189,10 @@ class TodoRepository @Inject constructor(
         when (token) {
             is UndoToken.BatchUndo -> {
                 var allOk = true
-                for (sub in token.tokens.asReversed()) {
-                    if (!restore(sub, nowMs)) allOk = false
+                database.withTransaction {
+                    for (sub in token.tokens.asReversed()) {
+                        if (!restore(sub, nowMs)) allOk = false
+                    }
                 }
                 allOk
             }
@@ -2071,6 +2204,82 @@ class TodoRepository @Inject constructor(
 
             is UndoToken.TaskArchiveUndo -> {
                 setTaskArchived(token.taskId, token.previousArchived, nowMs)
+                true
+            }
+
+            is UndoToken.InboxScheduleUndo -> {
+                val prevTask = token.previousTask
+                val currentOccs = occurrenceDao.getAllByTaskId(token.taskId)
+                database.withTransaction {
+                    val (tHlc, _) = stampHlcInTx(nowMs)
+                    val tSeq = nextSeqInTx()
+                    taskDao.upsert(
+                        TaskEntity.fromDomain(
+                            task = prevTask.copy(updatedAtMs = nowMs, hlc = tHlc, localSeq = tSeq),
+                        ),
+                    )
+                    val prevIds = token.previousOccurrences.map { it.id }.toSet()
+                    for (cur in currentOccs) {
+                        if (cur.id !in prevIds && !cur.deleted) {
+                            val (oHlc, _) = stampHlcInTx(nowMs)
+                            val oSeq = nextSeqInTx()
+                            occurrenceDao.upsert(
+                                cur.copy(deleted = true, nextFireAtMs = null, updatedAtMs = nowMs, hlc = oHlc, localSeq = oSeq),
+                            )
+                        }
+                    }
+                    for (prevOcc in token.previousOccurrences) {
+                        val (oHlc, _) = stampHlcInTx(nowMs)
+                        val oSeq = nextSeqInTx()
+                        occurrenceDao.upsert(
+                            OccurrenceEntity.fromDomain(
+                                occurrence = prevOcc.copy(deleted = false, updatedAtMs = nowMs, hlc = oHlc, localSeq = oSeq),
+                            ),
+                        )
+                    }
+                }
+                for (cur in currentOccs) {
+                    alarmScheduler.cancelAlarmsForOccurrence(cur.id)
+                }
+                alarmScheduler.syncAllAlarms(nowMs)
+                notifyLocalMutation()
+                true
+            }
+
+            is UndoToken.TagDeleteUndo -> {
+                database.withTransaction {
+                    val existing = tagDao.getTagById(token.tag.id)
+                    val (hlc, _) = stampHlcInTx(nowMs)
+                    val seq = nextSeqInTx()
+                    if (existing != null) {
+                        tagDao.upsertTag(existing.copy(deleted = false, hlc = hlc, localSeq = seq))
+                    } else {
+                        tagDao.upsertTag(
+                            TagEntity(
+                                id = token.tag.id,
+                                name = token.tag.name,
+                                colorHex = token.tag.colorHex,
+                                hlc = hlc,
+                                deleted = false,
+                                localSeq = seq,
+                            ),
+                        )
+                    }
+                    for (taskId in token.linkedTaskIds) {
+                        val (lHlc, _) = stampHlcInTx(nowMs)
+                        val lSeq = nextSeqInTx()
+                        tagDao.upsertTaskTag(
+                            TaskTagEntity(
+                                taskId = taskId,
+                                tagId = token.tag.id,
+                                hlc = lHlc,
+                                deleted = false,
+                                localSeq = lSeq,
+                            ),
+                        )
+                    }
+                }
+                notifyLocalMutation()
                 true
             }
 

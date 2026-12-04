@@ -1,7 +1,12 @@
 package com.todoassistant.ui.plan
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -40,12 +45,14 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -79,6 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -88,12 +98,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.OccurrenceState
 import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.Tag
 import com.todoassistant.domain.TaskWithDetails
 import com.todoassistant.domain.TriggerType
+import com.todoassistant.domain.presentation.PresentationAccent
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.CreateTagDialog
 import com.todoassistant.ui.components.GroupedPosition
@@ -106,6 +120,7 @@ import com.todoassistant.ui.components.IosSegmentedControl
 import com.todoassistant.ui.components.IosSkeletonRow
 import com.todoassistant.ui.components.RescheduleDateSheet
 import com.todoassistant.ui.components.TagPill
+import com.todoassistant.ui.components.TaskRowModel
 import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.components.groupedItemShape
 import com.todoassistant.ui.components.groupedPositionOf
@@ -132,6 +147,8 @@ fun PlanScreen(
     onCreateTask: (TriggerType?) -> Unit,
     onEditTask: (String) -> Unit,
     initialSegment: String? = null,
+    onConsumeInitialSegment: () -> Unit = {},
+    onSelectionModeChange: (Boolean) -> Unit = {},
     scrollToTopTrigger: Int = 0,
     viewModel: PlanViewModel = hiltViewModel(),
 ) {
@@ -139,10 +156,15 @@ fun PlanScreen(
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
     val listState = rememberLazyListState()
+    val tagRowState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(zone) }
+    val today = uiState.todayDate
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshTodayDate()
+    }
 
     // P-02: Keep search text in UI layer to avoid ViewModel round-trip dropping CJK IME composition
     var localSearchText by rememberSaveable { mutableStateOf("") }
@@ -153,9 +175,11 @@ fun PlanScreen(
             .collect { q -> viewModel.setSearchQuery(q) }
     }
 
+    // U2-10: Consume initialSegment after applying so returning to Plan doesn't hijack segment choice.
     LaunchedEffect(initialSegment) {
         if (!initialSegment.isNullOrBlank()) {
             viewModel.selectSegment(PlanSegment.fromWire(initialSegment))
+            onConsumeInitialSegment()
         }
     }
 
@@ -177,14 +201,64 @@ fun PlanScreen(
     var tagPendingDelete by remember { mutableStateOf<Tag?>(null) }
     var itemForReschedule by remember { mutableStateOf<OccurrenceWithTask?>(null) }
 
-    // Multi-select state for "全部任务"
-    var selectedTaskIds by remember { mutableStateOf(emptySet<String>()) }
+    // U2-04: Persist multi-select IDs across configuration changes & intercept Back button.
+    var selectedTaskIdList by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val selectedTaskIds = remember(selectedTaskIdList) { selectedTaskIdList.toSet() }
     val inSelectionMode = selectedTaskIds.isNotEmpty() && uiState.segment == PlanSegment.ALL
     var showBatchTagDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = inSelectionMode) {
+        selectedTaskIdList = emptyList()
+    }
+
+    LaunchedEffect(inSelectionMode) {
+        onSelectionModeChange(inSelectionMode)
+    }
+
+    // U2-01: Reset tag filter horizontal scroll on segment switch & clear selection outside ALL
     LaunchedEffect(uiState.segment) {
-        if (uiState.segment != PlanSegment.ALL && selectedTaskIds.isNotEmpty()) {
-            selectedTaskIds = emptySet()
+        runCatching { tagRowState.scrollToItem(0) }
+        if (uiState.segment != PlanSegment.ALL && selectedTaskIdList.isNotEmpty()) {
+            selectedTaskIdList = emptyList()
+        }
+    }
+
+    // U2-04: Auto-collapse FAB while scrolling down & hide in Completed / Multiselect modes.
+    // Uses snapshotFlow (never mutating Compose state inside derivedStateOf).
+    var fabVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(listState, inSelectionMode, uiState.segment) {
+        if (inSelectionMode || uiState.segment == PlanSegment.DONE) {
+            fabVisible = false
+            return@LaunchedEffect
+        }
+        fabVisible = true
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
+        kotlinx.coroutines.flow.flow {
+            androidx.compose.runtime.snapshotFlow {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }.collect { emit(it) }
+        }.collect { (curIndex, curOffset) ->
+            val scrollingDown = curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset + 24)
+            val scrollingUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset - 24)
+            when {
+                curIndex == 0 && curOffset <= 12 -> {
+                    fabVisible = true
+                    prevIndex = curIndex
+                    prevOffset = curOffset
+                }
+                scrollingDown -> {
+                    fabVisible = false
+                    prevIndex = curIndex
+                    prevOffset = curOffset
+                }
+                scrollingUp -> {
+                    fabVisible = true
+                    prevIndex = curIndex
+                    prevOffset = curOffset
+                }
+            }
         }
     }
 
@@ -200,7 +274,7 @@ fun PlanScreen(
                 showBottomDivider = isScrolled,
                 actions = {
                     if (inSelectionMode) {
-                        TextButton(onClick = { selectedTaskIds = emptySet() }) {
+                        TextButton(onClick = { selectedTaskIdList = emptyList() }) {
                             Text("取消", color = colors.accent, fontWeight = FontWeight.SemiBold)
                         }
                     } else if (uiState.segment == PlanSegment.ALL) {
@@ -258,7 +332,11 @@ fun PlanScreen(
             )
         },
         floatingActionButton = {
-            if (!inSelectionMode) {
+            AnimatedVisibility(
+                visible = fabVisible,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
+            ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.accent,
@@ -301,7 +379,7 @@ fun PlanScreen(
                         BatchActionItem(Icons.Rounded.Check, "完成", colors.success) {
                             haptics.confirm()
                             viewModel.batchCompleteTasks(selectedTaskIds)
-                            selectedTaskIds = emptySet()
+                            selectedTaskIdList = emptyList()
                         }
                         BatchActionItem(
                             icon = if (uiState.showArchivedInAll) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
@@ -310,15 +388,20 @@ fun PlanScreen(
                         ) {
                             haptics.contextClick()
                             viewModel.batchArchiveTasks(selectedTaskIds, archived = !uiState.showArchivedInAll)
-                            selectedTaskIds = emptySet()
+                            selectedTaskIdList = emptyList()
                         }
                         BatchActionItem(Icons.AutoMirrored.Rounded.Label, "打标签", colors.accent) {
                             showBatchTagDialog = true
                         }
                         BatchActionItem(Icons.Rounded.DeleteOutline, "删除", colors.danger) {
                             haptics.reject()
-                            viewModel.batchDeleteTasks(selectedTaskIds)
-                            selectedTaskIds = emptySet()
+                            // U2-13: Require confirm dialog when deleting >= 2 tasks
+                            if (selectedTaskIds.size >= 2) {
+                                showBatchDeleteConfirm = true
+                            } else {
+                                viewModel.batchDeleteTasks(selectedTaskIds)
+                                selectedTaskIdList = emptyList()
+                            }
                         }
                     }
                 }
@@ -351,34 +434,53 @@ fun PlanScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            // 3. Tag & Archive filter strip (contextual)
+            // U2-01: Dedicated non-scrolling "进行中 / 已归档" row inside ALL segment
+            if (uiState.segment == PlanSegment.ALL) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChipPill(
+                        label = "进行中",
+                        selected = !uiState.showArchivedInAll,
+                        onClick = {
+                            haptics.segmentTick()
+                            viewModel.setShowArchivedInAll(false)
+                        },
+                    )
+                    FilterChipPill(
+                        label = "已归档",
+                        selected = uiState.showArchivedInAll,
+                        onClick = {
+                            haptics.segmentTick()
+                            viewModel.setShowArchivedInAll(true)
+                        },
+                    )
+                }
+            }
+
+            // 3. Tag filter strip with pinned "全部" chip & scroll-reset state (U2-01)
             LazyRow(
+                state = tagRowState,
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
             ) {
-                if (uiState.segment == PlanSegment.ALL) {
-                    item(key = "sub_active") {
-                        FilterChipPill(
-                            label = "进行中",
-                            selected = !uiState.showArchivedInAll,
-                            onClick = {
-                                haptics.segmentTick()
-                                viewModel.setShowArchivedInAll(false)
-                            },
-                        )
-                    }
-                    item(key = "sub_archived") {
-                        FilterChipPill(
-                            label = "已归档",
-                            selected = uiState.showArchivedInAll,
-                            onClick = {
-                                haptics.segmentTick()
-                                viewModel.setShowArchivedInAll(true)
-                            },
-                        )
-                    }
+                item(key = "tag_all_pinned") {
+                    FilterChipPill(
+                        label = "全部",
+                        selected = uiState.selectedTagId == null,
+                        onClick = {
+                            haptics.segmentTick()
+                            if (uiState.selectedTagId != null) {
+                                viewModel.selectTag(null)
+                            }
+                        },
+                    )
                 }
 
                 items(uiState.tags, key = { "tag_${it.id}" }) { tag ->
@@ -484,6 +586,7 @@ fun PlanScreen(
                                 ) { idx, item ->
                                     PlanOccurrenceSwipeRow(
                                         item = item,
+                                        tags = uiState.tagsByTaskId[item.task.id].orEmpty(),
                                         highlightQuery = uiState.searchQuery,
                                         zone = zone,
                                         position = groupedPositionOf(idx, group.items.size),
@@ -518,6 +621,7 @@ fun PlanScreen(
                             ) { idx, item ->
                                 PlanOccurrenceSwipeRow(
                                     item = item,
+                                    tags = uiState.tagsByTaskId[item.task.id].orEmpty(),
                                     highlightQuery = uiState.searchQuery,
                                     zone = zone,
                                     position = groupedPositionOf(idx, uiState.inboxItems.size),
@@ -558,10 +662,10 @@ fun PlanScreen(
                                     onClick = {
                                         if (inSelectionMode) {
                                             haptics.segmentTick()
-                                            selectedTaskIds = if (isSelected) {
-                                                selectedTaskIds - detail.task.id
+                                            selectedTaskIdList = if (isSelected) {
+                                                selectedTaskIdList - detail.task.id
                                             } else {
-                                                selectedTaskIds + detail.task.id
+                                                selectedTaskIdList + detail.task.id
                                             }
                                         } else {
                                             val nextOcc = detail.nextOccurrence
@@ -574,7 +678,9 @@ fun PlanScreen(
                                     },
                                     onLongClick = {
                                         haptics.longPress()
-                                        selectedTaskIds = selectedTaskIds + detail.task.id
+                                        if (detail.task.id !in selectedTaskIds) {
+                                            selectedTaskIdList = selectedTaskIdList + detail.task.id
+                                        }
                                     },
                                     modifier = Modifier.animateItem(),
                                 )
@@ -701,7 +807,7 @@ fun PlanScreen(
                                 onClick = {
                                     showBatchTagDialog = false
                                     viewModel.batchAddTag(selectedTaskIds, tag.id)
-                                    selectedTaskIds = emptySet()
+                                    selectedTaskIdList = emptyList()
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 color = colors.inputFill,
@@ -722,6 +828,31 @@ fun PlanScreen(
             confirmButton = {
                 TextButton(onClick = { showBatchTagDialog = false }) {
                     Text("关闭", color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = colors.elevatedSurface,
+            title = { Text("删除 ${selectedTaskIds.size} 项任务？", color = colors.textPrimary) },
+            text = { Text("确定删除已选中的 ${selectedTaskIds.size} 项任务吗？删除后可在底部提示栏点击撤销。", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBatchDeleteConfirm = false
+                        viewModel.batchDeleteTasks(selectedTaskIds)
+                        selectedTaskIdList = emptyList()
+                    },
+                ) {
+                    Text("删除", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("取消", color = colors.textSecondary)
                 }
             },
         )
@@ -815,9 +946,11 @@ private fun FilterChipPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlanOccurrenceSwipeRow(
     item: OccurrenceWithTask,
+    tags: List<Tag>,
     highlightQuery: String,
     zone: ZoneId,
     position: GroupedPosition,
@@ -854,12 +987,41 @@ private fun PlanOccurrenceSwipeRow(
 
     val effectiveMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs
     val timeText = effectiveMs?.let { TodoFormatting.formatEpochTime(it, zone) }.orEmpty()
+    val rowModel = remember(item, tags, zone) {
+        TaskRowModel.from(
+            occurrence = item.occurrence,
+            task = item.task,
+            tags = tags,
+            nowMs = System.currentTimeMillis(),
+            zone = zone,
+        )
+    }
+    val checkAccentColor = when (rowModel.indicatorAccent) {
+        PresentationAccent.DANGER -> colors.danger
+        PresentationAccent.WARNING -> colors.warning
+        PresentationAccent.ACCENT -> colors.accent
+        PresentationAccent.SUCCESS -> colors.success
+        else -> colors.textTertiary
+    }
+    val trailingColor = when (rowModel.trailingAccent) {
+        PresentationAccent.DANGER -> colors.danger
+        PresentationAccent.WARNING -> colors.warning
+        PresentationAccent.ACCENT -> colors.accent
+        PresentationAccent.SUCCESS -> colors.success
+        else -> colors.textSecondary
+    }
 
     SwipeToDismissBox(
         state = dismissState,
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape),
+            .clip(shape)
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("完成 ${item.task.title}") { onComplete(); true },
+                    CustomAccessibilityAction(leftSwipeLabel) { onSwipeLeft(); true },
+                )
+            },
         backgroundContent = {
             val bg by animateColorAsState(
                 targetValue = when (dismissState.targetValue) {
@@ -901,6 +1063,8 @@ private fun PlanOccurrenceSwipeRow(
                 ) {
                     IosCircularCheckbox(
                         checked = false,
+                        accentColor = checkAccentColor,
+                        contentDescriptionText = "完成 ${item.task.title}",
                         onCheckedChange = {
                             haptics.confirm()
                             onComplete()
@@ -910,7 +1074,7 @@ private fun PlanOccurrenceSwipeRow(
                         modifier = Modifier
                             .weight(1f)
                             .padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = buildHighlightedText(item.task.title, highlightQuery, colors.accent),
@@ -920,20 +1084,48 @@ private fun PlanOccurrenceSwipeRow(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (item.task.subtasks.isNotEmpty()) {
-                            val doneSub = item.task.subtasks.count { it.done }
-                            Text(
-                                text = "子任务 $doneSub/${item.task.subtasks.size}",
-                                style = MaterialTheme.typography.bodySmall.tnumTextStyle(),
-                                color = colors.textSecondary,
-                            )
+                        // U2-02 / V2-16: Render shared TaskRowModel metadata pills (⏰ 强提醒 / 需确认 / 重复 / 子任务 / 标签)
+                        val hasMetaPills = rowModel.ackBadgeText != null ||
+                            rowModel.recurrenceBadgeText != null ||
+                            rowModel.subtaskProgressText != null ||
+                            rowModel.tags.isNotEmpty()
+                        if (hasMetaPills) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                rowModel.ackBadgeText?.let { ackText ->
+                                    val isDangerBadge = rowModel.ackBadgeAccent == PresentationAccent.DANGER
+                                    IosBadgePill(
+                                        text = ackText,
+                                        containerColor = if (isDangerBadge) colors.dangerContainer else colors.accentContainer,
+                                        contentColor = if (isDangerBadge) colors.onDangerContainer else colors.onAccentContainer,
+                                    )
+                                }
+                                rowModel.recurrenceBadgeText?.let { recText ->
+                                    IosBadgePill(
+                                        text = recText,
+                                        containerColor = colors.inputFill,
+                                        contentColor = colors.textSecondary,
+                                    )
+                                }
+                                rowModel.subtaskProgressText?.let { subText ->
+                                    IosBadgePill(
+                                        text = subText,
+                                        containerColor = colors.inputFill,
+                                        contentColor = colors.textSecondary,
+                                    )
+                                }
+                                rowModel.tags.take(3).forEach { tag -> TagPill(tag) }
+                            }
                         }
                     }
                     if (timeText.isNotBlank()) {
                         Text(
                             text = timeText,
                             style = MaterialTheme.typography.labelMedium.tnumTextStyle(),
-                            color = colors.textSecondary,
+                            color = trailingColor,
+                            fontWeight = if (rowModel.trailingAccent == PresentationAccent.DANGER) FontWeight.SemiBold else FontWeight.Medium,
                         )
                     }
                 }
@@ -1010,7 +1202,20 @@ private fun PlanAllTaskRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        // U-11: Red overdue chip separated from future next reminder
+                        // U-11: Red overdue chip separated from future next reminder + U2-02 ack badge
+                        if (task.ackMode == com.todoassistant.domain.AckMode.ALARM) {
+                            IosBadgePill(
+                                text = "⏰ 强提醒",
+                                containerColor = colors.dangerContainer,
+                                contentColor = colors.onDangerContainer,
+                            )
+                        } else if (task.ackMode == com.todoassistant.domain.AckMode.CONFIRM) {
+                            IosBadgePill(
+                                text = "需确认",
+                                containerColor = colors.accentContainer,
+                                contentColor = colors.onAccentContainer,
+                            )
+                        }
                         if (detail.overdueCount > 0) {
                             IosBadgePill(
                                 text = "${detail.overdueCount} 条逾期",
@@ -1054,7 +1259,12 @@ private fun PlanCompletedRow(
 ) {
     val colors = TodoTheme.colors
     val isSkipped = item.occurrence.state == OccurrenceState.SKIPPED
-    val timeText = item.occurrence.completedAtMs?.let { TodoFormatting.formatEpochTime(it, zone) }.orEmpty()
+    val isDelivered = item.occurrence.state == OccurrenceState.FIRED && item.task.ackMode == AckMode.NOTIFY
+    val timeEpochMs = when {
+        isDelivered -> item.occurrence.lastFiredAtMs ?: item.occurrence.scheduledAtMs ?: item.occurrence.updatedAtMs
+        else -> item.occurrence.completedAtMs ?: item.occurrence.updatedAtMs
+    }
+    val timeText = TodoFormatting.formatEpochTime(timeEpochMs, zone)
 
     Surface(
         onClick = onClick,
@@ -1072,9 +1282,17 @@ private fun PlanCompletedRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint = if (isSkipped) colors.textTertiary else colors.success,
+                    imageVector = when {
+                        isSkipped -> Icons.Rounded.SkipNext
+                        isDelivered -> Icons.Rounded.NotificationsNone
+                        else -> Icons.Rounded.CheckCircle
+                    },
+                    contentDescription = when {
+                        isSkipped -> "已跳过"
+                        isDelivered -> "已提醒"
+                        else -> "已完成"
+                    },
+                    tint = if (isSkipped || isDelivered) colors.textTertiary else colors.success,
                     modifier = Modifier.size(18.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -1082,12 +1300,16 @@ private fun PlanCompletedRow(
                         text = buildHighlightedText(item.task.title, highlightQuery, colors.accent),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
-                        textDecoration = TextDecoration.LineThrough,
+                        textDecoration = if (isDelivered) TextDecoration.None else TextDecoration.LineThrough,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (isSkipped) "已跳过 · $timeText" else "完成于 $timeText",
+                        text = when {
+                            isSkipped -> "已跳过 · $timeText"
+                            isDelivered -> "已提醒 · $timeText"
+                            else -> "完成于 $timeText"
+                        },
                         style = MaterialTheme.typography.labelSmall.tnumTextStyle(),
                         color = colors.textTertiary,
                     )

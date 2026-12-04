@@ -13,10 +13,12 @@ import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.ui.common.UiEvent
 import com.todoassistant.ui.common.UiEventBus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -57,12 +59,14 @@ data class PlanDateGroup(
 
 data class PlanUiState(
     val isLoaded: Boolean = false,
+    val todayDate: LocalDate = LocalDate.now(),
     val segment: PlanSegment = PlanSegment.UPCOMING,
     val searchQuery: String = "",
     val showArchivedInAll: Boolean = false,
     val selectedTagId: String? = null,
     val sortOrder: PlanSortOrder = PlanSortOrder.NEXT_FIRE,
     val tags: List<Tag> = emptyList(),
+    val tagsByTaskId: Map<String, List<Tag>> = emptyMap(),
     val upcomingGroups: List<PlanDateGroup> = emptyList(),
     val inboxItems: List<OccurrenceWithTask> = emptyList(),
     val allTasks: List<TaskWithDetails> = emptyList(),
@@ -78,10 +82,33 @@ class PlanViewModel @Inject constructor(
     val uiEventBus: UiEventBus,
 ) : ViewModel() {
 
+    private val todayDateFlow = MutableStateFlow(LocalDate.now())
     private val segmentFlow = MutableStateFlow(PlanSegment.UPCOMING)
     private val searchQueryFlow = MutableStateFlow("")
     private val showArchivedFlow = MutableStateFlow(false)
     private val selectedTagIdFlow = MutableStateFlow<String?>(null)
+
+    init {
+        // U2-11: Midnight date rollover ticker so "明天 / 今天 / 昨天" headers never go stale overnight.
+        viewModelScope.launch {
+            while (true) {
+                val zone = ZoneId.systemDefault()
+                val now = System.currentTimeMillis()
+                val nextMidnight = LocalDate.now(zone).plusDays(1)
+                    .atStartOfDay(zone).toInstant().toEpochMilli()
+                val waitMs = (nextMidnight - now + 500L).coerceIn(1_000L, 25 * 3_600_000L)
+                delay(waitMs)
+                todayDateFlow.value = LocalDate.now(zone)
+            }
+        }
+    }
+
+    fun refreshTodayDate() {
+        val now = LocalDate.now()
+        if (todayDateFlow.value != now) {
+            todayDateFlow.value = now
+        }
+    }
 
     private val filterFlow = combine(
         segmentFlow,
@@ -93,17 +120,21 @@ class PlanViewModel @Inject constructor(
         FilterBundle(seg, query, showArchived, tagId, PlanSortOrder.fromWire(sortWire))
     }
 
-    private val dataFlow = combine(
-        todoRepository.observeUpcomingOccurrences(days = 14),
-        todoRepository.observeInboxOccurrences(),
-        todoRepository.observeAllTasksWithDetails(),
-        todoRepository.observeCompletedHistory(days = 30),
-        todoRepository.observeTags(),
-    ) { upcoming, inbox, allTasks, completed, tags ->
-        DataBundle(upcoming, inbox, allTasks, completed, tags)
+    // U2-11: flatMapLatest on todayDateFlow so crossing midnight refreshes SQL [startMs, endMs) windows.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val dataFlow = todayDateFlow.flatMapLatest { _ ->
+        combine(
+            todoRepository.observeUpcomingOccurrences(days = 14),
+            todoRepository.observeInboxOccurrences(),
+            todoRepository.observeAllTasksWithDetails(),
+            todoRepository.observeCompletedHistory(days = 30),
+            todoRepository.observeTags(),
+        ) { upcoming, inbox, allTasks, completed, tags ->
+            DataBundle(upcoming, inbox, allTasks, completed, tags)
+        }
     }
 
-    val uiState: StateFlow<PlanUiState> = combine(dataFlow, filterFlow) { data, filter ->
+    val uiState: StateFlow<PlanUiState> = combine(dataFlow, filterFlow, todayDateFlow) { data, filter, todayDate ->
         val zone = ZoneId.systemDefault()
         val kw = filter.query.trim()
 
@@ -171,7 +202,10 @@ class PlanViewModel @Inject constructor(
         }
         val completedGroups = filteredCompleted
             .groupBy { item ->
-                val ms = item.occurrence.completedAtMs ?: item.occurrence.updatedAtMs
+                val ms = item.occurrence.completedAtMs
+                    ?: item.occurrence.lastFiredAtMs
+                    ?: item.occurrence.scheduledAtMs
+                    ?: item.occurrence.updatedAtMs
                 Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
             }
             .entries
@@ -180,12 +214,14 @@ class PlanViewModel @Inject constructor(
 
         PlanUiState(
             isLoaded = true,
+            todayDate = todayDate,
             segment = filter.segment,
             searchQuery = filter.query,
             showArchivedInAll = filter.showArchived,
             selectedTagId = filter.tagId,
             sortOrder = filter.sortOrder,
             tags = data.tags,
+            tagsByTaskId = tagsByTaskId,
             upcomingGroups = upcomingGroups,
             inboxItems = filteredInbox,
             allTasks = filteredAll,
@@ -246,8 +282,10 @@ class PlanViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (item.task.triggerType == TriggerType.INBOX) {
-                    todoRepository.scheduleInboxTask(item.task.id, targetEpochMs)
-                    uiEventBus.showMessage("已安排「${item.task.title}」至 $label")
+                    val res = todoRepository.scheduleInboxTaskWithUndo(item.task.id, targetEpochMs)
+                    if (res != null) {
+                        uiEventBus.showMessage("已安排「${item.task.title}」至 $label", undoToken = res.second)
+                    }
                 } else {
                     val res = todoRepository.snoozeWithUndo(item.occurrence.id, targetEpochMs)
                     timerLiveUpdateController.syncLiveTimerState()
@@ -264,9 +302,11 @@ class PlanViewModel @Inject constructor(
     fun reopen(item: OccurrenceWithTask) {
         viewModelScope.launch {
             runCatching {
-                todoRepository.reopen(item.occurrence.id)
+                val res = todoRepository.reopenWithUndo(item.occurrence.id)
                 timerLiveUpdateController.syncLiveTimerState()
-                uiEventBus.showMessage("已重新打开「${item.task.title}」")
+                if (res != null) {
+                    uiEventBus.showMessage("已重新打开「${item.task.title}」", undoToken = res.second)
+                }
             }.onFailure { err ->
                 uiEventBus.showError(err, "重新打开失败")
             }
@@ -300,21 +340,16 @@ class PlanViewModel @Inject constructor(
         }
     }
 
-    // Batch multi-select actions for "全部任务" (02 §8)
+    // Batch multi-select actions for "全部任务" (T-D1 / U2-12: matches earliest non-terminal including overdue)
     fun batchCompleteTasks(taskIds: Set<String>) {
         viewModelScope.launch {
             runCatching {
-                val details = uiState.value.allTasks.filter { it.task.id in taskIds }
-                val tokens = details.mapNotNull { detail ->
-                    detail.nextOccurrence?.id?.let { occId ->
-                        todoRepository.markDoneWithUndo(occId)?.second
-                    }
-                }
+                val batchUndo = todoRepository.batchCompleteTasksWithUndo(taskIds)
                 timerLiveUpdateController.syncLiveTimerState()
-                if (tokens.isNotEmpty()) {
+                if (batchUndo != null) {
                     uiEventBus.showMessage(
-                        message = "已批量完成 ${tokens.size} 项",
-                        undoToken = UndoToken.BatchUndo(tokens),
+                        message = "已批量完成 ${batchUndo.tokens.size} 项",
+                        undoToken = batchUndo,
                     )
                 } else {
                     uiEventBus.showMessage("所选任务暂无可完成的待办实例")
@@ -328,14 +363,12 @@ class PlanViewModel @Inject constructor(
     fun batchArchiveTasks(taskIds: Set<String>, archived: Boolean) {
         viewModelScope.launch {
             runCatching {
-                val tokens = taskIds.mapNotNull { id ->
-                    todoRepository.setTaskArchivedWithUndo(id, archived)
-                }
-                if (tokens.isNotEmpty()) {
+                val batchUndo = todoRepository.batchArchiveTasksWithUndo(taskIds, archived)
+                if (batchUndo != null) {
                     val verb = if (archived) "已归档" else "已取消归档"
                     uiEventBus.showMessage(
-                        message = "$verb ${tokens.size} 项任务",
-                        undoToken = UndoToken.BatchUndo(tokens),
+                        message = "$verb ${batchUndo.tokens.size} 项任务",
+                        undoToken = batchUndo,
                     )
                 }
             }.onFailure { err ->
@@ -347,13 +380,11 @@ class PlanViewModel @Inject constructor(
     fun batchDeleteTasks(taskIds: Set<String>) {
         viewModelScope.launch {
             runCatching {
-                val tokens = taskIds.mapNotNull { id ->
-                    todoRepository.softDeleteTaskWithUndo(id)
-                }
-                if (tokens.isNotEmpty()) {
+                val batchUndo = todoRepository.batchDeleteTasksWithUndo(taskIds)
+                if (batchUndo != null) {
                     uiEventBus.showMessage(
-                        message = "已删除 ${tokens.size} 项任务",
-                        undoToken = UndoToken.BatchUndo(tokens),
+                        message = "已删除 ${batchUndo.tokens.size} 项任务",
+                        undoToken = batchUndo,
                     )
                 }
             }.onFailure { err ->
@@ -387,8 +418,8 @@ class PlanViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (selectedTagIdFlow.value == tagId) selectedTagIdFlow.value = null
-                todoRepository.deleteTag(tagId)
-                uiEventBus.showMessage("已删除标签")
+                val undo = todoRepository.deleteTagWithUndo(tagId)
+                uiEventBus.showMessage("已删除标签", undoToken = undo)
             }.onFailure { err ->
                 uiEventBus.showError(err, "删除标签失败")
             }

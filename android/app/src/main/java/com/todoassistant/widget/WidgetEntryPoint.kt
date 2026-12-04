@@ -1,7 +1,9 @@
 package com.todoassistant.widget
 
+import com.todoassistant.data.AttentionCounter
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
+import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.reminder.DailyMaintenanceScheduler
 import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.reminder.notify.TimerNotifier
@@ -14,6 +16,8 @@ import dagger.hilt.components.SingletonComponent
 @InstallIn(SingletonComponent::class)
 interface WidgetEntryPoint {
     fun todoRepository(): TodoRepository
+    fun attentionCounter(): AttentionCounter
+    fun systemDndMonitor(): SystemDndMonitor
     fun preferencesRepository(): DevicePreferencesRepository
     fun syncEngine(): SyncEngine
     fun widgetUpdater(): WidgetUpdater
