@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.2.0`, `versionCode = 10200`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.3.0`, `versionCode = 10300`).
 
 ## Implemented Milestones
 
@@ -29,6 +29,9 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **System DND & Delivery Engine**: Real-time `SystemDndMonitor` + pure-JVM `DeliveryPlanner` + Room v6 `dnd_silenced_log`, 3-tier DND routing (`by_ack` default), `ReminderHapticsPlayer` throttled double-pulse vibration, N13 post-DND silent digest, `SettingsDndStrategyScreen` with Android 14+ single-app policy access shortcut, `MiuiAppOpsInspector` real-time MIUI permission detection, and in-place protection of existing `*_v2` channels.
   - **Unified Attention & Custom Shade Cards**: Cross-platform `AttentionRules` (`spec/vectors/attention_vectors.json`) + `AttentionCounter`, 3-tier `LockscreenPrivacy` + D17 action auth, single-card `NOTIFIED_DIGEST` badge consolidation, and redesigned HyperOS-native custom `RemoteViews` notification cards (`NotificationCardRenderer`, `TimerLiveForegroundService` with `FOREGROUND_SERVICE_IMMEDIATE`, 40dp semantic icon, 19.5dp title, 31dp live chronometer, 7dp rounded progress bar, and tall 46dp full-capsule buttons).
   - **Desktop Widgets & QS Tile Panel**: Native XML `RemoteViews` inside Glance `SizeMode.Exact` (`WidgetThemeSpec` light/dark + bounded `fontScale`): `TimerWidget` circular gradient ring dial (`TimerDialBitmapRenderer`) with `5分/15分/25分` idle pills & active `+10分`/`完成` capsules; `TodayTasksWidget` breathable 4-row layout (`34dp` rows + `4dp` gaps, zero pill clipping, soft highlight only on active timers & strong alarms, dedicated `3×2`/`4×2` medium layout); translucent Compose `TilePanelActivity` replacing `AlertDialog` on `QuickTimerTileService`.
+- **v1.3 (05 Glass Card Brand Icon, 4-Mode Super Island & Live Card Polish)**:
+  - **Adaptive & Monochrome Icon**: Redesigned app icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) and translucent layered Super Island glyph (`ic_stat_glass_check.xml`) in the unified "05 琉璃叠卡" visual identity.
+  - **4-Mode Live Display & Super Island Refinement**: Added `island_only`（「仅超级岛」）alongside `native`（「岛+浮卡」）, `coexist`（「双卡共存」）, and `custom`（「仅彩色卡」）, new Compose floating overlay `IslandOverlayActivity`, 8-segment full-thickness gradient progress bar (`<= 9` segments, `>= 40‰` min width) with hollow sapphire-white ring tracker (`progressTrackerGlassRingIcon`), Android 17 `STYLE_ICON_AND_TEXT` + solid primary `EMPHASIS_PRIMARY` Done pill, `AlarmRingerService` Super Island promotion companion, and refined `LiveUpdateDiagnostics` / `ReliabilityInspector`.
 
 ## Prerequisites
 

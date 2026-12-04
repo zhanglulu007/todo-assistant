@@ -4,6 +4,27 @@
 
 ---
 
+## [1.3.0] - 2026-12-04
+
+双端全面焕新统一品牌视觉（**「05 琉璃叠卡」**应用图标），并对 Android 端（HyperOS 4.0 / Android 17）超级岛实时更新卡片、4 档展示模式、自绘浮卡与强提醒上岛协同完成深度打磨与真机实测。
+
+### 双端统一品牌图标（「05 琉璃叠卡」）
+- **Android 自适应图标全面焕新**：采用深海蔚蓝至深靛丝绒渐变（`#2563EB → #3730A3 → #1A1744`）配柔和天青/靛蓝环境光晕，叠加两层错落半透明磨砂琉璃卡片与纯净白色对勾（`ic_launcher_background.xml`、`ic_launcher_foreground.xml`），新增系统主题单色矢量图标 `ic_launcher_monochrome.xml` 并接入 `mipmap-anydpi-v26`。
+- **Windows 端图标同步**：按 1:1 矢量规格重绘 `windows/TodoAssistant.App/Assets/app.png`（256×256）与多分辨率 `app.ico`（16/24/32/48/64/128/256），统一窗口标题栏、任务栏、系统托盘、Toast 通知与开始菜单快捷方式图标。
+
+### Android 超级岛实时卡片精修与 4 档展示模式
+- **4 档实时展示模式自由切换**：在 `DevicePreferencesRepository` 与「设置 → 提醒与勿扰 / 外观」中新增 **「仅超级岛（`island_only`）」** 选项，完整提供 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡` 4 档模式，优化 `IosSegmentedControl` 在 4 项分段下的字体紧凑排版。
+- **超级岛展开卡片视觉精修（`TimerNotifier` + `NotificationIconCache`）**：
+  - 去掉右侧圆环大图标，释放主标题、实时倒计时与副标题（统一精简为 `预计 HH:mm 完成` / `共 N 个计时 · 预计 HH:mm 完成` / `已超时 · 原定 HH:mm`）横向呼吸空间；
+  - 进度条升级为 **8 段等厚天青 → 湛蓝 → 钴蓝 → 靛蓝梯度渐变**（游标切分段内时最多 9 段且单段严格 `>= 40‰`，彻底规避 HyperOS / AOSP `NotificationProgressDrawable` 分段过密单条回退），搭配自定义 **镂空白蓝游标环**（`progressTrackerGlassRingIcon`）；
+  - 底部双按钮在 Android 17+ 启用 `STYLE_ICON_AND_TEXT` 细线矢量小图标（`ic_action_extend_clock` / `ic_action_check`），次按钮「+10 分钟」为净白描边胶囊，主按钮「完成」启用 `EMPHASIS_PRIMARY` 实心主色胶囊；
+  - 超级岛左侧圆标采用多层半透明磨砂叠卡矢量 `ic_stat_glass_check` 叠加宝蓝底色 `#2B42B8`，与桌面启动图标高度一致。
+- **超级岛自绘浮卡与强提醒上岛协同**：
+  - 新增原生 Compose 实时浮卡 `IslandOverlayActivity`（同步「05 琉璃叠卡」图标、大字号标题、`预计 HH:mm 完成` 与渐变进度条），支持 `岛+浮卡` 与 `双卡共存` 模式下点按胶囊快捷交互；
+  - `AlarmRingerService` 同步补齐强提醒超级岛伴随/推广胶囊通道，`ReminderNotifier.applyPlatformPrivacy` 统一推广卡片锁屏隐私适配，`ReliabilityInspector` 与 `LiveUpdateDiagnostics` 精准区分「状态栏胶囊与实时活动」与「小米超级岛」权限状态。
+
+---
+
 ## [1.2.0] - 2026-12-04
 
 Android 端围绕 HyperOS 4.0（Android 17）日常真机体验完成全面升级：引入系统勿扰分级分流策略、全新定制通知栏卡片与大号胶囊交互、桌面小部件原生 XML 精确排版与环形表盘视觉重构、控制中心 Compose 面板，并同步对齐 Windows 端与跨端「需要处理」统一判定规范（完整设计文档见 `docs/android-v1.2/`）。

@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.2.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.3.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -23,6 +23,8 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
 - **v1.2 (Unified Attention Semantics & Quiet Hours Terminology)**:
   - Added `AttentionRules` (`TodoAssistant.Core/Recurrence/AttentionRules.cs`) passing all 9 shared golden vector suites including `spec/vectors/attention_vectors.json` (Decision D11: `notify`-only tasks never inflate overdue counts or daily summaries).
   - Unified in-app quiet-hours terminology to 「夜间静默时段」 across Settings and tray UI (Decision D18, 100% wire-compatible).
+- **v1.3 (Unified "05 琉璃叠卡" Brand Icon Sync)**:
+  - Synchronized `Assets/app.png` (256×256) and multi-DPI `Assets/app.ico` (16/24/32/48/64/128/256) to match Android's layered frosted-glass "05 琉璃叠卡" icon across title bar, taskbar, system tray, Toast notifications, and Start Menu shortcut.
 
 ## Build, Test & Run
 
