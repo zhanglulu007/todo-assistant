@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.1.0`, `versionCode = 10100`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.2.0`, `versionCode = 10200`).
 
 ## Implemented Milestones
 
@@ -25,6 +25,10 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **Unified Presentation & Reliability Foundation**: Pure-Kotlin `ReminderPresentation` model (backed by `spec/vectors/presentation_vectors.json`), Room v4 → v5 migration (ephemeral timer flags), `UndoToken` snapshot-based undo/restore across tabs, `AppStartup` idempotent boot/unlock initialization, `DailyMaintenanceScheduler` (`00:00:30` daily rollover), tiered alarm scheduling (`setAlarmClock` vs `setExactAndAllowWhileIdle`), and `LocalFireAlertDispatcher` so online PC sync never suppresses phone notifications/alarms.
   - **Notification, Live Updates & HyperOS Super Island**: v2 notification channel architecture (`NotificationChannelRegistry`, `ReminderNotifier`, `TimerNotifier`, `DigestNotifier`), zero-FGS Android 16/17 promoted Live Updates (`FLAG_PROMOTED_ONGOING` + `Notification.ProgressStyle` + `TimerProgressScheduler`), experimental HyperOS Focus Notification (`HyperIslandSupport` / `HyperIslandParamBuilder`), dedicated `AlarmRingerService` (`.setSilent(true)` against HyperOS ringtone override) & lock-screen `FullScreenAlarmActivity`.
   - **Navigation, Onboarding & Accessibility**: 4-tab layout (`今天` / `计划` / `计时` / `设置`) + `LaunchRequest` deep-link routing, `TaskDetailSheet`, 3-step `OnboardingScreen`, 7-item **提醒可靠性中心** (`ReliabilityScreen` + `TestReminderReceiver`), progressive `TaskEditorScreen` (with `"不限次数"` & custom nag stepper), and 1.5× large-font accessibility pass verified on Xiaomi 15 (HyperOS 4.0 / Android 17).
+- **v1.2 (System DND Strategy, Custom Shade Cards & Native XML Widget Redesign)**:
+  - **System DND & Delivery Engine**: Real-time `SystemDndMonitor` + pure-JVM `DeliveryPlanner` + Room v6 `dnd_silenced_log`, 3-tier DND routing (`by_ack` default), `ReminderHapticsPlayer` throttled double-pulse vibration, N13 post-DND silent digest, `SettingsDndStrategyScreen` with Android 14+ single-app policy access shortcut, `MiuiAppOpsInspector` real-time MIUI permission detection, and in-place protection of existing `*_v2` channels.
+  - **Unified Attention & Custom Shade Cards**: Cross-platform `AttentionRules` (`spec/vectors/attention_vectors.json`) + `AttentionCounter`, 3-tier `LockscreenPrivacy` + D17 action auth, single-card `NOTIFIED_DIGEST` badge consolidation, and redesigned HyperOS-native custom `RemoteViews` notification cards (`NotificationCardRenderer`, `TimerLiveForegroundService` with `FOREGROUND_SERVICE_IMMEDIATE`, 40dp semantic icon, 19.5dp title, 31dp live chronometer, 7dp rounded progress bar, and tall 46dp full-capsule buttons).
+  - **Desktop Widgets & QS Tile Panel**: Native XML `RemoteViews` inside Glance `SizeMode.Exact` (`WidgetThemeSpec` light/dark + bounded `fontScale`): `TimerWidget` circular gradient ring dial (`TimerDialBitmapRenderer`) with `5分/15分/25分` idle pills & active `+10分`/`完成` capsules; `TodayTasksWidget` breathable 4-row layout (`34dp` rows + `4dp` gaps, zero pill clipping, soft highlight only on active timers & strong alarms, dedicated `3×2`/`4×2` medium layout); translucent Compose `TilePanelActivity` replacing `AlertDialog` on `QuickTimerTileService`.
 
 ## Prerequisites
 
@@ -36,7 +40,7 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
 Run inside `android/` (PowerShell):
 
 ```powershell
-# Run JVM unit tests (all 8 golden vectors + OkHttp MockWebServer tests) and Lint
+# Run JVM unit tests (all 9 golden vectors + OkHttp MockWebServer tests) and Lint
 .\gradlew.bat testDebugUnitTest lintDebug --no-configuration-cache
 
 # Build Debug / Release APK (R8 minified + shrunk)

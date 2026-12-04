@@ -204,6 +204,6 @@ public sealed partial class DiagnosticsState : ObservableObject
         }
 
         Version? version = assembly.GetName().Version;
-        return version is null ? "v1.1.0" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+        return version is null ? "v1.2.0" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
     }
 }
