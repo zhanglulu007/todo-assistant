@@ -26,6 +26,8 @@ import com.todoassistant.domain.TodoJson
 import com.todoassistant.domain.UuidV7
 import com.todoassistant.domain.ai.AiConfig
 import com.todoassistant.domain.ai.AsrProvider
+import com.todoassistant.platform.hyperos.aikey.AiKeyConfig
+import com.todoassistant.platform.hyperos.aikey.AiKeyJson
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -891,6 +893,29 @@ class DevicePreferencesRepository @Inject constructor(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // HyperOS 4 Physical AI Key Shortcuts (Device-Local, NEVER Synced)
+    // -------------------------------------------------------------------------
+
+    val aiKeyConfigFlow: Flow<AiKeyConfig> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_AI_KEY_CONFIG_JSON]
+        if (raw.isNullOrBlank()) {
+            AiKeyConfig()
+        } else {
+            runCatching { AiKeyJson.decodeFromString<AiKeyConfig>(raw).normalized() }
+                .getOrDefault(AiKeyConfig())
+        }
+    }
+
+    suspend fun getAiKeyConfig(): AiKeyConfig = aiKeyConfigFlow.first()
+
+    suspend fun setAiKeyConfig(config: AiKeyConfig) {
+        val normalized = config.normalized()
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_KEY_CONFIG_JSON] = AiKeyJson.encodeToString(normalized)
+        }
+    }
+
     companion object {
         const val THEME_MODE_SYSTEM = "system"
         const val THEME_MODE_LIGHT = "light"
@@ -1033,5 +1058,6 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_CONFIRM_NO_ALARM_CLOCK = booleanPreferencesKey("confirm_no_alarm_clock")
         private val KEY_DND_BANNER_DISMISSED_DATE_ISO = stringPreferencesKey("dnd_banner_dismissed_date_iso")
         private val KEY_DND_CONTINUOUS_START_MS = longPreferencesKey("dnd_continuous_start_ms")
+        private val KEY_AI_KEY_CONFIG_JSON = stringPreferencesKey("ai_key_config_json")
     }
 }

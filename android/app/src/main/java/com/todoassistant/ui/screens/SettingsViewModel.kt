@@ -30,6 +30,7 @@ import com.todoassistant.platform.ReliabilityReport
 import com.todoassistant.platform.dnd.DndSnapshot
 import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.aikey.AiKeyConfig
 import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
 import com.todoassistant.platform.hyperos.shizuku.ShizukuStatusSnapshot
 import com.todoassistant.platform.hyperos.shizuku.XmsfBlockStrategy
@@ -255,6 +256,12 @@ class SettingsViewModel @Inject constructor(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = AiConfig(),
+    )
+
+    val aiKeyConfig: StateFlow<AiKeyConfig> = preferencesRepository.aiKeyConfigFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = AiKeyConfig(),
     )
 
     /** S2-06: Emits `null` until real DataStore value arrives so edit drafts never hydrate from synthetic defaults. */

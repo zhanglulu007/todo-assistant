@@ -37,6 +37,10 @@ class LaunchRequestTest {
             LaunchRequest.parseUriString("todoassistant://assistant?voice=1"),
         )
         assertEquals(
+            LaunchRequest.StopAssistantVoice,
+            LaunchRequest.parseUriString("todoassistant://assistant?voice=stop"),
+        )
+        assertEquals(
             LaunchRequest.OpenTab("ai"),
             LaunchRequest.parseUriString("todoassistant://assistant"),
         )
@@ -47,6 +51,10 @@ class LaunchRequestTest {
         assertEquals(
             LaunchRequest.OpenDndSettings,
             LaunchRequest.parseUriString("todoassistant://settings/dnd"),
+        )
+        assertEquals(
+            LaunchRequest.OpenAiKeySettings,
+            LaunchRequest.parseUriString("todoassistant://settings/ai_key"),
         )
         assertEquals(
             LaunchRequest.OpenEditorWithDraft("""{"title":"买牛奶"}"""),

@@ -19,3 +19,6 @@
 -keep class moe.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
 -dontwarn moe.shizuku.**
+
+# Shizuku UserService & AIDL binder classes instantiated by reflection in UID 2000 daemon process.
+-keep class com.todoassistant.platform.hyperos.aikey.** { *; }

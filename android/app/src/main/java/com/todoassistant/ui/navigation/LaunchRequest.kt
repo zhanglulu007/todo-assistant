@@ -17,9 +17,11 @@ sealed interface LaunchRequest {
     data class OpenTab(val tab: String, val segment: String? = null, val clearDigest: String? = null) : LaunchRequest
     data class OpenQuickAdd(val mode: String = "task", val text: String? = null) : LaunchRequest
     data class OpenAssistantVoice(val autoStartVoice: Boolean = true) : LaunchRequest
+    data object StopAssistantVoice : LaunchRequest
     data class OpenEditorWithDraft(val draftJson: String) : LaunchRequest
     data object OpenReliability : LaunchRequest
     data object OpenDndSettings : LaunchRequest
+    data object OpenAiKeySettings : LaunchRequest
 
     companion object {
         fun parseAndConsume(intent: Intent?): LaunchRequest? {
@@ -82,10 +84,11 @@ sealed interface LaunchRequest {
 
                 "assistant", "ai" -> {
                     val voiceParam = query["voice"]
-                    if (voiceParam == "1" || voiceParam.equals("true", ignoreCase = true)) {
-                        OpenAssistantVoice(autoStartVoice = true)
-                    } else {
-                        OpenTab("ai")
+                    when {
+                        voiceParam.equals("stop", ignoreCase = true) -> StopAssistantVoice
+                        voiceParam == "1" || voiceParam.equals("true", ignoreCase = true) ->
+                            OpenAssistantVoice(autoStartVoice = true)
+                        else -> OpenTab("ai")
                     }
                 }
 
@@ -93,6 +96,7 @@ sealed interface LaunchRequest {
                     when (segments.firstOrNull()?.lowercase()) {
                         "reliability" -> OpenReliability
                         "dnd" -> OpenDndSettings
+                        "ai_key", "aikey" -> OpenAiKeySettings
                         else -> OpenTab("settings")
                     }
                 }

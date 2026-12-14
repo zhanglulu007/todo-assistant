@@ -68,6 +68,13 @@ class AiAssistantViewModel @Inject constructor(
         initialValue = AiConfig(),
     )
 
+    /** Emits `null` until real DataStore value loads so cold-start voice deep links never race synthetic defaults. */
+    val aiConfigLoaded: StateFlow<AiConfig?> = preferencesRepository.aiConfigFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null,
+    )
+
     val isRecording: StateFlow<Boolean> = wavVoiceRecorder.isRecording
     val amplitude: StateFlow<Float> = wavVoiceRecorder.amplitude
     val elapsedSeconds: StateFlow<Int> = wavVoiceRecorder.elapsedSeconds
@@ -329,9 +336,11 @@ class AiAssistantViewModel @Inject constructor(
     }
 
     fun startVoiceRecording() {
+        if (wavVoiceRecorder.isRecording.value) return
         if (_uiState.value.isTranscribing || _uiState.value.isPlanning) return
         // A-02 safety guard in ViewModel too
-        if (aiConfig.value.preferOfflineParser) {
+        val currentCfg = aiConfigLoaded.value ?: aiConfig.value
+        if (currentCfg.preferOfflineParser) {
             _uiState.update { it.copy(errorMessage = "离线模式下请使用系统语音输入") }
             return
         }
@@ -350,6 +359,7 @@ class AiAssistantViewModel @Inject constructor(
     }
 
     fun stopVoiceRecordingAndTranscribe() {
+        if (!wavVoiceRecorder.isRecording.value) return
         viewModelScope.launch {
             val file = wavVoiceRecorder.stop()
             if (file == null) {

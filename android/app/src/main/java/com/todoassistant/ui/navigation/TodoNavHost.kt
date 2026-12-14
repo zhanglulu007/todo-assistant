@@ -105,6 +105,7 @@ import com.todoassistant.ui.quickadd.QuickAddSheetBody
 import com.todoassistant.ui.screens.SettingsRoutes
 import com.todoassistant.ui.screens.SettingsScreen
 import com.todoassistant.ui.settings.SettingsAboutScreen
+import com.todoassistant.ui.settings.SettingsAiKeyScreen
 import com.todoassistant.ui.settings.SettingsAssistantScreen
 import com.todoassistant.ui.settings.SettingsCalendarScreen
 import com.todoassistant.ui.settings.SettingsDigestScreen
@@ -391,6 +392,9 @@ fun TodoAssistantRoot(
     var requestedPlanSegment by rememberSaveable { mutableStateOf<String?>(null) }
     var inAppQuickAddRequest by remember { mutableStateOf<InAppQuickAddRequest?>(null) }
     var autoStartVoiceTrigger by remember { mutableIntStateOf(0) }
+    var consumedAutoStartVoiceTrigger by remember { mutableIntStateOf(0) }
+    var stopVoiceTrigger by remember { mutableIntStateOf(0) }
+    var consumedStopVoiceTrigger by remember { mutableIntStateOf(0) }
 
     val scrollToTopTicks = remember {
         mutableStateMapOf(
@@ -569,6 +573,10 @@ fun TodoAssistantRoot(
                 }
             }
 
+            LaunchRequest.StopAssistantVoice -> {
+                stopVoiceTrigger += 1
+            }
+
             is LaunchRequest.OpenEditorWithDraft -> {
                 navController.navigate(taskEditorRoute(draftJson = req.draftJson)) {
                     launchSingleTop = true
@@ -585,6 +593,13 @@ fun TodoAssistantRoot(
             LaunchRequest.OpenDndSettings -> {
                 navigateToTab(TopLevelTab.SETTINGS)
                 navController.navigate(SettingsRoutes.DND_STRATEGY) {
+                    launchSingleTop = true
+                }
+            }
+
+            LaunchRequest.OpenAiKeySettings -> {
+                navigateToTab(TopLevelTab.SETTINGS)
+                navController.navigate(SettingsRoutes.AI_KEY) {
                     launchSingleTop = true
                 }
             }
@@ -814,7 +829,26 @@ fun TodoAssistantRoot(
                         navController.navigate(taskEditorRoute(taskId = taskId))
                     },
                     scrollToTopTrigger = scrollToTopTicks[TopLevelTab.AI.route] ?: 0,
-                    autoStartVoiceTrigger = autoStartVoiceTrigger,
+                    autoStartVoiceTrigger = if (autoStartVoiceTrigger > consumedAutoStartVoiceTrigger) {
+                        autoStartVoiceTrigger
+                    } else {
+                        0
+                    },
+                    onConsumeAutoStartVoice = { token ->
+                        if (token > consumedAutoStartVoiceTrigger) {
+                            consumedAutoStartVoiceTrigger = token
+                        }
+                    },
+                    stopVoiceTrigger = if (stopVoiceTrigger > consumedStopVoiceTrigger) {
+                        stopVoiceTrigger
+                    } else {
+                        0
+                    },
+                    onConsumeStopVoice = { token ->
+                        if (token > consumedStopVoiceTrigger) {
+                            consumedStopVoiceTrigger = token
+                        }
+                    },
                 )
             }
             composable(TopLevelTab.SETTINGS.route) {
@@ -958,6 +992,15 @@ fun TodoAssistantRoot(
                 popExitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { it } + fadeOut(TodoMotion.NavFadeTween) },
             ) {
                 SettingsAssistantScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = SettingsRoutes.AI_KEY,
+                enterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { it } + fadeIn(TodoMotion.NavFadeTween) },
+                exitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeOut(TodoMotion.NavFadeTween) },
+                popEnterTransition = { slideInHorizontally(TodoMotion.NavSlideTween) { -it / 4 } + fadeIn(TodoMotion.NavFadeTween) },
+                popExitTransition = { slideOutHorizontally(TodoMotion.NavSlideTween) { it } + fadeOut(TodoMotion.NavFadeTween) },
+            ) {
+                SettingsAiKeyScreen(onBack = { navController.popBackStack() })
             }
             composable(
                 route = SettingsRoutes.ABOUT,

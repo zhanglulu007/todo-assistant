@@ -7,6 +7,7 @@ import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.platform.hyperos.aikey.AiKeyController
 import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
 import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
 import com.todoassistant.reminder.AlarmConstants
@@ -43,6 +44,7 @@ class AppStartup @Inject constructor(
     private val widgetUpdaterProvider: Provider<WidgetUpdater>,
     private val shizukuAvailabilityProvider: Provider<ShizukuAvailability>,
     private val xmsfFirewallControllerProvider: Provider<XmsfFirewallController>,
+    private val aiKeyControllerProvider: Provider<AiKeyController>,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val coordinatorsStarted = AtomicBoolean(false)
@@ -72,6 +74,7 @@ class AppStartup @Inject constructor(
             Log.i(AlarmConstants.PROD_LOG_TAG, "APP_STARTUP_COORDINATORS_START reason=$reason")
             systemDndMonitorProvider.get().start()
             shizukuAvailabilityProvider.get().start()
+            aiKeyControllerProvider.get().start()
             syncTriggerCoordinatorProvider.get().start()
             systemIntegrationCoordinatorProvider.get().start()
         }

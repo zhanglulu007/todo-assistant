@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -86,6 +87,7 @@ object SettingsRoutes {
     const val SYNC = "settings/sync"
     const val CALENDAR = "settings/calendar"
     const val ASSISTANT = "settings/assistant"
+    const val AI_KEY = "settings/ai_key"
     const val ABOUT = "settings/about"
 }
 
@@ -117,8 +119,10 @@ fun SettingsScreen(
     val calendarSyncEnabled by viewModel.calendarSyncEnabled.collectAsStateWithLifecycle()
     val calendarHasPermission by viewModel.calendarHasPermission.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val aiKeyConfig by viewModel.aiKeyConfig.collectAsStateWithLifecycle()
     val developerOptionsEnabled by viewModel.developerOptionsEnabled.collectAsStateWithLifecycle()
     val reliability by viewModel.reliabilityReport.collectAsStateWithLifecycle()
+    val isXiaomi = remember { HyperIslandSupport.isXiaomiHyperOs() }
 
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
@@ -364,6 +368,16 @@ fun SettingsScreen(
                             value = aiValue,
                             onClick = { onNavigateSubPage(SettingsRoutes.ASSISTANT) },
                         )
+                        if (isXiaomi) {
+                            IosInsetDivider(startIndent = 48.dp)
+                            SettingsNavRow(
+                                icon = Icons.Rounded.Bolt,
+                                iconTint = colors.accent,
+                                title = "AI 实体键快捷动作",
+                                value = if (aiKeyConfig.enabled) "已开启" else "未开启",
+                                onClick = { onNavigateSubPage(SettingsRoutes.AI_KEY) },
+                            )
+                        }
                     }
                 }
             }

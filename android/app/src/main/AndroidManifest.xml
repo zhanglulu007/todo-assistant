@@ -39,6 +39,11 @@
         <package android:name="com.miui.securitycenter" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.xiaomi.xmsf" />
+        <package android:name="com.eg.android.AlipayGphone" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
@@ -136,6 +141,16 @@
             android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/Theme.TodoAssistant.Translucent" />
+
+        <!-- Top-anchored floating notification-style voice card launched by HyperOS AI Key -->
+        <activity
+            android:name=".ui.ai.AiVoiceOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TodoAssistant.Translucent"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- v1.1: Foreground Service exclusively for active ALARM ringing -->
         <service

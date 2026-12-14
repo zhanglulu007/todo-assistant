@@ -125,6 +125,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.todoassistant.data.ai.AiOperationExecutor
 import com.todoassistant.domain.AckMode
+import com.todoassistant.domain.ai.AiConfig
 import com.todoassistant.domain.ai.AiExecutionSummary
 import com.todoassistant.domain.ai.AiOperation
 import com.todoassistant.domain.ai.AiOperationKind
@@ -159,9 +160,13 @@ fun AiAssistantScreen(
     onEditTask: (String) -> Unit = {},
     scrollToTopTrigger: Int = 0,
     autoStartVoiceTrigger: Int = 0,
+    onConsumeAutoStartVoice: (Int) -> Unit = {},
+    stopVoiceTrigger: Int = 0,
+    onConsumeStopVoice: (Int) -> Unit = {},
     viewModel: AiAssistantViewModel = hiltViewModel(),
 ) {
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val aiConfigLoaded by viewModel.aiConfigLoaded.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isRecording by viewModel.isRecording.collectAsStateWithLifecycle()
     val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
@@ -254,9 +259,8 @@ fun AiAssistantScreen(
         }
     }
 
-    fun startRecordingOrPrompt(): Boolean {
+    fun startRecordingOrPrompt(cfg: AiConfig = latestAiConfig): Boolean {
         keyboardController?.hide()
-        val cfg = latestAiConfig
         // A-02: Offline mode or SYSTEM ASR never triggers cloud recording
         if (viewModel.shouldUseSystemSpeech(cfg)) {
             launchSystemSpeech()
@@ -280,10 +284,25 @@ fun AiAssistantScreen(
         }
     }
 
-    // Handle todoassistant://assistant?voice=1 deep link
-    LaunchedEffect(autoStartVoiceTrigger) {
-        if (autoStartVoiceTrigger > 0) {
-            startRecordingOrPrompt()
+    // Handle todoassistant://assistant?voice=1 deep link (wait for real DataStore config on cold start)
+    LaunchedEffect(autoStartVoiceTrigger, aiConfigLoaded) {
+        val loaded = aiConfigLoaded
+        if (autoStartVoiceTrigger > 0 && loaded != null) {
+            onConsumeAutoStartVoice(autoStartVoiceTrigger)
+            if (!latestIsRecording) {
+                startRecordingOrPrompt(loaded)
+            }
+        }
+    }
+
+    // Handle todoassistant://assistant?voice=stop (AI key hold-to-talk release)
+    LaunchedEffect(stopVoiceTrigger) {
+        if (stopVoiceTrigger > 0) {
+            onConsumeStopVoice(stopVoiceTrigger)
+            if (latestIsRecording) {
+                haptics.confirm()
+                viewModel.stopVoiceRecordingAndTranscribe()
+            }
         }
     }
 
@@ -1742,7 +1761,7 @@ private fun OperationPreviewCard(
     }
 }
 
-private fun buildOperationDetailLines(op: AiOperation): List<String> {
+internal fun buildOperationDetailLines(op: AiOperation): List<String> {
     val lines = ArrayList<String>()
     op.triggerType?.let { if (it != com.todoassistant.domain.TriggerType.ONCE) lines.add(it.labelZh) }
     val dueMs = op.dueAtIso?.let { AiOperationExecutor.parseIsoToEpochMs(it) }
