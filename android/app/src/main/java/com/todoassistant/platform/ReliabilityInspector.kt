@@ -21,6 +21,7 @@ import com.todoassistant.domain.DndStrategySettings
 import com.todoassistant.platform.dnd.DndSnapshot
 import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.TestReminderReceiver
 import com.todoassistant.reminder.notify.NotificationChannelRegistry
@@ -99,6 +100,7 @@ class ReliabilityInspector @Inject constructor(
     private val todoRepository: TodoRepository,
     private val liveUpdateDiagnostics: LiveUpdateDiagnostics,
     private val systemDndMonitor: SystemDndMonitor,
+    private val shizukuAvailability: ShizukuAvailability,
 ) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
@@ -364,20 +366,24 @@ class ReliabilityInspector @Inject constructor(
                 ),
             )
 
-            // 9. HyperOS Super Island (driven natively via Android 16 Live Updates on HyperOS 3/4)
+            // 9. HyperOS Super Island (Path B native Live Updates default + optional Path A Shizuku param_v2)
             if (isXiaomiFamily) {
+                val hyperPathAEnabled = preferencesRepository.isHyperIslandEnabled()
+                val shizukuReady = shizukuAvailability.refresh().isReady
                 val islandText = when {
                     !hyperSupported -> "系统不支持超级岛协议"
                     !isApi36Plus -> "需 Android 16+ 实时活动支持"
                     !liveUpdateCapsuleEnabled -> "已切换自定义卡片（未上岛）"
-                    hyperHasFocus || canPostPromoted -> "已接入（实时活动 · 协议 v${hyperIslandCap.protocolVersion}）"
+                    hyperPathAEnabled && shizukuReady -> "私有协议增强中（Shizuku · 协议 v${hyperIslandCap.protocolVersion}）"
+                    hyperPathAEnabled && (hyperHasFocus || canPostPromoted) -> "标准实时活动（Shizuku 未就绪已回退）"
+                    hyperHasFocus || canPostPromoted -> "已接入（标准实时活动 · 协议 v${hyperIslandCap.protocolVersion}）"
                     else -> "需在通知设置开启焦点通知 / 实时动态"
                 }
                 add(
                     ReliabilityCheckItem(
                         id = ReliabilityCheckId.HYPER_ISLAND,
                         title = "小米超级岛",
-                        description = "HyperOS 3/4 已原生对接 Android 16 实时活动，无需私有白名单即可在顶部超级岛与息屏显示计时和强提醒。",
+                        description = "默认通过 Android 16/17 原生实时活动上岛（零门槛）；亦可在「外观与锁屏隐私」选配 Shizuku 私有超级岛增强。",
                         statusText = islandText,
                         status = when {
                             !hyperSupported || !isApi36Plus || !liveUpdateCapsuleEnabled -> ReliabilityStatus.INFO

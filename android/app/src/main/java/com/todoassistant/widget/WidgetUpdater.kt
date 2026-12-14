@@ -64,6 +64,22 @@ class WidgetUpdater @Inject constructor(
         }
         runCatching {
             manager.setWidgetPreviews(
+                receiver = TodayTasksStack2x2WidgetReceiver::class,
+                widgetCategories = categories,
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "TODAY_STACK_2X2_PREVIEW_ERROR err=${err.message}")
+        }
+        runCatching {
+            manager.setWidgetPreviews(
+                receiver = TodayTasksStack4x2WidgetReceiver::class,
+                widgetCategories = categories,
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "TODAY_STACK_4X2_PREVIEW_ERROR err=${err.message}")
+        }
+        runCatching {
+            manager.setWidgetPreviews(
                 receiver = TimerShortcutsWidgetReceiver::class,
                 widgetCategories = categories,
             )

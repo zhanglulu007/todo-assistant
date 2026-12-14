@@ -4,8 +4,8 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="11dp">
+    android:paddingHorizontal="11dp"
+    android:paddingVertical="10dp">
 
     <!-- Compact (2x2) Scheme A Ring Dial Active Layout -->
     <LinearLayout
@@ -60,9 +60,10 @@
             android:layout_weight="1">
 
             <FrameLayout
-                android:layout_width="86dp"
-                android:layout_height="86dp"
-                android:layout_gravity="center">
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:paddingVertical="3dp">
 
                 <ImageView
                     android:id="@+id/timer_active_dial_ring"
@@ -84,17 +85,17 @@
                         android:fontFeatureSettings="tnum"
                         android:includeFontPadding="false"
                         android:maxLines="1"
-                        android:textSize="24dp"
+                        android:textSize="21dp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/timer_active_dial_unit"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="1.5dp"
                         android:includeFontPadding="false"
                         android:maxLines="1"
-                        android:textSize="10dp"
+                        android:textSize="9.5dp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </FrameLayout>
@@ -102,7 +103,7 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="30dp"
+            android:layout_height="28dp"
             android:orientation="horizontal">
 
             <TextView

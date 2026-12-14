@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/notif_progress_glass_track" />
+            <corners android:radius="5dp" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress">
+        <scale android:scaleWidth="100%">
+            <shape android:shape="rectangle">
+                <gradient
+                    android:angle="0"
+                    android:centerColor="#FF007AFF"
+                    android:endColor="#FF4F46E5"
+                    android:startColor="#FF38BDF8"
+                    android:type="linear" />
+                <corners android:radius="5dp" />
+            </shape>
+        </scale>
+    </item>
+</layer-list>

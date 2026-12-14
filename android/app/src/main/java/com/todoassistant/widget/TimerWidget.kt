@@ -196,6 +196,7 @@ private fun TimerWidgetContent(
     val isSingleRow = heightDp < 95f
     val isNarrow = widthDp < 195f
     val isTall = heightDp >= 195f
+    val isCompactDial = heightDp < 168f || (isNarrow && heightDp < 180f)
     val zoneId = ZoneId.systemDefault()
 
     if (BuildConfig.DEBUG) {
@@ -241,6 +242,7 @@ private fun TimerWidgetContent(
             zoneId = zoneId,
             isNarrow = isNarrow,
             isTall = isTall,
+            isCompactDial = isCompactDial,
             theme = theme,
             textScale = textScale,
             openTimerTabPi = openTimerTabPi,
@@ -252,6 +254,7 @@ private fun TimerWidgetContent(
             runningTaskIds = runningTaskIds,
             startingLabel = startingLabel,
             isNarrow = isNarrow,
+            isCompactDial = isCompactDial,
             heightDp = heightDp,
             theme = theme,
             textScale = textScale,
@@ -429,6 +432,7 @@ private fun buildTimerActiveRemoteViews(
     zoneId: ZoneId,
     isNarrow: Boolean,
     isTall: Boolean,
+    isCompactDial: Boolean,
     theme: WidgetThemeSpec,
     textScale: Float,
     openTimerTabPi: PendingIntent,
@@ -491,11 +495,20 @@ private fun buildTimerActiveRemoteViews(
             setImageViewBitmap(R.id.timer_active_dial_ring, ringBitmap)
             setTextViewText(R.id.timer_active_dial_num, dialNum)
             setTextColor(R.id.timer_active_dial_num, accentColor)
-            val numSp = if (dialNum.length >= 3) 20f else 24f
+            val numSp = when {
+                dialNum.length >= 3 && isCompactDial -> 17.5f
+                dialNum.length >= 3 -> 20f
+                isCompactDial -> 21f
+                else -> 24f
+            }
             setTextViewTextSize(R.id.timer_active_dial_num, TypedValue.COMPLEX_UNIT_DIP, numSp * textScale)
             setTextViewText(R.id.timer_active_dial_unit, dialUnit)
             setTextColor(R.id.timer_active_dial_unit, accentColor)
-            setTextViewTextSize(R.id.timer_active_dial_unit, TypedValue.COMPLEX_UNIT_DIP, 10f * textScale)
+            setTextViewTextSize(
+                R.id.timer_active_dial_unit,
+                TypedValue.COMPLEX_UNIT_DIP,
+                (if (isCompactDial) 9.5f else 10f) * textScale,
+            )
 
             setTextViewText(R.id.timer_btn_extend, "+${extendMins}分")
             setTextColor(R.id.timer_btn_extend, extendTextColor)
@@ -560,6 +573,7 @@ private fun buildTimerIdleRemoteViews(
     runningTaskIds: Set<String>,
     startingLabel: String?,
     isNarrow: Boolean,
+    isCompactDial: Boolean,
     heightDp: Float,
     theme: WidgetThemeSpec,
     textScale: Float,
@@ -614,14 +628,24 @@ private fun buildTimerIdleRemoteViews(
                     val numText = if (mins != null && mins > 0) mins.toString() else "--"
                     setTextViewText(R.id.timer_dial_num, numText)
                     setTextColor(R.id.timer_dial_num, theme.textPrimary)
+                    val dialNumDp = when {
+                        numText.length >= 3 && isCompactDial -> 18.5f
+                        numText.length >= 3 -> 22.5f
+                        isCompactDial -> 22.5f
+                        else -> 28f
+                    }
                     setTextViewTextSize(
                         R.id.timer_dial_num,
                         TypedValue.COMPLEX_UNIT_DIP,
-                        (if (numText.length >= 3) 23f else 28f) * textScale,
+                        dialNumDp * textScale,
                     )
                     setTextViewText(R.id.timer_dial_unit, "分钟 ▸")
                     setTextColor(R.id.timer_dial_unit, theme.warningText)
-                    setTextViewTextSize(R.id.timer_dial_unit, TypedValue.COMPLEX_UNIT_DIP, 11f * textScale)
+                    setTextViewTextSize(
+                        R.id.timer_dial_unit,
+                        TypedValue.COMPLEX_UNIT_DIP,
+                        (if (isCompactDial) 9.5f else 11f) * textScale,
+                    )
                     val clickPi = if (model.task.id in runningTaskIds) {
                         openTimerTabPi
                     } else {
@@ -631,10 +655,18 @@ private fun buildTimerIdleRemoteViews(
                 } else {
                     setTextViewText(R.id.timer_dial_num, "+")
                     setTextColor(R.id.timer_dial_num, theme.warningText)
-                    setTextViewTextSize(R.id.timer_dial_num, TypedValue.COMPLEX_UNIT_DIP, 28f * textScale)
+                    setTextViewTextSize(
+                        R.id.timer_dial_num,
+                        TypedValue.COMPLEX_UNIT_DIP,
+                        (if (isCompactDial) 22.5f else 28f) * textScale,
+                    )
                     setTextViewText(R.id.timer_dial_unit, "新建计时")
                     setTextColor(R.id.timer_dial_unit, theme.textSecondary)
-                    setTextViewTextSize(R.id.timer_dial_unit, TypedValue.COMPLEX_UNIT_DIP, 11f * textScale)
+                    setTextViewTextSize(
+                        R.id.timer_dial_unit,
+                        TypedValue.COMPLEX_UNIT_DIP,
+                        (if (isCompactDial) 9.5f else 11f) * textScale,
+                    )
                     setOnClickPendingIntent(R.id.timer_dial_click, openCustomTimerPi)
                 }
             }
@@ -767,7 +799,11 @@ private fun buildTimerIdleRemoteViews(
             ).forEach { (chipId, mins) ->
                 setInt(chipId, "setBackgroundResource", theme.pillMutedBg)
                 setTextColor(chipId, theme.textPrimary)
-                setTextViewTextSize(chipId, TypedValue.COMPLEX_UNIT_DIP, 11.5f * textScale)
+                setTextViewTextSize(
+                    chipId,
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    (if (isCompactDial) 11f else 11.5f) * textScale,
+                )
                 setOnClickPendingIntent(chipId, timerStartAdhocPi(context, mins))
             }
         } else {

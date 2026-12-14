@@ -394,11 +394,17 @@ private fun buildCompactTodayRemoteViews(
     val compactDateTitle = solarParts.firstOrNull().orEmpty().ifBlank { solarHeader }
     val compactWeekday = solarParts.getOrNull(1).orEmpty()
 
+    val hasChips = attentionCount > 0 || totalTimers > 0
+
     return RemoteViews(context.packageName, R.layout.widget_today_compact).apply {
         setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
         setTextViewText(R.id.today_title, compactDateTitle)
         setTextColor(R.id.today_title, theme.textPrimary)
-        setTextViewTextSize(R.id.today_title, TypedValue.COMPLEX_UNIT_DIP, 15.5f * textScale)
+        setTextViewTextSize(
+            R.id.today_title,
+            TypedValue.COMPLEX_UNIT_DIP,
+            (if (dnd.active) 14f else 14.5f) * textScale,
+        )
 
         val statusPart = when {
             !dnd.canStrongAlarmAudiblyRing -> "⚠强提醒无声"
@@ -407,7 +413,7 @@ private fun buildCompactTodayRemoteViews(
             else -> "已清空"
         }
         val subText = if (dnd.canStrongAlarmAudiblyRing && compactWeekday.isNotBlank()) {
-            "$compactWeekday·$statusPart"
+            "$compactWeekday · $statusPart"
         } else {
             statusPart
         }
@@ -416,7 +422,7 @@ private fun buildCompactTodayRemoteViews(
             R.id.today_subtitle,
             if (!dnd.canStrongAlarmAudiblyRing || attentionCount > 0) theme.danger else theme.textTertiary,
         )
-        setTextViewTextSize(R.id.today_subtitle, TypedValue.COMPLEX_UNIT_DIP, 11.5f * textScale)
+        setTextViewTextSize(R.id.today_subtitle, TypedValue.COMPLEX_UNIT_DIP, 11f * textScale)
 
         setOnClickPendingIntent(R.id.today_header_click, openTodayPi)
         setInt(R.id.today_add_btn, "setBackgroundResource", theme.circleAccentSoftBg)
@@ -430,6 +436,7 @@ private fun buildCompactTodayRemoteViews(
         }
 
         setInt(R.id.today_next_card, "setBackgroundResource", theme.pillMutedBg)
+        setInt(R.id.today_next_title, "setMaxLines", if (hasChips) 1 else 2)
         if (nextItem != null) {
             val rowModel = TaskRowModel.from(
                 item = nextItem,
@@ -464,13 +471,14 @@ private fun buildCompactTodayRemoteViews(
             setViewVisibility(R.id.today_next_badge, View.VISIBLE)
             setTextViewText(R.id.today_next_badge, badgeText)
             setTextColor(R.id.today_next_badge, badgeColor)
+            setTextViewTextSize(R.id.today_next_badge, TypedValue.COMPLEX_UNIT_DIP, 10.5f * textScale)
             setTextViewText(R.id.today_next_title, nextItem.task.title)
             setTextColor(R.id.today_next_title, theme.textPrimary)
-            setTextViewTextSize(R.id.today_next_title, TypedValue.COMPLEX_UNIT_DIP, 14.5f * textScale)
+            setTextViewTextSize(R.id.today_next_title, TypedValue.COMPLEX_UNIT_DIP, 13.5f * textScale)
             setViewVisibility(R.id.today_next_meta, View.VISIBLE)
             setTextViewText(R.id.today_next_meta, metaText)
             setTextColor(R.id.today_next_meta, theme.textSecondary)
-            setTextViewTextSize(R.id.today_next_meta, TypedValue.COMPLEX_UNIT_DIP, 12f * textScale)
+            setTextViewTextSize(R.id.today_next_meta, TypedValue.COMPLEX_UNIT_DIP, 11f * textScale)
 
             val detailPi = pendingActivity(
                 context = context,
@@ -484,18 +492,40 @@ private fun buildCompactTodayRemoteViews(
             )
             setOnClickPendingIntent(R.id.today_next_card, detailPi)
         } else {
-            setViewVisibility(R.id.today_next_badge, View.GONE)
-            setTextViewText(
-                R.id.today_next_title,
-                if (snapshot.todayCompleted.isNotEmpty()) "今日已完成${snapshot.todayCompleted.size}项" else "今天没有待办",
-            )
-            setTextColor(R.id.today_next_title, theme.textSecondary)
-            setTextViewTextSize(R.id.today_next_title, TypedValue.COMPLEX_UNIT_DIP, 12.5f * textScale)
-            setViewVisibility(R.id.today_next_meta, View.GONE)
+            val nextUpcoming = snapshot.tomorrowFirstItem
+            setViewVisibility(R.id.today_next_badge, View.VISIBLE)
+            setTextViewTextSize(R.id.today_next_badge, TypedValue.COMPLEX_UNIT_DIP, 10.5f * textScale)
+            setTextViewTextSize(R.id.today_next_title, TypedValue.COMPLEX_UNIT_DIP, 13.5f * textScale)
+            setViewVisibility(R.id.today_next_meta, View.VISIBLE)
+            setTextViewTextSize(R.id.today_next_meta, TypedValue.COMPLEX_UNIT_DIP, 11f * textScale)
+            if (nextUpcoming != null) {
+                val dueMs = nextUpcoming.occurrence.snoozeUntilMs ?: nextUpcoming.occurrence.scheduledAtMs
+                val whenLabel = dueMs?.let { ReminderPresentation.formatRelativeDateTime(it, nowMs, zoneId) }.orEmpty()
+                setTextViewText(R.id.today_next_badge, "明日预告")
+                setTextColor(R.id.today_next_badge, theme.accent)
+                setTextViewText(R.id.today_next_title, nextUpcoming.task.title)
+                setTextColor(R.id.today_next_title, theme.textPrimary)
+                setTextViewText(R.id.today_next_meta, whenLabel.ifBlank { "明日待办" })
+                setTextColor(R.id.today_next_meta, theme.textSecondary)
+            } else if (snapshot.todayCompleted.isNotEmpty()) {
+                setTextViewText(R.id.today_next_badge, "✓ 全部完成")
+                setTextColor(R.id.today_next_badge, theme.success)
+                setTextViewText(R.id.today_next_title, "已完成 ${snapshot.todayCompleted.size} 项")
+                setTextColor(R.id.today_next_title, theme.textPrimary)
+                setTextViewText(R.id.today_next_meta, "点 + 快速记录")
+                setTextColor(R.id.today_next_meta, theme.textTertiary)
+            } else {
+                setTextViewText(R.id.today_next_badge, "今日已清空")
+                setTextColor(R.id.today_next_badge, theme.success)
+                setTextViewText(R.id.today_next_title, "今天没有待办")
+                setTextColor(R.id.today_next_title, theme.textPrimary)
+                setTextViewText(R.id.today_next_meta, "点 + 快速添加")
+                setTextColor(R.id.today_next_meta, theme.textTertiary)
+            }
             setOnClickPendingIntent(R.id.today_next_card, openTodayPi)
         }
 
-        if (attentionCount > 0 || totalTimers > 0) {
+        if (hasChips) {
             setViewVisibility(R.id.today_chips_row, View.VISIBLE)
             if (attentionCount > 0) {
                 setViewVisibility(R.id.today_chip_attention, View.VISIBLE)
@@ -615,7 +645,7 @@ private fun buildStandardTodayRemoteViews(
         setTextViewTextSize(
             R.id.today_title,
             TypedValue.COMPLEX_UNIT_DIP,
-            (if (isShortCard) 17.5f else 19.5f) * textScale,
+            (if (isShortCard) 16.5f else 19.5f) * textScale,
         )
         setTextViewText(R.id.today_subtitle, subtitleLine)
         setTextColor(
@@ -625,7 +655,7 @@ private fun buildStandardTodayRemoteViews(
         setTextViewTextSize(
             R.id.today_subtitle,
             TypedValue.COMPLEX_UNIT_DIP,
-            (if (isShortCard) 12f else 12.5f) * textScale,
+            (if (isShortCard) 11.5f else 12.5f) * textScale,
         )
 
         setOnClickPendingIntent(R.id.today_header_click, openTodayPi)

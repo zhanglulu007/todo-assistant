@@ -33,6 +33,7 @@ class TimerProgressReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         appScope.launch {
             try {
+                android.util.Log.d(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_PROGRESS_TICK_FIRED")
                 timerNotifier.sync()
                 widgetUpdater.updateAllWidgets()
                 val appCtx = context.applicationContext

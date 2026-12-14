@@ -34,6 +34,12 @@ import com.todoassistant.domain.presentation.PresentationAccent
 import com.todoassistant.domain.presentation.PresentationModel
 import com.todoassistant.domain.presentation.ReminderPresentation
 import com.todoassistant.platform.LockscreenPrivacy
+import com.todoassistant.platform.hyperos.HyperIslandActionSpec
+import com.todoassistant.platform.hyperos.HyperIslandParamBuilder
+import com.todoassistant.platform.hyperos.HyperIslandScene
+import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.XmsfBlockStrategy
+import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
 import com.todoassistant.reminder.notify.NotificationChannelRegistry
 import com.todoassistant.reminder.notify.NotificationIconCache
 import com.todoassistant.reminder.notify.NotificationIds
@@ -105,6 +111,9 @@ class AlarmRingerService : Service() {
     lateinit var widgetUpdater: WidgetUpdater
 
     @Inject
+    lateinit var xmsfFirewallController: XmsfFirewallController
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -156,6 +165,7 @@ class AlarmRingerService : Service() {
                 publishState()
                 stopAudioAndVibration()
                 cancelAlarmCapsuleCompanion()
+                releaseXmsfIfNeededAsync()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -210,6 +220,7 @@ class AlarmRingerService : Service() {
         rampJob?.cancel()
         stopAudioAndVibration()
         cancelAlarmCapsuleCompanion()
+        releaseXmsfIfNeededAsync()
         synchronized(queueLock) { queue.clear() }
         foregroundStarted = false
         publishState()
@@ -303,7 +314,14 @@ class AlarmRingerService : Service() {
             // Placeholder already posted; always set onlyAlertOnce = true on updates/queue redraws!
             onlyAlertOnce = true,
         )
-        startForegroundCompat(notif)
+        postForegroundAlarmNotification(
+            item = activeHead,
+            extraCount = extraCount,
+            occurrence = headData.first,
+            task = headData.second,
+            model = headData.third,
+            fallbackNotification = notif,
+        )
 
         if (isNewHead) {
             isMuted = activeHead.silentOnly
@@ -344,6 +362,7 @@ class AlarmRingerService : Service() {
             timeoutJob?.cancel()
             stopAudioAndVibration()
             cancelAlarmCapsuleCompanion()
+            releaseXmsfIfNeededAsync()
             stopForeground(STOP_FOREGROUND_REMOVE)
             foregroundStarted = false
             stopSelf()
@@ -516,6 +535,76 @@ class AlarmRingerService : Service() {
         }
         audioFocusRequest = null
         runCatching { vibratorManager?.defaultVibrator?.cancel() }
+    }
+
+    private fun releaseXmsfIfNeededAsync() {
+        if (::appScope.isInitialized && ::xmsfFirewallController.isInitialized) {
+            appScope.launch {
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
+            }
+        }
+    }
+
+    private suspend fun postForegroundAlarmNotification(
+        item: AlarmRingItem,
+        extraCount: Int,
+        occurrence: Occurrence,
+        task: Task,
+        model: PresentationModel,
+        fallbackNotification: Notification,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            startForegroundCompat(fallbackNotification)
+            return
+        }
+        val liveMode = preferencesRepository.getLiveDisplayMode()
+        val usesPromoted = liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_NATIVE ||
+            liveMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_ISLAND_ONLY
+        val hyperEnabled = preferencesRepository.isHyperIslandEnabled()
+        val canUsePathA = usesPromoted &&
+            hyperEnabled &&
+            HyperIslandSupport.inspect(this).isAvailable &&
+            xmsfFirewallController.isAvailable()
+
+        if (!canUsePathA) {
+            startForegroundCompat(fallbackNotification)
+            return
+        }
+
+        val strategy = XmsfBlockStrategy.fromWireName(preferencesRepository.getHyperIslandShizukuStrategy())
+        val privacyMode = preferencesRepository.getLockscreenPrivacyMode()
+        val zone = ZoneId.systemDefault()
+        val title = if (extraCount > 0) "${item.title}（+$extraCount）" else item.title
+        val nagSummary = ReminderPresentation.formatNagCountSummary(occurrence, task)
+        val badge = item.subTextBadge ?: if (item.silentOnly) "勿扰静默" else null
+        val badgeText = if (badge != null) "$nagSummary · $badge" else nagSummary
+        val scheduledPart = occurrence.scheduledAtMs?.let { "计划 ${ReminderPresentation.formatTime(it, zone)}" }
+            ?: item.subtitle
+        val fullScreenPi = buildFullScreenPendingIntent(item.occurrenceId, item.firedAtMs)
+
+        xmsfFirewallController.postWithGuard(
+            strategy = strategy,
+            postWithParamV2 = {
+                val n = buildPromotedFullAlarmNotification(
+                    item = item,
+                    occurrence = occurrence,
+                    task = task,
+                    model = model,
+                    title = title,
+                    scheduledPart = scheduledPart,
+                    badgeText = badgeText,
+                    notes = item.notes,
+                    onlyAlertOnce = true,
+                    privacyMode = privacyMode,
+                    fullScreenPi = fullScreenPi,
+                    attachHyperIslandParam = true,
+                )
+                startForegroundCompat(n)
+            },
+            postFallbackPathB = {
+                startForegroundCompat(fallbackNotification)
+            },
+        )
     }
 
     private fun cancelAlarmCapsuleCompanion() {
@@ -816,6 +905,7 @@ class AlarmRingerService : Service() {
                 onlyAlertOnce = onlyAlertOnce,
                 privacyMode = privacyMode,
                 fullScreenPi = fullScreenPi,
+                attachHyperIslandParam = false,
             )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
@@ -910,17 +1000,56 @@ class AlarmRingerService : Service() {
         onlyAlertOnce: Boolean,
         privacyMode: String,
         fullScreenPi: PendingIntent,
+        attachHyperIslandParam: Boolean = false,
     ): Notification {
         val redIcon = NotificationIconCache.redAlarmCircleIcon(this)
         val summaryLine = "$scheduledPart · $badgeText"
         val bigText = if (notes.isNotBlank()) "$summaryLine\n$notes" else summaryLine
         val extras = Bundle()
+        val secondary = model.actions.filterNot { it.isPrimary }
+        val primary = model.actions.filter { it.isPrimary }
+        val ordered = (secondary + primary).take(2)
+        val total = ordered.size
+
+        val hyperParamAttached = if (attachHyperIslandParam) {
+            val hyperActions = ordered.mapNotNull { act ->
+                val pi = ReminderNotifier.buildPendingIntentForAction(
+                    context = this,
+                    occurrenceId = occurrence.id,
+                    timezone = task.timezone,
+                    kind = act.kind,
+                ) ?: return@mapNotNull null
+                HyperIslandActionSpec(
+                    label = com.todoassistant.reminder.notify.NotificationCardRenderer.formatActionLabel(act.label, total),
+                    isPrimary = act.isPrimary,
+                    pendingIntent = pi,
+                    iconRes = if (act.isPrimary) R.drawable.ic_action_check else R.drawable.ic_action_extend_clock,
+                    authRequired = LockscreenPrivacy.requiresAuthentication(privacyMode, act.kind),
+                )
+            }
+            HyperIslandParamBuilder.attachIfSupported(
+                context = this,
+                extras = extras,
+                model = model,
+                scene = HyperIslandScene.ALARM_RINGING,
+                userEnabled = true,
+                enableFloat = !item.silentOnly,
+                contentOverride = summaryLine,
+                nowMs = item.firedAtMs,
+                privacyMode = privacyMode,
+                actions = hyperActions,
+            )
+        } else {
+            false
+        }
+
         val builder = Notification.Builder(this, NotificationChannelRegistry.CHANNEL_ALARM_V2)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(redIcon)
             .setColor(ReminderNotifier.accentColorInt(PresentationAccent.DANGER))
             .setContentTitle(title)
             .setContentText(summaryLine)
+            .setGroup("todo_alarm_island")
             .setStyle(Notification.BigTextStyle().bigText(bigText))
             .setUsesChronometer(true)
             .setChronometerCountDown(false)
@@ -931,18 +1060,16 @@ class AlarmRingerService : Service() {
             .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setShortCriticalText(ALARM_CAPSULE_TEXT)
             .setContentIntent(fullScreenPi)
-        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        if (!hyperParamAttached) {
+            builder.setShortCriticalText(ALARM_CAPSULE_TEXT)
+            ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        }
         builder.addExtras(extras)
         if (item.useFullScreen) {
             builder.setFullScreenIntent(fullScreenPi, true)
         }
 
-        val secondary = model.actions.filterNot { it.isPrimary }
-        val primary = model.actions.filter { it.isPrimary }
-        val ordered = (secondary + primary).take(2)
-        val total = ordered.size
         ordered.forEach { act ->
             val pi = ReminderNotifier.buildPendingIntentForAction(
                 context = this,

@@ -5,8 +5,8 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:paddingHorizontal="10dp"
-    android:paddingTop="11dp"
-    android:paddingBottom="10dp">
+    android:paddingTop="10dp"
+    android:paddingBottom="9dp">
 
     <!-- Scheme A Header: 19.5dp bold date + 12.5dp subtitle + 33dp symmetrical action circles -->
     <LinearLayout
@@ -167,7 +167,7 @@
         <LinearLayout
             android:id="@+id/row1_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingEnd="7dp"
@@ -214,7 +214,7 @@
         <LinearLayout
             android:id="@+id/row2_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -262,7 +262,7 @@
         <LinearLayout
             android:id="@+id/row3_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -310,7 +310,7 @@
         <LinearLayout
             android:id="@+id/row4_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -358,7 +358,7 @@
         <LinearLayout
             android:id="@+id/row5_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -406,7 +406,7 @@
         <LinearLayout
             android:id="@+id/row6_box"
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="33dp"
             android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"

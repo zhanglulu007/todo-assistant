@@ -82,6 +82,9 @@ import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.ai.AsrProvider
+import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.ShizukuState
+import com.todoassistant.platform.hyperos.shizuku.XmsfBlockStrategy
 import com.todoassistant.reminder.notify.NotificationChannelRegistry
 import com.todoassistant.ui.common.rememberTodoHaptics
 import com.todoassistant.ui.components.IosGroupedCard
@@ -917,27 +920,54 @@ fun SettingsWidgetsScreen(
                         }
                     }
 
-                    // Desktop Widgets guide (SP-4: Hide broken requestPinAppWidget on Xiaomi/HyperOS; show on non-Xiaomi)
+                    // Desktop Widgets one-tap pin + HyperOS 4 stacking / free-resize guide
                     IosSectionHeader("桌面小部件添加方式")
                     IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "自由缩放版（支持 3×3 / 4×4 等自由拖拉）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        requestPinDesktopWidget(
+                                            context = context,
+                                            providerClass = com.todoassistant.widget.TodayTasksWidgetReceiver::class.java,
+                                            onFeedback = viewModel::showMessage,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("今日待办 (3×3)")
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        requestPinDesktopWidget(
+                                            context = context,
+                                            providerClass = com.todoassistant.widget.QuickAddWidgetReceiver::class.java,
+                                            onFeedback = viewModel::showMessage,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("快速添加 (1×1)")
+                                }
+                            }
                             if (isXiaomi) {
+                                IosInsetDivider(startIndent = 0.dp)
                                 Text(
-                                    text = "小米 / HyperOS 桌面添加 3 步引导",
+                                    text = "HyperOS 原生堆叠版（固定卡片尺寸 · 支持叠放）",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = "1. 返回手机桌面，双指捏合屏幕进入编辑模式\n2. 点击底部「添加小部件」，下滑至「安卓小部件」并搜索「待办助手」\n3. 选择「今日待办 / 一键计时 / 快速添加」拖到桌面（长按可自由调整尺寸）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                )
-                            } else {
-                                Text(
-                                    text = "点击下方按钮将小部件一键固定到桌面，或在桌面长按空白处添加「待办助手」小部件。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -947,30 +977,66 @@ fun SettingsWidgetsScreen(
                                         onClick = {
                                             requestPinDesktopWidget(
                                                 context = context,
-                                                providerClass = com.todoassistant.widget.TodayTasksWidgetReceiver::class.java,
+                                                providerClass = com.todoassistant.widget.TodayTasksStack2x2WidgetReceiver::class.java,
                                                 onFeedback = viewModel::showMessage,
                                             )
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("固定今日待办")
+                                        Text("今日待办 2×2")
                                     }
                                     FilledTonalButton(
                                         onClick = {
                                             requestPinDesktopWidget(
                                                 context = context,
-                                                providerClass = com.todoassistant.widget.TimerShortcutsWidgetReceiver::class.java,
+                                                providerClass = com.todoassistant.widget.TodayTasksStack4x2WidgetReceiver::class.java,
                                                 onFeedback = viewModel::showMessage,
                                             )
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("固定一键计时")
+                                        Text("今日待办 4×2")
                                     }
                                 }
+                                FilledTonalButton(
+                                    onClick = {
+                                        requestPinDesktopWidget(
+                                            context = context,
+                                            providerClass = com.todoassistant.widget.TimerShortcutsWidgetReceiver::class.java,
+                                            onFeedback = viewModel::showMessage,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("一键计时 (2×2 堆叠)")
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        requestPinDesktopWidget(
+                                            context = context,
+                                            providerClass = com.todoassistant.widget.TimerShortcutsWidgetReceiver::class.java,
+                                            onFeedback = viewModel::showMessage,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("添加一键计时")
+                                }
                             }
+                            Text(
+                                text = if (isXiaomi) {
+                                    "1. 「自由缩放版」默认 3×3，可自由拖拉为 2×2～4×4（HyperOS 限制自由缩放部件不参与堆叠）\n2. 「原生堆叠版」固定为标准 2×2 / 4×2 卡片，可与同尺寸系统或第三方小部件互相拖拽叠放\n3. 直接点上方按钮即可一键添加到桌面（侧载应用请勿长按桌面图标点「小部件」，该入口仅查小米商店上架应用）"
+                                } else {
+                                    "点击上方按钮将小部件一键固定到桌面，或在桌面长按空白处添加「待办助手」小部件。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
                         }
                     }
                 }
@@ -1731,7 +1797,7 @@ private enum class LiveDisplayModeOption(val wire: String, val labelZh: String, 
     COEXIST(
         DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST,
         "双卡共存",
-        "超级岛卡片与通知栏自定义卡片同时常驻，轻点超级岛同样可弹出顶部悬浮卡。",
+        "顶部挖孔超级岛与通知栏「05 琉璃叠卡」完整三行卡片共存（通知栏无重复焦点卡），轻点卡片直接进入应用任务详情，不弹出顶部悬浮卡。",
     ),
     CUSTOM(
         DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM,
@@ -1748,9 +1814,24 @@ fun SettingsDisplayScreen(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val lockscreenPrivacy by viewModel.lockscreenPrivacyMode.collectAsStateWithLifecycle()
     val liveDisplayMode by viewModel.liveDisplayMode.collectAsStateWithLifecycle()
+    val hyperIslandEnabled by viewModel.hyperIslandEnabled.collectAsStateWithLifecycle()
+    val shizukuStrategy by viewModel.hyperIslandShizukuStrategy.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val xmsfStatus by viewModel.xmsfNetworkStatus.collectAsStateWithLifecycle()
+    val xmsfBusy by viewModel.xmsfBusy.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
+    val context = LocalContext.current
     val haptics = rememberTodoHaptics()
+    val isXiaomi = remember(context) { HyperIslandSupport.isXiaomiHyperOs() }
+    var hyperCap by remember(context) { mutableStateOf(HyperIslandSupport.inspect(context)) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (isXiaomi) {
+            viewModel.refreshShizukuAndXmsf()
+            hyperCap = HyperIslandSupport.inspect(context, forceRefresh = true)
+        }
+    }
 
     val selectedTheme = DisplayThemeOption.entries.firstOrNull { it.wire == themeMode } ?: DisplayThemeOption.SYSTEM
     val selectedPrivacy = LockscreenPrivacyOption.entries.firstOrNull { it.wire == lockscreenPrivacy }
@@ -1827,6 +1908,180 @@ fun SettingsDisplayScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isXiaomi && hyperCap.protocolVersion >= 3) {
+                item(key = "hyper_island_shizuku") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosSectionHeader("HyperOS 私有超级岛增强（Shizuku · 实验）")
+                        IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "启用私有超级岛协议（param_v2）",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.textPrimary,
+                                        )
+                                        Text(
+                                            text = "实验功能 · 需要 Shizuku · 可能短暂影响小米系统推送（MiPush）。解锁折叠态原生秒级倒计时与大岛快捷按钮；Shizuku 不可用时自动平滑回退标准实时活动。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Switch(
+                                        checked = hyperIslandEnabled,
+                                        onCheckedChange = {
+                                            haptics.segmentTick()
+                                            viewModel.setHyperIslandEnabled(it)
+                                        },
+                                    )
+                                }
+
+                                if (hyperIslandEnabled) {
+                                    IosInsetDivider(startIndent = 0.dp)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "小米推送鉴权窗口策略",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textSecondary,
+                                        )
+                                        IosSegmentedControl(
+                                            options = XmsfBlockStrategy.entries,
+                                            selectedOption = shizukuStrategy,
+                                            onSelect = {
+                                                haptics.segmentTick()
+                                                viewModel.setHyperIslandShizukuStrategy(it)
+                                            },
+                                            labelProvider = {
+                                                when (it) {
+                                                    XmsfBlockStrategy.TRANSIENT_WINDOW -> "瞬时窗口（推荐）"
+                                                    XmsfBlockStrategy.ACTIVE_SESSION -> "活跃期间阻断"
+                                                }
+                                            },
+                                        )
+                                        Text(
+                                            text = shizukuStrategy.descZh,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                        )
+                                    }
+                                }
+
+                                IosInsetDivider(startIndent = 0.dp)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val shizukuColor = when (shizukuStatus.state) {
+                                        ShizukuState.READY -> colors.success
+                                        ShizukuState.UNAUTHORIZED -> colors.warning
+                                        else -> colors.textSecondary
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Shizuku 状态",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textSecondary,
+                                        )
+                                        Text(
+                                            text = shizukuStatus.state.labelZh,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = shizukuColor,
+                                        )
+                                    }
+                                    Text(
+                                        text = shizukuStatus.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                    )
+                                    Text(
+                                        text = "系统探测：协议 v${hyperCap.protocolVersion} · 超级岛开关=${if (hyperCap.supportDynamicIsland) "开" else "关"} · 本机焦点=${if (hyperCap.canShowFocus) "开" else "关"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textTertiary,
+                                    )
+                                    Text(
+                                        text = "小米推送 (xmsf) 联网：${xmsfStatus.detail}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (xmsfStatus.isCurrentlyBlocked) colors.warning else colors.textTertiary,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    when (shizukuStatus.state) {
+                                        ShizukuState.UNAUTHORIZED -> {
+                                            FilledTonalButton(
+                                                onClick = viewModel::requestShizukuPermission,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("申请 Shizuku 授权", maxLines = 1)
+                                            }
+                                        }
+
+                                        ShizukuState.NOT_RUNNING -> {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val intent = viewModel.createLaunchShizukuIntent()
+                                                    if (intent != null) {
+                                                        runCatching { context.startActivity(intent) }
+                                                    } else {
+                                                        viewModel.showMessage("未找到 Shizuku 应用")
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("打开 Shizuku", maxLines = 1)
+                                            }
+                                        }
+
+                                        else -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.refreshShizukuAndXmsf()
+                                                    hyperCap = HyperIslandSupport.inspect(context, forceRefresh = true)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("刷新状态", maxLines = 1)
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = viewModel::emergencyRestoreXmsf,
+                                        enabled = !xmsfBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        if (xmsfBusy) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Text("一键恢复小米推送", maxLines = 1)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

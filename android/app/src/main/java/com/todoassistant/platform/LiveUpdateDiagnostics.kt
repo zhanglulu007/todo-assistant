@@ -69,10 +69,15 @@ class LiveUpdateDiagnostics @Inject constructor(
             if (activePosted != null) break
             if (attempt < 3) delay(80L)
         }
+        val hasHyperParam = builtNotification.extras?.containsKey(
+            com.todoassistant.platform.hyperos.HyperIslandParamBuilder.EXTRA_FOCUS_PARAM,
+        ) == true
         val promotedFlagActive = activePosted != null &&
             ((activePosted.flags and Notification.FLAG_PROMOTED_ONGOING) != 0)
+        val effectivePromoted = promotedFlagActive || (activePosted != null && hasHyperParam)
 
         val detail = when {
+            activePosted != null && hasHyperParam -> "HyperOS 私有超级岛（05 琉璃叠卡 · Shizuku）已投递"
             promotedFlagActive -> "实时活动已晋升（状态栏胶囊、超级岛与锁屏置顶已生效）"
             !hasChars -> "当前使用自定义通知卡片（自定义布局不支持状态栏胶囊与超级岛）"
             !canPost && !miuiFocusAllowed -> "系统未允许实时活动，请前往通知设置开启「实时动态」"
@@ -81,17 +86,17 @@ class LiveUpdateDiagnostics @Inject constructor(
 
         Log.i(
             AlarmConstants.LIVE_TIMER_LOG_TAG,
-            "LIVE_UPDATE_CHECK notifId=$notificationId canPost=$canPost miuiFocus=$miuiFocusAllowed hasChars=$hasChars promotedFlag=$promotedFlagActive detail=\"$detail\"",
+            "LIVE_UPDATE_CHECK notifId=$notificationId canPost=$canPost miuiFocus=$miuiFocusAllowed hasChars=$hasChars promotedFlag=$promotedFlagActive hasHyperParam=$hasHyperParam detail=\"$detail\"",
         )
         runCatching {
-            preferencesRepository.recordLiveUpdateCheck(promotedFlagActive, detail)
+            preferencesRepository.recordLiveUpdateCheck(effectivePromoted, detail)
         }
 
         return LiveUpdateCheckResult(
             apiSupported = true,
             canPostPromoted = canPost,
-            hasPromotableCharacteristics = hasChars,
-            isPromotedOngoingActive = promotedFlagActive,
+            hasPromotableCharacteristics = hasChars || hasHyperParam,
+            isPromotedOngoingActive = effectivePromoted,
             detail = detail,
         )
     }

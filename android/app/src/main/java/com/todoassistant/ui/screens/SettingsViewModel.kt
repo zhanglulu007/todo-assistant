@@ -29,6 +29,12 @@ import com.todoassistant.platform.ReliabilityInspector
 import com.todoassistant.platform.ReliabilityReport
 import com.todoassistant.platform.dnd.DndSnapshot
 import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
+import com.todoassistant.platform.hyperos.shizuku.ShizukuStatusSnapshot
+import com.todoassistant.platform.hyperos.shizuku.XmsfBlockStrategy
+import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
+import com.todoassistant.platform.hyperos.shizuku.XmsfNetworkStatus
 import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.reminder.OccurrenceAlarmScheduler
 import com.todoassistant.reminder.TimerLiveUpdateController
@@ -46,6 +52,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -64,6 +71,8 @@ class SettingsViewModel @Inject constructor(
     private val systemDndMonitor: SystemDndMonitor,
     private val timerLiveUpdateController: TimerLiveUpdateController,
     private val widgetUpdater: WidgetUpdater,
+    private val shizukuAvailability: ShizukuAvailability,
+    private val xmsfFirewallController: XmsfFirewallController,
     @ApplicationScope private val appScope: CoroutineScope,
     val uiEventBus: UiEventBus,
 ) : ViewModel() {
@@ -97,6 +106,23 @@ class SettingsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = false,
     )
+
+    val hyperIslandShizukuStrategy: StateFlow<XmsfBlockStrategy> =
+        preferencesRepository.hyperIslandShizukuStrategyFlow
+            .map { XmsfBlockStrategy.fromWireName(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = XmsfBlockStrategy.TRANSIENT_WINDOW,
+            )
+
+    val shizukuStatus: StateFlow<ShizukuStatusSnapshot> = shizukuAvailability.snapshot
+
+    private val _xmsfNetworkStatus = MutableStateFlow(XmsfNetworkStatus(reachable = false))
+    val xmsfNetworkStatus: StateFlow<XmsfNetworkStatus> = _xmsfNetworkStatus.asStateFlow()
+
+    private val _xmsfBusy = MutableStateFlow(false)
+    val xmsfBusy: StateFlow<Boolean> = _xmsfBusy.asStateFlow()
 
     val hapticsEnabled: StateFlow<Boolean> = preferencesRepository.hapticsEnabledFlow.stateIn(
         scope = viewModelScope,
@@ -314,7 +340,74 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setHyperIslandEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setHyperIslandEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setHyperIslandEnabled(enabled)
+            if (!enabled) {
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
+            }
+            runCatching { timerLiveUpdateController.syncLiveTimerState() }
+            refreshShizukuAndXmsf()
+            refreshReliability()
+            val shizukuReady = shizukuAvailability.isReady()
+            uiEventBus.showMessage(
+                when {
+                    !enabled -> "已关闭 HyperOS 私有超级岛增强，已恢复标准实时活动"
+                    shizukuReady -> "已开启 HyperOS 私有超级岛增强（Shizuku 就绪）"
+                    else -> "已开启开关；当前 Shizuku 未就绪，将自动平滑回退标准实时活动"
+                },
+            )
+        }
+    }
+
+    fun setHyperIslandShizukuStrategy(strategy: XmsfBlockStrategy) {
+        viewModelScope.launch {
+            preferencesRepository.setHyperIslandShizukuStrategy(strategy.wireName)
+            if (strategy != XmsfBlockStrategy.ACTIVE_SESSION) {
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
+            }
+            runCatching { timerLiveUpdateController.syncLiveTimerState() }
+            refreshShizukuAndXmsf()
+            uiEventBus.showMessage("已切换策略为「${strategy.labelZh}」")
+        }
+    }
+
+    fun refreshShizukuAndXmsf() {
+        HyperIslandSupport.clearCache()
+        shizukuAvailability.refresh()
+        viewModelScope.launch {
+            _xmsfNetworkStatus.value = xmsfFirewallController.inspectStatus()
+        }
+    }
+
+    fun requestShizukuPermission() {
+        val snap = shizukuAvailability.refresh()
+        when {
+            snap.isReady -> uiEventBus.showMessage("Shizuku 已授权就绪")
+            shizukuAvailability.requestPermission() -> uiEventBus.showMessage("已拉起 Shizuku 授权弹窗")
+            else -> uiEventBus.showMessage(snap.detail)
+        }
+    }
+
+    fun createLaunchShizukuIntent(): Intent? = shizukuAvailability.createLaunchShizukuIntent()
+
+    fun emergencyRestoreXmsf() {
+        if (_xmsfBusy.value) return
+        viewModelScope.launch {
+            _xmsfBusy.value = true
+            try {
+                val status = xmsfFirewallController.emergencyRestoreXmsf()
+                _xmsfNetworkStatus.value = status
+                uiEventBus.showMessage(
+                    if (status.reachable && !status.isCurrentlyBlocked) {
+                        "已恢复小米推送服务（com.xiaomi.xmsf）联网"
+                    } else {
+                        status.detail
+                    },
+                )
+            } finally {
+                _xmsfBusy.value = false
+            }
+        }
     }
 
     fun setHapticsEnabled(enabled: Boolean) {

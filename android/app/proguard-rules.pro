@@ -13,3 +13,9 @@
 -keep class com.todoassistant.widget.** extends androidx.glance.appwidget.GlanceAppWidgetReceiver {
     public <init>();
 }
+
+# Shizuku binder IPC and Provider (Phase 2 optional HyperOS Super Island enhancement).
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**

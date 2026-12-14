@@ -12,8 +12,14 @@ import com.todoassistant.platform.NetworkMonitorState
 import com.todoassistant.platform.PermissionCheckItem
 import com.todoassistant.platform.PermissionStatusChecker
 import com.todoassistant.platform.ProcessStartTracker
+import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
+import com.todoassistant.platform.hyperos.shizuku.ShizukuStatusSnapshot
+import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
+import com.todoassistant.platform.hyperos.shizuku.XmsfNetworkStatus
 import com.todoassistant.reminder.MissedSummaryScheduler
 import com.todoassistant.reminder.SpikeAlarmScheduler
+import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.sync.LanDiscoveryManager
 import com.todoassistant.sync.LanDiscoveryState
 import com.todoassistant.sync.PingClient
@@ -46,6 +52,9 @@ class DiagnosticsViewModel @Inject constructor(
     private val lanDiscoveryManager: LanDiscoveryManager,
     private val pingClient: PingClient,
     private val missedSummaryScheduler: MissedSummaryScheduler,
+    private val timerLiveUpdateController: TimerLiveUpdateController,
+    private val shizukuAvailability: ShizukuAvailability,
+    private val xmsfFirewallController: XmsfFirewallController,
     networkMonitor: NetworkMonitor,
 ) : ViewModel() {
 
@@ -84,10 +93,48 @@ class DiagnosticsViewModel @Inject constructor(
             initialValue = false,
         )
 
+    val shizukuStatus: StateFlow<ShizukuStatusSnapshot> = shizukuAvailability.snapshot
+
+    private val _xmsfNetworkStatus = MutableStateFlow(XmsfNetworkStatus(reachable = false))
+    val xmsfNetworkStatus: StateFlow<XmsfNetworkStatus> = _xmsfNetworkStatus.asStateFlow()
+
     fun setHyperIslandEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setHyperIslandEnabled(enabled)
-            emitFeedback(if (enabled) "已开启小米超级岛实验通道" else "已关闭小米超级岛实验，使用标准实时活动")
+            if (!enabled) {
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
+            }
+            runCatching { timerLiveUpdateController.syncLiveTimerState() }
+            refreshShizukuAndXmsf()
+            emitFeedback(
+                if (enabled) {
+                    "已开启 HyperOS 私有超级岛增强（Shizuku 就绪时生效，否则回退标准实时活动）"
+                } else {
+                    "已关闭 HyperOS 私有超级岛增强，使用标准实时活动"
+                },
+            )
+        }
+    }
+
+    fun refreshShizukuAndXmsf() {
+        HyperIslandSupport.clearCache()
+        shizukuAvailability.refresh()
+        viewModelScope.launch {
+            _xmsfNetworkStatus.value = xmsfFirewallController.inspectStatus()
+        }
+    }
+
+    fun emergencyRestoreXmsf() {
+        viewModelScope.launch {
+            val status = xmsfFirewallController.emergencyRestoreXmsf()
+            _xmsfNetworkStatus.value = status
+            emitFeedback(
+                if (status.reachable && !status.isCurrentlyBlocked) {
+                    "已恢复小米推送服务（com.xiaomi.xmsf）联网"
+                } else {
+                    status.detail
+                },
+            )
         }
     }
 
@@ -132,6 +179,7 @@ class DiagnosticsViewModel @Inject constructor(
 
     fun refreshPermissions() {
         _permissions.value = permissionStatusChecker.inspectAll()
+        refreshShizukuAndXmsf()
     }
 
     fun getPermissionSettingsIntent(id: com.todoassistant.platform.PermissionCheckId) =

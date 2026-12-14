@@ -25,9 +25,12 @@ import com.todoassistant.domain.presentation.ReminderPresentation
 import com.todoassistant.platform.LiveUpdateDiagnostics
 import com.todoassistant.platform.LockscreenPrivacy
 import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.platform.hyperos.HyperIslandActionSpec
 import com.todoassistant.platform.hyperos.HyperIslandParamBuilder
 import com.todoassistant.platform.hyperos.HyperIslandScene
 import com.todoassistant.platform.hyperos.HyperIslandSupport
+import com.todoassistant.platform.hyperos.shizuku.XmsfBlockStrategy
+import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.TimerLiveUpdateStatus
 import com.todoassistant.reminder.TimerProgressScheduler
@@ -62,6 +65,7 @@ class TimerNotifier @Inject constructor(
     private val progressScheduler: TimerProgressScheduler,
     private val liveUpdateDiagnostics: LiveUpdateDiagnostics,
     private val reminderNotifier: ReminderNotifier,
+    private val xmsfFirewallController: XmsfFirewallController,
 ) {
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
     private val syncMutex = Mutex()
@@ -88,6 +92,7 @@ class TimerNotifier @Inject constructor(
                 notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
                 cancelAllPostedTimers()
                 progressScheduler.cancel()
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
                 Log.i(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_SYNC_EMPTY canPromoted=$canPromoted")
                 return@withLock TimerLiveUpdateStatus(
                     active = false,
@@ -111,6 +116,17 @@ class TimerNotifier @Inject constructor(
                 liveDisplayMode == DevicePreferencesRepository.LIVE_DISPLAY_MODE_COEXIST
             val usesPromotedCapsule = isNativePromotedMode || isCoexistMode
             val hyperIslandEnabled = preferencesRepository.isHyperIslandEnabled()
+            val xmsfStrategy = XmsfBlockStrategy.fromWireName(
+                preferencesRepository.getHyperIslandShizukuStrategy(),
+            )
+            val canUsePathA = usesPromotedCapsule &&
+                hyperIslandEnabled &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                HyperIslandSupport.inspect(context).isAvailable &&
+                xmsfFirewallController.isAvailable()
+            if (!canUsePathA) {
+                runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
+            }
             val quietPolicy = preferencesRepository.getQuietHoursPolicy()
             val dndSnapshot = systemDndMonitor.readSnapshot(nowMs)
             val dndSettings = preferencesRepository.getDndStrategySettings()
@@ -189,77 +205,182 @@ class TimerNotifier @Inject constructor(
                     !suppressAlertSound &&
                     effectiveOvertimePlan?.suppressChannelSound != true
 
-                val notification = if (isNativePromotedMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                    buildPromotedTimerNotification(
-                        item = item,
-                        model = model,
-                        nowMs = nowMs,
-                        isOvertime = isOvertime,
-                        shouldAlert = shouldAlert,
-                        privacyMode = privacyMode,
-                        hyperIslandEnabled = hyperIslandEnabled,
-                        openOverlayOnTap = !isIslandOnlyMode,
-                        zone = zone,
-                        overtimeDeliveryPlan = effectiveOvertimePlan,
-                    )
-                } else {
-                    buildCustomTimerNotification(
-                        item = item,
-                        model = model,
-                        nowMs = nowMs,
-                        isOvertime = isOvertime,
-                        shouldAlert = shouldAlert,
-                        privacyMode = privacyMode,
-                        zone = zone,
-                        overtimeDeliveryPlan = effectiveOvertimePlan,
-                    )
-                }
+                val dueForTotal = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
+                val timerTotalMs = startedAtMs?.let { (dueForTotal - it).coerceAtLeast(1_000L) }
+                    ?: task.timerMinutes?.let { it * 60_000L }
 
-                runCatching {
-                    if (!isNativePromotedMode && idx == 0) {
-                        val fgsOk = com.todoassistant.reminder.TimerLiveForegroundService.startOrUpdate(context, notification)
-                        primaryUsedFgs = fgsOk
-                        if (!fgsOk) {
-                            notificationManager.notify(notifId, notification)
-                        }
-                        // Clean up any per-occurrence promoted notification ID for the primary timer
-                        val legacyId = NotificationIds.occurrenceNotificationId(occ.id)
-                        if (legacyId != notifId) {
-                            notificationManager.cancel(legacyId)
-                            postedTimerIds.remove(legacyId)
-                        }
+                val postedNotification = if (isNativePromotedMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    if (canUsePathA && idx == 0) {
+                        val outcome = xmsfFirewallController.postWithGuard(
+                            strategy = xmsfStrategy,
+                            postWithParamV2 = {
+                                val n = buildPromotedTimerNotification(
+                                    item = item,
+                                    model = model,
+                                    nowMs = nowMs,
+                                    timerTotalMs = timerTotalMs,
+                                    isOvertime = isOvertime,
+                                    shouldAlert = shouldAlert,
+                                    privacyMode = privacyMode,
+                                    attachHyperIslandParam = true,
+                                    openOverlayOnTap = !isIslandOnlyMode,
+                                    zone = zone,
+                                    overtimeDeliveryPlan = effectiveOvertimePlan,
+                                )
+                                notificationManager.notify(notifId, n)
+                                n
+                            },
+                            postFallbackPathB = {
+                                val n = buildPromotedTimerNotification(
+                                    item = item,
+                                    model = model,
+                                    nowMs = nowMs,
+                                    timerTotalMs = timerTotalMs,
+                                    isOvertime = isOvertime,
+                                    shouldAlert = shouldAlert,
+                                    privacyMode = privacyMode,
+                                    attachHyperIslandParam = false,
+                                    openOverlayOnTap = !isIslandOnlyMode,
+                                    zone = zone,
+                                    overtimeDeliveryPlan = effectiveOvertimePlan,
+                                )
+                                notificationManager.notify(notifId, n)
+                                n
+                            },
+                        )
+                        Log.i(
+                            AlarmConstants.LIVE_TIMER_LOG_TAG,
+                            "TIMER_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
+                        )
+                        postedTimerIds.add(notifId)
+                        outcome.result
                     } else {
-                        notificationManager.notify(notifId, notification)
+                        val n = buildPromotedTimerNotification(
+                            item = item,
+                            model = model,
+                            nowMs = nowMs,
+                            timerTotalMs = timerTotalMs,
+                            isOvertime = isOvertime,
+                            shouldAlert = shouldAlert,
+                            privacyMode = privacyMode,
+                            attachHyperIslandParam = false,
+                            openOverlayOnTap = !isIslandOnlyMode,
+                            zone = zone,
+                            overtimeDeliveryPlan = effectiveOvertimePlan,
+                        )
+                        runCatching {
+                            notificationManager.notify(notifId, n)
+                            postedTimerIds.add(notifId)
+                        }.onFailure { err ->
+                            Log.e(
+                                AlarmConstants.LIVE_TIMER_LOG_TAG,
+                                "TIMER_NOTIFY_FAILED occId=${occ.id} err=${err.message}",
+                                err,
+                            )
+                        }
+                        n
                     }
-                    postedTimerIds.add(notifId)
-                }.onFailure { err ->
-                    Log.e(
-                        AlarmConstants.LIVE_TIMER_LOG_TAG,
-                        "TIMER_NOTIFY_FAILED occId=${occ.id} err=${err.message}",
-                        err,
+                } else {
+                    val n = buildCustomTimerNotification(
+                        item = item,
+                        model = model,
+                        nowMs = nowMs,
+                        isOvertime = isOvertime,
+                        shouldAlert = shouldAlert,
+                        privacyMode = privacyMode,
+                        zone = zone,
+                        overtimeDeliveryPlan = effectiveOvertimePlan,
                     )
+                    runCatching {
+                        if (idx == 0) {
+                            val fgsOk = com.todoassistant.reminder.TimerLiveForegroundService.startOrUpdate(context, n)
+                            primaryUsedFgs = fgsOk
+                            if (!fgsOk) {
+                                notificationManager.notify(notifId, n)
+                            }
+                            val legacyId = NotificationIds.occurrenceNotificationId(occ.id)
+                            if (legacyId != notifId) {
+                                notificationManager.cancel(legacyId)
+                                postedTimerIds.remove(legacyId)
+                            }
+                        } else {
+                            notificationManager.notify(notifId, n)
+                        }
+                        postedTimerIds.add(notifId)
+                    }.onFailure { err ->
+                        Log.e(
+                            AlarmConstants.LIVE_TIMER_LOG_TAG,
+                            "TIMER_NOTIFY_FAILED occId=${occ.id} err=${err.message}",
+                            err,
+                        )
+                    }
+                    n
                 }
 
                 // Coexist mode: post ONE promoted Super Island companion for the primary timer
                 // (8-segment glass gradient + hollow ring tracker + quick actions + floating card tap)
                 // alongside the custom shade card(s).
                 if (idx == 0 && isCoexistMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                    val capsuleNotif = buildCompactPromotedCapsuleNotification(
-                        item = item,
-                        model = model,
-                        totalActiveCount = activeTimers.size,
-                        nowMs = nowMs,
-                        isOvertime = isOvertime,
-                        privacyMode = privacyMode,
-                        hyperIslandEnabled = hyperIslandEnabled,
-                        zone = zone,
-                    )
                     currentNotifIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
-                    runCatching {
-                        notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, capsuleNotif)
+                    val capsuleNotif = if (canUsePathA) {
+                        val outcome = xmsfFirewallController.postWithGuard(
+                            strategy = xmsfStrategy,
+                            postWithParamV2 = {
+                                val n = buildCompactPromotedCapsuleNotification(
+                                    item = item,
+                                    model = model,
+                                    totalActiveCount = activeTimers.size,
+                                    nowMs = nowMs,
+                                    timerTotalMs = timerTotalMs,
+                                    isOvertime = isOvertime,
+                                    privacyMode = privacyMode,
+                                    attachHyperIslandParam = true,
+                                    zone = zone,
+                                )
+                                notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
+                                n
+                            },
+                            postFallbackPathB = {
+                                val n = buildCompactPromotedCapsuleNotification(
+                                    item = item,
+                                    model = model,
+                                    totalActiveCount = activeTimers.size,
+                                    nowMs = nowMs,
+                                    timerTotalMs = timerTotalMs,
+                                    isOvertime = isOvertime,
+                                    privacyMode = privacyMode,
+                                    attachHyperIslandParam = false,
+                                    zone = zone,
+                                )
+                                notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
+                                n
+                            },
+                        )
+                        Log.i(
+                            AlarmConstants.LIVE_TIMER_LOG_TAG,
+                            "TIMER_CAPSULE_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
+                        )
                         postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
-                    }.onFailure { err ->
-                        Log.w(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_CAPSULE_NOTIFY_FAILED err=${err.message}")
+                        outcome.result
+                    } else {
+                        val n = buildCompactPromotedCapsuleNotification(
+                            item = item,
+                            model = model,
+                            totalActiveCount = activeTimers.size,
+                            nowMs = nowMs,
+                            timerTotalMs = timerTotalMs,
+                            isOvertime = isOvertime,
+                            privacyMode = privacyMode,
+                            attachHyperIslandParam = false,
+                            zone = zone,
+                        )
+                        runCatching {
+                            notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
+                            postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
+                        }.onFailure { err ->
+                            Log.w(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_CAPSULE_NOTIFY_FAILED err=${err.message}")
+                        }
+                        n
                     }
                     if (!primaryVerified) {
                         primaryVerified = true
@@ -267,7 +388,7 @@ class TimerNotifier @Inject constructor(
                     }
                 } else if (idx == 0 && !primaryVerified) {
                     primaryVerified = true
-                    liveUpdateDiagnostics.verifyPostedNotification(notifId, notification)
+                    liveUpdateDiagnostics.verifyPostedNotification(notifId, postedNotification)
                 }
 
                 val due = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
@@ -445,11 +566,10 @@ class TimerNotifier @Inject constructor(
     }
 
     /**
-     * Android 16+ Promoted Live Update companion for Coexist mode:
-     * drives Status Bar Capsule (`剩N分` / `<1分` / `超时`), HyperOS Super Island card
-     * (8-segment glass gradient + hollow glass ring tracker + icon/text quick actions),
-     * and floating card launch, while staying strictly silent on `CHANNEL_TIMER_LIVE_V2`
-     * so overtime alerts never double-ring alongside the custom shade card.
+     * Android 16+ / HyperOS 4 Super Island companion for Coexist mode:
+     * drives Status Bar Capsule / HyperOS punch-hole Super Island while opening the in-app
+     * occurrence detail directly on tap (without popping a duplicate [IslandOverlayActivity]),
+     * and stays silent so overtime alerts never double-ring alongside the 1:1 custom shade card.
      */
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     private fun buildCompactPromotedCapsuleNotification(
@@ -457,9 +577,10 @@ class TimerNotifier @Inject constructor(
         model: PresentationModel,
         totalActiveCount: Int,
         nowMs: Long,
+        timerTotalMs: Long?,
         isOvertime: Boolean,
         privacyMode: String,
-        hyperIslandEnabled: Boolean,
+        attachHyperIslandParam: Boolean,
         zone: ZoneId,
     ): Notification {
         val occ = item.occurrence
@@ -480,7 +601,7 @@ class TimerNotifier @Inject constructor(
             else -> "预计 $endClock 完成"
         }
         val capsuleText = if (isOvertime) OVERTIME_CAPSULE_TEXT else formatRunningCapsuleText(remainingMs)
-        val contentPi = ReminderNotifier.buildIslandOverlayIntent(context, occ.id)
+        val contentPi = ReminderNotifier.buildDeepLinkOccurrenceIntent(context, occ.id)
         val accentInt = if (isOvertime) APPLE_RED_COLOR else GLASS_SAPPHIRE_COLOR
         val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_glass_check
         val publicCircleIcon = if (isOvertime) {
@@ -490,23 +611,42 @@ class TimerNotifier @Inject constructor(
         }
         val progressStyle = buildSegmentedMinimalTimerProgressStyle(progressPermille, isOvertime)
         val extras = Bundle()
-        HyperIslandParamBuilder.attachIfSupported(
-            context = context,
-            extras = extras,
-            model = model,
-            scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
-            userEnabled = hyperIslandEnabled,
-            enableFloat = false,
-            contentOverride = bodyText,
-        )
+        val hyperParamAttached = if (attachHyperIslandParam) {
+            HyperIslandParamBuilder.attachIfSupported(
+                context = context,
+                extras = extras,
+                model = model,
+                scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
+                userEnabled = true,
+                enableFloat = false,
+                contentOverride = bodyText,
+                nowMs = nowMs,
+                timerTotalMs = timerTotalMs,
+                privacyMode = privacyMode,
+                actions = buildHyperIslandActions(occ, task, model, privacyMode),
+                // In Coexist mode the custom 3-row '05 琉璃叠卡' notification already lives in the shade;
+                // hide the duplicate Focus row while keeping the punch-hole Super Island capsule active.
+                showNotificationInShade = false,
+            )
+        } else {
+            false
+        }
 
-        // Always post the companion on the silent high-importance live channel so overtime alerts never double-ring.
-        val builder = Notification.Builder(context, NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2)
+        // In Path A Coexist mode (`isShowNotification=false`), post the Super Island companion on
+        // CHANNEL_QUIET_V2 (IMPORTANCE_LOW, Silent section) while the 1:1 custom 05 Glass card stays
+        // on CHANNEL_TIMER_LIVE_V2 (Alerting section), preventing HyperOS's GroupHelper from
+        // auto-bundling both into `g:Aggregate_AlertingSection` and triggering a delayed re-auth.
+        val capsuleChannelId = if (hyperParamAttached) {
+            NotificationChannelRegistry.CHANNEL_QUIET_V2
+        } else {
+            NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2
+        }
+        val builder = Notification.Builder(context, capsuleChannelId)
             .setSmallIcon(iconRes)
             .setColor(accentInt)
             .setContentTitle(titleText)
             .setContentText(bodyText)
-            .setStyle(progressStyle)
+            .setGroup(GROUP_KEY_TIMER_ISLAND)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setUsesChronometer(true)
@@ -515,9 +655,17 @@ class TimerNotifier @Inject constructor(
             .setShowWhen(true)
             .setSortKey(if (isOvertime) "0" else "1")
             .setCategory(if (isOvertime) Notification.CATEGORY_ALARM else Notification.CATEGORY_PROGRESS)
-            .setShortCriticalText(capsuleText)
             .setContentIntent(contentPi)
-        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        // Path A (HyperOS param_v2) vs Path B (Android 16/17 Promoted Live Update):
+        // Real-device Spike on Xiaomi 15 (HyperOS 4) confirmed that setting FLAG_PROMOTED_ONGOING +
+        // ProgressStyle causes SystemUI's LiveUpdate converter to overwrite `miui.focus.param` with
+        // generic `miui.focus.pic_liveupdate`. Keep Path A & Path B mutually exclusive!
+        if (!hyperParamAttached) {
+            builder
+                .setStyle(progressStyle)
+                .setShortCriticalText(capsuleText)
+            ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        }
         builder.addExtras(extras)
         addPromotedTimerActions(builder, occ, task, model, isOvertime, privacyMode)
 
@@ -530,7 +678,7 @@ class TimerNotifier @Inject constructor(
             isTimer = true,
             chronoBaseMs = dueAtMs,
             chronoCountDown = !isOvertime,
-            channelId = NotificationChannelRegistry.CHANNEL_TIMER_LIVE_V2,
+            channelId = capsuleChannelId,
             smallIconRes = iconRes,
             largeIcon = publicCircleIcon,
         )
@@ -542,10 +690,11 @@ class TimerNotifier @Inject constructor(
         item: OccurrenceWithTask,
         model: PresentationModel,
         nowMs: Long,
+        timerTotalMs: Long?,
         isOvertime: Boolean,
         shouldAlert: Boolean,
         privacyMode: String,
-        hyperIslandEnabled: Boolean,
+        attachHyperIslandParam: Boolean,
         openOverlayOnTap: Boolean,
         zone: ZoneId,
         overtimeDeliveryPlan: DeliveryPlan? = null,
@@ -591,22 +740,31 @@ class TimerNotifier @Inject constructor(
         val progressStyle = buildSegmentedMinimalTimerProgressStyle(progressPermille, isOvertime)
 
         val extras = Bundle()
-        HyperIslandParamBuilder.attachIfSupported(
-            context = context,
-            extras = extras,
-            model = model,
-            scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
-            userEnabled = hyperIslandEnabled,
-            enableFloat = isOvertime && shouldAlert,
-            contentOverride = promotedBodyText,
-        )
+        val hyperParamAttached = if (attachHyperIslandParam) {
+            HyperIslandParamBuilder.attachIfSupported(
+                context = context,
+                extras = extras,
+                model = model,
+                scene = if (isOvertime) HyperIslandScene.TIMER_OVERTIME else HyperIslandScene.TIMER_RUNNING,
+                userEnabled = true,
+                enableFloat = isOvertime && shouldAlert,
+                contentOverride = promotedBodyText,
+                nowMs = nowMs,
+                timerTotalMs = timerTotalMs,
+                privacyMode = privacyMode,
+                actions = buildHyperIslandActions(occ, task, model, privacyMode),
+                showNotificationInShade = true,
+            )
+        } else {
+            false
+        }
 
         val builder = Notification.Builder(context, channelId)
             .setSmallIcon(iconRes)
             .setColor(accentInt)
             .setContentTitle(titleText)
             .setContentText(promotedBodyText)
-            .setStyle(progressStyle)
+            .setGroup(GROUP_KEY_TIMER_ISLAND)
             .setOngoing(true)
             .setOnlyAlertOnce(!shouldAlert)
             .setUsesChronometer(true)
@@ -615,9 +773,13 @@ class TimerNotifier @Inject constructor(
             .setShowWhen(true)
             .setSortKey(if (isOvertime) "0" else "1")
             .setCategory(category)
-            .setShortCriticalText(capsuleText)
             .setContentIntent(contentPi)
-        ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        if (!hyperParamAttached) {
+            builder
+                .setStyle(progressStyle)
+                .setShortCriticalText(capsuleText)
+            ReminderNotifier.applyPromotedOngoingRequest(builder, extras)
+        }
         builder.addExtras(extras)
         addPromotedTimerActions(builder, occ, task, model, isOvertime, privacyMode)
 
@@ -712,6 +874,31 @@ class TimerNotifier @Inject constructor(
         }
     }
 
+    private fun buildHyperIslandActions(
+        occ: Occurrence,
+        task: Task,
+        model: PresentationModel,
+        privacyMode: String,
+    ): List<HyperIslandActionSpec> {
+        val ordered = orderSecondaryThenPrimaryActions(model.actions)
+        val total = ordered.size
+        return ordered.mapNotNull { act ->
+            val pi = ReminderNotifier.buildPendingIntentForAction(
+                context = context,
+                occurrenceId = occ.id,
+                timezone = task.timezone,
+                kind = act.kind,
+            ) ?: return@mapNotNull null
+            HyperIslandActionSpec(
+                label = NotificationCardRenderer.formatActionLabel(act.label, total),
+                isPrimary = act.isPrimary,
+                pendingIntent = pi,
+                iconRes = if (act.isPrimary) R.drawable.ic_action_check else R.drawable.ic_action_extend_clock,
+                authRequired = LockscreenPrivacy.requiresAuthentication(privacyMode, act.kind),
+            )
+        }
+    }
+
     private fun formatIslandTitle(
         rawTitle: String,
         totalActiveCount: Int,
@@ -751,9 +938,9 @@ class TimerNotifier @Inject constructor(
 
         val endClock = TodoFormatting.formatEpochTime(dueAtMs, zone)
         val liveBodyText = if (isOvertime) {
-            "已超时·原定 $endClock"
+            "已超时 · 原定 $endClock"
         } else {
-            "倒计时·至 $endClock 结束"
+            "预计 $endClock 完成"
         }
         val headerText = if (isOvertime) {
             "已超时"
@@ -767,8 +954,8 @@ class TimerNotifier @Inject constructor(
         }
 
         val contentPi = ReminderNotifier.buildDeepLinkOccurrenceIntent(context, occ.id)
-        val accentInt = ReminderNotifier.accentColorInt(model.indicatorAccent)
-        val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_timer
+        val accentInt = if (isOvertime) APPLE_RED_COLOR else GLASS_SAPPHIRE_COLOR
+        val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_glass_check
 
         val cardActions = buildTimerCardActions(
             occurrenceId = occ.id,
@@ -795,6 +982,7 @@ class TimerNotifier @Inject constructor(
             .setColor(accentInt)
             .setContentTitle(task.title)
             .setContentText(liveBodyText)
+            .setGroup("$GROUP_KEY_TIMER_CARD_PREFIX${occ.id}")
             .setOngoing(true)
             .setOnlyAlertOnce(!shouldAlert)
             .setUsesChronometer(true)
@@ -882,6 +1070,8 @@ class TimerNotifier @Inject constructor(
     }
 
     companion object {
+        private const val GROUP_KEY_TIMER_ISLAND = "todo_timer_island"
+        private const val GROUP_KEY_TIMER_CARD_PREFIX = "todo_timer_card_"
         private const val PROGRESS_MAX = 1000
         private const val GRADIENT_SEGMENTS = 8
         private const val MIN_RUNNING_PROGRESS_PERMILLE = 20

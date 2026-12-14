@@ -123,6 +123,8 @@ fun DiagnosticsScreen(
     val pingState by viewModel.pingState.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
     val hyperIslandEnabled by viewModel.hyperIslandEnabled.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val xmsfStatus by viewModel.xmsfNetworkStatus.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissions()
@@ -194,33 +196,63 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // 1b. Experimental HyperOS Super Island toggle (moved from Settings per N2-05)
+            // 1b. Experimental HyperOS Super Island (Path A / Shizuku) diagnostics card
             item(key = "hyper_island_experimental") {
-                val hyperCap = remember(context) { com.todoassistant.platform.hyperos.HyperIslandSupport.inspect(context) }
+                val hyperCap = remember(context, shizukuStatus) {
+                    com.todoassistant.platform.hyperos.HyperIslandSupport.inspect(context, forceRefresh = true)
+                }
                 val hyperSupported = hyperCap.protocolVersion >= 3
                 IosGroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("小米超级岛协议（实验）", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("HyperOS 私有超级岛增强（Shizuku）", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                                Text(
+                                    text = if (hyperSupported) {
+                                        "协议 v${hyperCap.protocolVersion} · 超级岛开关=${if (hyperCap.supportDynamicIsland) "开" else "关"} · 焦点开关=${if (hyperCap.canShowFocus) "开" else "关"}；默认关闭，开启且 Shizuku 就绪时启用 param_v2。"
+                                    } else {
+                                        "当前设备不支持 HyperOS 超级岛协议 v3，自动使用标准实时活动。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = hyperSupported && hyperIslandEnabled,
+                                enabled = hyperSupported,
+                                onCheckedChange = viewModel::setHyperIslandEnabled,
+                            )
+                        }
+                        if (hyperSupported) {
                             Text(
-                                text = if (hyperSupported) {
-                                    "默认关闭（Android 16 原生实时活动已支持顶部胶囊与息屏显示）；开启后附加 miui.focus.param 协议 v${hyperCap.protocolVersion}。"
-                                } else {
-                                    "当前设备不支持 HyperOS 超级岛协议 v3，自动使用标准实时活动。"
-                                },
+                                text = "Shizuku：${shizukuStatus.state.labelZh}（${shizukuStatus.detail}）\n小米推送 (xmsf)：${xmsfStatus.detail}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = viewModel::refreshShizukuAndXmsf,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("刷新探测")
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::emergencyRestoreXmsf,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("恢复小米推送")
+                                }
+                            }
                         }
-                        Switch(
-                            checked = hyperSupported && hyperIslandEnabled,
-                            enabled = hyperSupported,
-                            onCheckedChange = viewModel::setHyperIslandEnabled,
-                        )
                     }
                 }
             }

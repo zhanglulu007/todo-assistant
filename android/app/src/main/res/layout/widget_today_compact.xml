@@ -4,88 +4,90 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="13dp">
+    android:paddingHorizontal="11dp"
+    android:paddingVertical="10dp">
 
-    <!-- Scheme A Compact Header -->
+    <!-- Compact 2x2 Header: row 1 (date + compact circular buttons) + full-width row 2 (subtitle) -->
     <LinearLayout
+        android:id="@+id/today_header_click"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="vertical">
 
         <LinearLayout
-            android:id="@+id/today_header_click"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/today_title"
-                android:layout_width="match_parent"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFeatureSettings="tnum"
                 android:includeFontPadding="false"
                 android:maxLines="1"
-                android:textSize="15.5dp"
+                android:textSize="14.5dp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/today_subtitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:ellipsize="end"
-                android:fontFeatureSettings="tnum"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textSize="11.5dp" />
+            <FrameLayout
+                android:id="@+id/today_dnd_btn"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/widget_circle_muted_light"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="11dp"
+                    android:layout_height="11dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_widget_moon_dnd" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/today_add_btn"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/widget_circle_accent_soft_light">
+
+                <ImageView
+                    android:layout_width="12.5dp"
+                    android:layout_height="12.5dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_widget_plus_accent" />
+            </FrameLayout>
         </LinearLayout>
 
-        <FrameLayout
-            android:id="@+id/today_dnd_btn"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="5dp"
-            android:background="@drawable/widget_circle_muted_light"
-            android:visibility="gone">
-
-            <ImageView
-                android:layout_width="13dp"
-                android:layout_height="13dp"
-                android:layout_gravity="center"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_widget_moon_dnd" />
-        </FrameLayout>
-
-        <FrameLayout
-            android:id="@+id/today_add_btn"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="5dp"
-            android:background="@drawable/widget_circle_accent_soft_light">
-
-            <ImageView
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_gravity="center"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_widget_plus_accent" />
-        </FrameLayout>
+        <TextView
+            android:id="@+id/today_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textSize="11dp" />
     </LinearLayout>
 
-    <!-- Focus next-item card -->
+    <!-- Focus next-item / status card -->
     <LinearLayout
         android:id="@+id/today_next_card"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="9dp"
+        android:layout_marginTop="7dp"
         android:layout_weight="1"
         android:background="@drawable/widget_pill_muted_light"
         android:gravity="center_vertical"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:paddingHorizontal="9dp"
+        android:paddingVertical="7dp">
 
         <TextView
             android:id="@+id/today_next_badge"
@@ -94,30 +96,30 @@
             android:fontFamily="sans-serif-medium"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:textSize="11dp" />
+            android:textSize="10.5dp" />
 
         <TextView
             android:id="@+id/today_next_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:includeFontPadding="false"
-            android:lineSpacingExtra="1.5dp"
+            android:lineSpacingExtra="1dp"
             android:maxLines="2"
-            android:textSize="14.5dp"
+            android:textSize="13.5dp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/today_next_meta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:fontFeatureSettings="tnum"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:textSize="12dp" />
+            android:textSize="11dp" />
     </LinearLayout>
 
     <!-- Bottom compact chips -->
@@ -125,7 +127,7 @@
         android:id="@+id/today_chips_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
+        android:layout_marginTop="5dp"
         android:orientation="horizontal"
         android:visibility="gone">
 
@@ -138,9 +140,9 @@
             android:fontFeatureSettings="tnum"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:paddingHorizontal="7dp"
-            android:paddingVertical="3dp"
-            android:textSize="10.5dp"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="2.5dp"
+            android:textSize="10dp"
             android:visibility="gone" />
 
         <TextView
@@ -153,9 +155,9 @@
             android:fontFeatureSettings="tnum"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:paddingHorizontal="7dp"
-            android:paddingVertical="3dp"
-            android:textSize="10.5dp"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="2.5dp"
+            android:textSize="10dp"
             android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

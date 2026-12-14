@@ -37,6 +37,8 @@
 
     <queries>
         <package android:name="com.miui.securitycenter" />
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.xiaomi.xmsf" />
     </queries>
 
     <application
@@ -183,6 +185,7 @@
             android:exported="false" />
 
         <!-- M3: Jetpack Glance Home Screen Widgets -->
+        <!-- Free-resizable Today Tasks widget (default 3x3, supports 2x2..4x4; no miuiWidget so HyperOS allows resizing) -->
         <receiver
             android:name=".widget.TodayTasksWidgetReceiver"
             android:exported="true"
@@ -195,6 +198,38 @@
                 android:resource="@xml/widget_today_info" />
         </receiver>
 
+        <!-- Dedicated HyperOS 4 native stackable 2x2 Today Tasks widget (itemFlags=32) -->
+        <receiver
+            android:name=".widget.TodayTasksStack2x2WidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_today_stack_2x2_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today_stack_2x2_info" />
+            <meta-data
+                android:name="miuiWidget"
+                android:value="true" />
+        </receiver>
+
+        <!-- Dedicated HyperOS 4 native stackable 4x2 Today Tasks widget (itemFlags=32) -->
+        <receiver
+            android:name=".widget.TodayTasksStack4x2WidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_today_stack_4x2_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today_stack_4x2_info" />
+            <meta-data
+                android:name="miuiWidget"
+                android:value="true" />
+        </receiver>
+
         <receiver
             android:name=".widget.TimerShortcutsWidgetReceiver"
             android:exported="true"
@@ -205,6 +240,10 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_timer_info" />
+            <!-- HyperOS 4 native widget stacking (itemFlags=32); add via in-app requestPinAppWidget -->
+            <meta-data
+                android:name="miuiWidget"
+                android:value="true" />
         </receiver>
 
         <receiver
@@ -271,5 +310,14 @@
                 android:value="androidx.startup"
                 tools:node="remove" />
         </provider>
+
+        <!-- Phase 2 (Optional): Shizuku binder provider for rootless HyperOS param_v2 Super Island -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

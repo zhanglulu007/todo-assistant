@@ -151,44 +151,51 @@ object NotificationCardRenderer {
     ): NotificationCardViews {
         val pkg = context.packageName
         val scale = WidgetThemeSpec.effectiveTextScale(context.resources.configuration.fontScale)
-        val theme = if (isOvertime) NotifCardTheme.RED else NotifCardTheme.ORANGE
-        val iconRes = if (isOvertime) R.drawable.ic_stat_alarm else R.drawable.ic_stat_timer
+        val chronoColorRes = if (isOvertime) R.color.notif_timer_chrono_red else R.color.notif_timer_chrono_blue
+        val heroBmp = if (isOvertime) {
+            NotificationIconCache.redAlarmSquircleBitmap(context, sizeDp = 44)
+        } else {
+            NotificationIconCache.glassAppSquircleBitmap(context, sizeDp = 44)
+        }
+        val compactBmp = if (isOvertime) {
+            NotificationIconCache.redAlarmSquircleBitmap(context, sizeDp = 36)
+        } else {
+            NotificationIconCache.glassAppSquircleBitmap(context, sizeDp = 36)
+        }
         val baseElapsed = SystemClock.elapsedRealtime() + (dueAtMs - nowMs)
         val clampedProgress = progressPermille.coerceIn(0, 1000)
         val orderedActions = orderSecondaryThenPrimary(actions).take(2)
 
         val collapsed = RemoteViews(pkg, R.layout.notif_timer_collapsed).apply {
-            setInt(R.id.notif_icon_wrap, "setBackgroundResource", theme.iconBgRes)
-            setImageViewResource(R.id.notif_icon, iconRes)
+            setImageViewBitmap(R.id.notif_hero_icon, compactBmp)
             setTextViewText(R.id.notif_title, title)
             setTextViewText(R.id.notif_subtitle, subtitle)
-            setColor(R.id.notif_chronometer, "setTextColor", theme.accentTextColorRes)
+            setColor(R.id.notif_chronometer, "setTextColor", chronoColorRes)
             setChronometerCountDown(R.id.notif_chronometer, !isOvertime)
             setChronometer(R.id.notif_chronometer, baseElapsed, if (isOvertime) "+%s" else null, true)
         }
 
         val expanded = RemoteViews(pkg, R.layout.notif_timer_expanded).apply {
-            setInt(R.id.notif_icon_wrap, "setBackgroundResource", theme.iconBgRes)
-            setImageViewResource(R.id.notif_icon, iconRes)
+            setImageViewBitmap(R.id.notif_hero_icon, heroBmp)
 
             setTextViewText(R.id.notif_title, title)
-            setTextViewTextSize(R.id.notif_title, TypedValue.COMPLEX_UNIT_DIP, 19.5f * scale)
+            setTextViewTextSize(R.id.notif_title, TypedValue.COMPLEX_UNIT_DIP, 21f * scale)
             setTextViewText(R.id.notif_subtitle, subtitle)
-            setTextViewTextSize(R.id.notif_subtitle, TypedValue.COMPLEX_UNIT_DIP, 13.5f * scale)
+            setTextViewTextSize(R.id.notif_subtitle, TypedValue.COMPLEX_UNIT_DIP, 13f * scale)
 
-            setColor(R.id.notif_chronometer, "setTextColor", theme.accentTextColorRes)
+            setColor(R.id.notif_chronometer, "setTextColor", chronoColorRes)
             setTextViewTextSize(R.id.notif_chronometer, TypedValue.COMPLEX_UNIT_DIP, 31f * scale)
             setChronometerCountDown(R.id.notif_chronometer, !isOvertime)
             setChronometer(R.id.notif_chronometer, baseElapsed, if (isOvertime) "+%s" else null, true)
 
             if (isOvertime) {
-                setViewVisibility(R.id.notif_progress_orange, View.GONE)
+                setViewVisibility(R.id.notif_progress_blue, View.GONE)
                 setViewVisibility(R.id.notif_progress_red, View.VISIBLE)
                 setProgressBar(R.id.notif_progress_red, 1000, 1000, false)
             } else {
                 setViewVisibility(R.id.notif_progress_red, View.GONE)
-                setViewVisibility(R.id.notif_progress_orange, View.VISIBLE)
-                setProgressBar(R.id.notif_progress_orange, 1000, clampedProgress, false)
+                setViewVisibility(R.id.notif_progress_blue, View.VISIBLE)
+                setProgressBar(R.id.notif_progress_blue, 1000, clampedProgress, false)
             }
 
             bindButtons(

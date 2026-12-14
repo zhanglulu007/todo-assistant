@@ -111,6 +111,26 @@ class DevicePreferencesRepository @Inject constructor(
     val cachedLiveUpdateCapsuleEnabled: Boolean
         get() = cachedLiveDisplayMode != LIVE_DISPLAY_MODE_CUSTOM
 
+    val cachedHyperIslandEnabled: Boolean
+        get() = runCatching {
+            fastPrefs.getBoolean(FAST_KEY_HYPER_ISLAND_ENABLED, false)
+        }.getOrDefault(false)
+
+    val cachedHyperIslandShizukuStrategy: String
+        get() = normalizeHyperIslandShizukuStrategy(
+            runCatching { fastPrefs.getString(FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY, null) }.getOrNull(),
+        )
+
+    fun wasXmsfBlockedByApp(): Boolean = runCatching {
+        fastPrefs.getBoolean(FAST_KEY_XMSF_BLOCKED_BY_APP, false)
+    }.getOrDefault(false)
+
+    fun setXmsfBlockedByAppSync(blocked: Boolean) {
+        runCatching {
+            fastPrefs.edit().putBoolean(FAST_KEY_XMSF_BLOCKED_BY_APP, blocked).commit()
+        }
+    }
+
     suspend fun warmupCaches() {
         runCatching {
             val prefs = dataStore.data.first()
@@ -130,6 +150,11 @@ class DevicePreferencesRepository @Inject constructor(
             )
             editor.putString(FAST_KEY_LIVE_DISPLAY_MODE, resolvedLiveMode)
             editor.putBoolean(FAST_KEY_LIVE_UPDATE_CAPSULE, resolvedLiveMode != LIVE_DISPLAY_MODE_CUSTOM)
+            editor.putBoolean(FAST_KEY_HYPER_ISLAND_ENABLED, prefs[KEY_HYPER_ISLAND_ENABLED] ?: false)
+            editor.putString(
+                FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY,
+                normalizeHyperIslandShizukuStrategy(prefs[KEY_HYPER_ISLAND_SHIZUKU_STRATEGY]),
+            )
             editor.apply()
         }
     }
@@ -231,15 +256,30 @@ class DevicePreferencesRepository @Inject constructor(
     }
 
     val hyperIslandEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
-        // v1.2 N2-05: Default OFF because standard Android 16+ Promoted Live Update works cleanly on HyperOS
+        // v1.2 N2-05 / Phase 2: Default OFF; standard Android 16+ Promoted Live Update works cleanly on HyperOS
         prefs[KEY_HYPER_ISLAND_ENABLED] ?: false
     }
 
     suspend fun isHyperIslandEnabled(): Boolean = hyperIslandEnabledFlow.first()
 
     suspend fun setHyperIslandEnabled(enabled: Boolean) {
+        runCatching { fastPrefs.edit().putBoolean(FAST_KEY_HYPER_ISLAND_ENABLED, enabled).apply() }
         dataStore.edit { prefs ->
             prefs[KEY_HYPER_ISLAND_ENABLED] = enabled
+        }
+    }
+
+    val hyperIslandShizukuStrategyFlow: Flow<String> = dataStore.data.map { prefs ->
+        normalizeHyperIslandShizukuStrategy(prefs[KEY_HYPER_ISLAND_SHIZUKU_STRATEGY])
+    }
+
+    suspend fun getHyperIslandShizukuStrategy(): String = hyperIslandShizukuStrategyFlow.first()
+
+    suspend fun setHyperIslandShizukuStrategy(strategy: String) {
+        val normalized = normalizeHyperIslandShizukuStrategy(strategy)
+        runCatching { fastPrefs.edit().putString(FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY, normalized).apply() }
+        dataStore.edit { prefs ->
+            prefs[KEY_HYPER_ISLAND_SHIZUKU_STRATEGY] = normalized
         }
     }
 
@@ -891,10 +931,16 @@ class DevicePreferencesRepository @Inject constructor(
         const val LIVE_DISPLAY_MODE_NATIVE = "native"
         const val LIVE_DISPLAY_MODE_CUSTOM = "custom"
 
+        const val HYPER_ISLAND_STRATEGY_TRANSIENT = "transient"
+        const val HYPER_ISLAND_STRATEGY_ACTIVE_SESSION = "active_session"
+
         private const val FAST_KEY_TIMER_DEFAULT_ACK = "timer_default_ack"
         private const val FAST_KEY_CONFIRM_NO_ALARM_CLOCK = "confirm_no_alarm_clock"
         private const val FAST_KEY_LIVE_UPDATE_CAPSULE = "live_update_capsule"
         private const val FAST_KEY_LIVE_DISPLAY_MODE = "live_display_mode"
+        private const val FAST_KEY_HYPER_ISLAND_ENABLED = "hyper_island_enabled"
+        private const val FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY = "hyper_island_shizuku_strategy"
+        private const val FAST_KEY_XMSF_BLOCKED_BY_APP = "xmsf_blocked_by_app"
         private const val KEY_TIMER_WIDGET_PREFIX = "timer_widget_template_ids_json_"
 
         fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
@@ -920,6 +966,11 @@ class DevicePreferencesRepository @Inject constructor(
             !rawMode.isNullOrBlank() -> normalizeLiveDisplayMode(rawMode)
             legacyCapsuleEnabled == false -> LIVE_DISPLAY_MODE_CUSTOM
             else -> LIVE_DISPLAY_MODE_NATIVE
+        }
+
+        fun normalizeHyperIslandShizukuStrategy(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            HYPER_ISLAND_STRATEGY_ACTIVE_SESSION -> HYPER_ISLAND_STRATEGY_ACTIVE_SESSION
+            else -> HYPER_ISLAND_STRATEGY_TRANSIENT
         }
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -953,6 +1004,7 @@ class DevicePreferencesRepository @Inject constructor(
         private val KEY_LIVE_UPDATE_CAPSULE_ENABLED = booleanPreferencesKey("live_update_capsule_enabled")
         private val KEY_LIVE_DISPLAY_MODE = stringPreferencesKey("live_display_mode")
         private val KEY_HYPER_ISLAND_ENABLED = booleanPreferencesKey("hyper_island_enabled")
+        private val KEY_HYPER_ISLAND_SHIZUKU_STRATEGY = stringPreferencesKey("hyper_island_shizuku_strategy")
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val KEY_ALARM_RING_TIMEOUT_SECONDS = intPreferencesKey("alarm_ring_timeout_seconds")
         private val KEY_QUICK_ADD_DEFAULT_PRESET = stringPreferencesKey("quick_add_default_preset")

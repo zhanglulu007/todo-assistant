@@ -29,6 +29,9 @@
     <color name="notif_accent_blue">#FF007AFF</color>
     <color name="notif_accent_blue_soft">#FFE8F2FF</color>
     <color name="notif_accent_blue_text">#FF005FCC</color>
+    <color name="notif_timer_chrono_blue">#FF0066E6</color>
+    <color name="notif_timer_chrono_red">#FFD70015</color>
+    <color name="notif_progress_glass_track">#26007AFF</color>
 
     <color name="notif_accent_orange">#FFFF9500</color>
     <color name="notif_accent_orange_soft">#FFFFF3E0</color>

@@ -7,6 +7,8 @@ import com.todoassistant.data.ApplicationScope
 import com.todoassistant.data.TodoRepository
 import com.todoassistant.data.preferences.DevicePreferencesRepository
 import com.todoassistant.platform.dnd.SystemDndMonitor
+import com.todoassistant.platform.hyperos.shizuku.ShizukuAvailability
+import com.todoassistant.platform.hyperos.shizuku.XmsfFirewallController
 import com.todoassistant.reminder.AlarmConstants
 import com.todoassistant.reminder.DailyMaintenanceScheduler
 import com.todoassistant.reminder.MissedSummaryScheduler
@@ -39,6 +41,8 @@ class AppStartup @Inject constructor(
     private val missedSummarySchedulerProvider: Provider<MissedSummaryScheduler>,
     private val dailyMaintenanceSchedulerProvider: Provider<DailyMaintenanceScheduler>,
     private val widgetUpdaterProvider: Provider<WidgetUpdater>,
+    private val shizukuAvailabilityProvider: Provider<ShizukuAvailability>,
+    private val xmsfFirewallControllerProvider: Provider<XmsfFirewallController>,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val coordinatorsStarted = AtomicBoolean(false)
@@ -67,6 +71,7 @@ class AppStartup @Inject constructor(
         if (firstStart) {
             Log.i(AlarmConstants.PROD_LOG_TAG, "APP_STARTUP_COORDINATORS_START reason=$reason")
             systemDndMonitorProvider.get().start()
+            shizukuAvailabilityProvider.get().start()
             syncTriggerCoordinatorProvider.get().start()
             systemIntegrationCoordinatorProvider.get().start()
         }
@@ -90,6 +95,8 @@ class AppStartup @Inject constructor(
         }
         preferencesProvider.get().warmupCaches()
         preferencesProvider.get().getOrCreateDeviceId()
+        // Phase 2 crash self-recovery: never leave com.xiaomi.xmsf blocked if process died mid-window.
+        runCatching { xmsfFirewallControllerProvider.get().releaseActiveSessionIfNeeded() }
         val expanded = todoRepositoryProvider.get().initializeAndExpand(nowMs)
         val synced = occurrenceAlarmSchedulerProvider.get().syncAllAlarms(nowMs)
         missedSummarySchedulerProvider.get().checkAndScheduleOnStartup(nowMs)

@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">待办助手</string>
     <string name="widget_today_label">今日待办</string>
+    <string name="widget_today_stack_2x2_label">今日待办 (2×2 堆叠)</string>
+    <string name="widget_today_stack_4x2_label">今日待办 (4×2 堆叠)</string>
     <string name="widget_today_description">查看今日待办、需要处理的逾期提醒与进行中的计时器，支持一键完成</string>
     <string name="widget_timer_label">一键计时</string>
     <string name="widget_timer_description">快速启动常用计时模板，实时显示倒计时并支持延长或完成</string>

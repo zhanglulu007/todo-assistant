@@ -4,8 +4,8 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="11dp">
+    android:paddingHorizontal="11dp"
+    android:paddingVertical="10dp">
 
     <!-- Scheme A Header: warm-orange dot + template/widget title + sleek neutral circle + button -->
     <LinearLayout
@@ -37,22 +37,22 @@
 
         <FrameLayout
             android:id="@+id/timer_idle_add_circle"
-            android:layout_width="25dp"
-            android:layout_height="25dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/widget_circle_muted_light">
 
             <ImageView
                 android:id="@+id/timer_idle_add_icon"
-                android:layout_width="13dp"
-                android:layout_height="13dp"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_widget_plus_dark" />
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Mode A: Scheme A Hero Ring Dial (0 or 1 template — primary 2x2 / 3x2 showcase) -->
+    <!-- Mode A: Scheme A Hero Ring Dial (auto-fits available height so 150x150dp HyperOS 2x2 never clips) -->
     <FrameLayout
         android:id="@+id/timer_idle_dial_wrap"
         android:layout_width="match_parent"
@@ -62,9 +62,10 @@
 
         <FrameLayout
             android:id="@+id/timer_dial_click"
-            android:layout_width="96dp"
-            android:layout_height="96dp"
-            android:layout_gravity="center">
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:paddingVertical="2dp">
 
             <ImageView
                 android:id="@+id/timer_dial_ring"
@@ -87,18 +88,18 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="45"
-                    android:textSize="28dp"
+                    android:textSize="22.5dp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/timer_dial_unit"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1.5dp"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="分钟 ▸"
-                    android:textSize="11dp"
+                    android:textSize="10dp"
                     android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
@@ -124,8 +125,8 @@
             android:orientation="vertical">
 
             <FrameLayout
-                android:layout_width="76dp"
-                android:layout_height="76dp">
+                android:layout_width="72dp"
+                android:layout_height="72dp">
 
                 <ImageView
                     android:id="@+id/timer_tile1_ring"
@@ -186,8 +187,8 @@
             android:orientation="vertical">
 
             <FrameLayout
-                android:layout_width="76dp"
-                android:layout_height="76dp">
+                android:layout_width="72dp"
+                android:layout_height="72dp">
 
                 <ImageView
                     android:id="@+id/timer_tile2_ring"
@@ -384,7 +385,7 @@
         android:id="@+id/timer_idle_grid"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
         android:orientation="vertical"
         android:visibility="gone">
@@ -403,7 +404,7 @@
                 android:background="@drawable/widget_pill_muted_light"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
-                android:paddingHorizontal="10dp">
+                android:paddingHorizontal="8dp">
 
                 <TextView
                     android:id="@+id/timer_grid_1_title"
@@ -431,12 +432,12 @@
                 android:id="@+id/timer_grid_2"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="7dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_muted_light"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
-                android:paddingHorizontal="10dp">
+                android:paddingHorizontal="8dp">
 
                 <TextView
                     android:id="@+id/timer_grid_2_title"
@@ -464,7 +465,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="6dp"
             android:layout_weight="1"
             android:orientation="horizontal">
 
@@ -476,7 +477,7 @@
                 android:background="@drawable/widget_pill_muted_light"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
-                android:paddingHorizontal="10dp">
+                android:paddingHorizontal="8dp">
 
                 <TextView
                     android:id="@+id/timer_grid_3_title"
@@ -504,12 +505,12 @@
                 android:id="@+id/timer_grid_4"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="7dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_muted_light"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
-                android:paddingHorizontal="10dp">
+                android:paddingHorizontal="8dp">
 
                 <TextView
                     android:id="@+id/timer_grid_4_title"
@@ -539,7 +540,7 @@
     <LinearLayout
         android:id="@+id/timer_quick_chips"
         android:layout_width="match_parent"
-        android:layout_height="26dp"
+        android:layout_height="24dp"
         android:layout_marginTop="2dp"
         android:orientation="horizontal"
         android:visibility="gone">
@@ -555,13 +556,13 @@
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="5分"
-            android:textSize="11.5dp" />
+            android:textSize="11dp" />
 
         <TextView
             android:id="@+id/timer_chip_15"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_muted_light"
             android:fontFamily="sans-serif-medium"
@@ -569,13 +570,13 @@
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="15分"
-            android:textSize="11.5dp" />
+            android:textSize="11dp" />
 
         <TextView
             android:id="@+id/timer_chip_25"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_muted_light"
             android:fontFamily="sans-serif-medium"
@@ -583,6 +584,6 @@
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="25分"
-            android:textSize="11.5dp" />
+            android:textSize="11dp" />
     </LinearLayout>
 </LinearLayout>

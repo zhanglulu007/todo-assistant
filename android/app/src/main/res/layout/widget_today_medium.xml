@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:paddingHorizontal="11dp"
-    android:paddingVertical="10dp">
+    android:paddingVertical="8dp">
 
     <!-- Compact Wide (3x2 / 4x2) Scheme A Header -->
     <LinearLayout
@@ -29,19 +29,19 @@
                 android:fontFeatureSettings="tnum"
                 android:includeFontPadding="false"
                 android:maxLines="1"
-                android:textSize="17.5dp"
+                android:textSize="16.5dp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/today_subtitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2.5dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:fontFeatureSettings="tnum"
                 android:includeFontPadding="false"
                 android:maxLines="1"
-                android:textSize="12dp" />
+                android:textSize="11.5dp" />
         </LinearLayout>
 
         <FrameLayout
@@ -80,7 +80,7 @@
         android:id="@+id/today_header_divider"
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:background="#FFEFEFF4"
         android:importantForAccessibility="no" />
 
@@ -160,7 +160,7 @@
         <LinearLayout
             android:id="@+id/row1_box"
             android:layout_width="match_parent"
-            android:layout_height="33dp"
+            android:layout_height="31dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingEnd="6dp"
@@ -206,7 +206,7 @@
         <LinearLayout
             android:id="@+id/row2_box"
             android:layout_width="match_parent"
-            android:layout_height="33dp"
+            android:layout_height="31dp"
             android:layout_marginTop="3dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -277,7 +277,7 @@
         android:id="@+id/today_footer_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="3dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="2dp"
