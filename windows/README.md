@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.4.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -27,6 +27,8 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - Synchronized `Assets/app.png` (256×256) and multi-DPI `Assets/app.ico` (16/24/32/48/64/128/256) to match Android's layered frosted-glass "05 琉璃叠卡" icon across title bar, taskbar, system tray, Toast notifications, and Start Menu shortcut.
 - **v1.4 (Release Baseline Alignment)**:
   - Aligned Windows release version (`v1.4.0`) and verification gates (`TodoAssistant.Tests` + `SyncFuzzer`) with the Android `v1.4.0` HyperOS 4 stacking widget & Super Island release, maintaining 100% LAN sync wire compatibility.
+- **v1.5 (Release Baseline Alignment)**:
+  - Aligned Windows release version (`v1.5.0`) and verification gates (`TodoAssistant.Tests` + `SyncFuzzer`) with the Android `v1.5.0` HyperOS 4 physical AI Key & floating voice card release, maintaining 100% LAN sync wire compatibility.
 
 ## Build, Test & Run
 

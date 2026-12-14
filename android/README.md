@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.4.0`, `versionCode = 10400`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.5.0`, `versionCode = 10500`).
 
 ## Implemented Milestones
 
@@ -36,6 +36,10 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **Dual-Track Desktop Widgets**: Kept free-resizable `TodayTasksWidgetReceiver` (default `3×3`, no `miuiWidget`) alongside dedicated HyperOS 4 native stackable providers `TodayTasksStack2x2WidgetReceiver` (`2×2`), `TodayTasksStack4x2WidgetReceiver` (`4×2`), and `TimerShortcutsWidgetReceiver` (`2×2`, `miuiWidget="true"`), with sectioned in-app one-tap `requestPinAppWidget` buttons in `SettingsWidgetsScreen` and Xiaomi 18 `150×150dp` tight-grid fixes (auto-fit `TimerWidget` dial ring & two-row `TodayTasksWidget` compact header).
   - **Optional Rootless Shizuku Path A Super Island**: Integrated `dev.rikka.shizuku:api` & `provider` (`13.1.5`), `ShizukuAvailability`, and `XmsfFirewallController` (1–2ms Shell transaction + AIDL fallback, ~450ms transient window with `NonCancellable` restore, startup self-heal, and one-tap MiPush recovery), strictly mutually exclusive with Path B Live Updates and silently falling back when Shizuku is absent.
   - **Native `param_v2` & 1:1 Three-Row "05 琉璃叠卡" Polish**: Fixed `HyperIslandSupport.supportsDynamicIsland()` (`Settings.Global` primary), refined `HyperIslandParamBuilder` (`chatInfo` with `appIconPkg="none"`, circular `actions`, continuous gradient `progressInfo`), upgraded `NotificationCardRenderer` to the 1:1 three-row glass card, isolated `TIMER_LIVE_CAPSULE` on `CHANNEL_QUIET_V2` with `isShowNotification=false` to prevent HyperOS alerting-section aggregation auth failures, and routed Coexist taps directly to task detail.
+- **v1.5 (HyperOS 4 Physical AI Key, X-Axis Prebaked Haptics & Floating Voice Card)**:
+  - **Rootless Shizuku AI Key Daemon**: Added `AiKeyDaemonService` (`com.todoassistant:ai_key_daemon`, UID 2000), `IAiKeyDaemon.aidl`, `AiKeyGestureDetector`, `PinnedShortcutParser`, `AiKeyController`, and `SettingsAiKeyScreen` — read-only blocking evdev `0x02b1` reader (zero idle CPU, never `EVIOCGRAB`), independent double-click / long-press / extended single-click slots, automatic backup & one-tap restore of HyperOS `double_click_mi_ai_key` / `long_press_mi_ai_key`, and transient in-process `UiAutomation` auto-tap (defaulting double-click to Alipay pinned mini-program 「胖乖生活 · 扫一扫」).
+  - **X-Axis Hardware Prebaked Haptics**: Replaced legacy open-loop `oneshot` buzz with `cmd vibrator_manager synced -B -f -u 50 prebaked` (`USAGE_HARDWARE_FEEDBACK`) and 5 curated `AiKeyHapticStyle` presets (`清脆机械` default, `快门弹跳`, `轻柔刻度`, `清脆双点`, `沉稳低频`) with live click/long-press preview in Settings.
+  - **Top-Anchored Notification-Style Floating Voice Card (`AiVoiceOverlayActivity`)**: Added translucent top-anchored Compose voice card (zero overlay permission needed, independent task excluded from recents) supporting hold-to-talk release stop, 1.5s VAD auto-stop, live waveform, in-card plan preview/confirm/undo, refined error/retry states, swipe-up dismiss, and `AiAssistantViewModel.aiConfigLoaded` cold-start race fix.
 
 ## Prerequisites
 

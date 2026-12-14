@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.4.0"><img src="https://img.shields.io/badge/release-v1.4.0-2563EB?style=flat-square" alt="Release v1.4.0" /></a>
+  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/release-v1.5.0-2563EB?style=flat-square" alt="Release v1.5.0" /></a>
   <img src="https://img.shields.io/badge/Android-14%E2%80%9317%20%7C%20Kotlin%20%2B%20Compose-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android Kotlin Compose" />
   <img src="https://img.shields.io/badge/Windows-11%20%7C%20.NET%2010%20%2B%20WinUI%203-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows .NET 10 WinUI 3" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6366F1?style=flat-square" alt="MIT License" /></a>
@@ -37,6 +37,7 @@
 - **Android（Kotlin + Jetpack Compose，针对 Android 14–17 / HyperOS 4.0 深度打磨）**：
   - **超级岛与实时倒计时 4 档模式 + Shizuku 原生增强**：自由切换 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡`；默认采用零门槛 Android 16/17 原生 Live Updates（`FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle`），并支持通过可选 **Shizuku 免 Root 瞬时窗口** 解锁国行 HyperOS 4 原生 `param_v2` 超级岛（折叠小岛秒级倒计时、大岛快捷按钮与「05 琉璃叠卡」1:1 三行通知卡共存），无 Shizuku 自动平滑回退；
   - **桌面小部件（原生堆叠 + 自由缩放双轨）与控制中心磁贴**：Glance `SizeMode.Exact` + 原生 XML 精确小部件，提供自由缩放版「今日待办（默认 3×3）」与「快速添加（1×1）」，以及 HyperOS 4 专用原生堆叠版「今日待办 2×2 / 4×2」与「一键计时 2×2」（应用内一键固定到桌面），搭配 2 款快捷设置磁贴（含半透明 Compose 计时面板 `TilePanelActivity`）；
+  - **物理 AI 键接管与顶部语音悬浮卡片（小米 18 / HyperOS 4，可选 Shizuku）**：免 Root 后台常驻监听实体 AI 键（支持双击 / 长按 / 扩展单击独立绑定，默认双击直达「胖乖生活 · 扫一扫」、长按呼出顶部通知栏样式语音悬浮卡片），内置 5 套 X 轴线性马达硬件预置震感并支持按住说话松手自动转写、卡片内确认执行与一键撤销；
   - **全局入口与日历映射**：系统分享 / 文本划词速记弹窗、独立本地系统日历映射（SHA-256 去重）、7 项提醒可靠性自检中心与 MIUI 权限实时检测。
 - **Windows（C# / .NET 10 + WinUI 3，免打包自包含）**：
   - 原生 Fluent 2 / Mica 窗口、系统托盘常驻（右键一键计时 + 夜间静默开关）、开机自启、全局快捷键 `Alt+Shift+Space` HiDPI 快速记录窗；
@@ -69,15 +70,15 @@ todo-assistant/
 
 ## 安装与上手
 
-从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.4.0`）：
+从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.5.0`）：
 
-1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.4.0.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
+1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.5.0.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
    - 如需局域网同步，可在「设置 → 局域网同步与配对」一键配置 Windows 防火墙规则（放行 TCP `52817` 与 UDP `52818`），或以管理员身份运行 [windows/tools/add-firewall-rule.ps1](windows/tools/add-firewall-rule.ps1)。
-2. **Android 端**：安装 `TodoAssistant-Android-v1.4.0.apk`（需 Android 14 / API 34 及以上）。
+2. **Android 端**：安装 `TodoAssistant-Android-v1.5.0.apk`（需 Android 14 / API 34 及以上）。
    - 首次启动按引导进入「提醒可靠性中心」完成通知、精确闹钟与自启动授权；
    - 打开 Windows 端「设置 → 生成配对二维码」，手机端扫码即可完成局域网加密配对；
    - **桌面小部件添加（小米 HyperOS 4）**：进入 **「设置 → 小部件与磁贴」** 一键添加「自由缩放版（今日待办 3×3）」或「HyperOS 原生堆叠版（今日待办 2×2 / 4×2、一键计时 2×2）」；
-   - **（可选）国行 HyperOS 4 私有超级岛增强**：安装 Release 随包附带的官方 `shizuku-v13.6.0-release.apk`，通过系统无线调试激活 Shizuku 后，在 **「设置 → 外观与锁屏隐私」** 开启「启用私有超级岛协议（param_v2）」并完成授权（未安装 Shizuku 时自动使用系统标准实时活动，无需额外配置）。
+   - **（可选）HyperOS 4 超级岛与实体 AI 键增强**：安装 Release 随包附带的官方 `shizuku-v13.6.0-release.apk`，通过系统无线调试激活 Shizuku 后，可在 **「设置 → 外观与锁屏隐私」** 开启 `param_v2` 私有超级岛增强，或在 **「设置 → AI 实体键快捷动作」** 开启物理 AI 键接管、自定义手势与试震 5 套 X 轴硬件震感（未安装 Shizuku 时所有核心提醒与同步功能照常工作）。
 
 ---
 
@@ -102,8 +103,8 @@ Push-Location android
 .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --no-configuration-cache
 Pop-Location
 
-# 4. 双端一键验证与打包（产物输出至 releases/v1.4.0/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.4.0
+# 4. 双端一键验证与打包（产物输出至 releases/v1.5.0/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.0
 ```
 
 > 说明：Android Release 构建在存在 `android/keystore.properties` 时使用外部正式签名密钥；否则回退至本机签名以便开发自用与侧载覆盖升级。详细构建与调试命令见 [android/README.md](android/README.md) 与 [windows/README.md](windows/README.md)。

@@ -7,10 +7,10 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <RootNamespace>TodoAssistant.App</RootNamespace>
     <AssemblyName>TodoAssistant.App</AssemblyName>
-    <Version>1.4.0</Version>
-    <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.0.0</FileVersion>
-    <InformationalVersion>1.4.0</InformationalVersion>
+    <Version>1.5.0</Version>
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+    <FileVersion>1.5.0.0</FileVersion>
+    <InformationalVersion>1.5.0</InformationalVersion>
     <Product>待办助手</Product>
     <Description>可靠提醒、局域网双向同步与智能语音待办助手</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
