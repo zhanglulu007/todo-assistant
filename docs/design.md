@@ -2,7 +2,7 @@
 
 > 一句话定位：**「不会漏掉的提醒」** —— 闹钟级可靠提醒、确认追办机制、双端私有局域网无感双向同步、深度原生系统集成，外加可选的 DeepSeek 自然语言与语音助手。
 
-当前基线版本：**`v1.3.0`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
+当前基线版本：**`v1.4.0`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
 
 ---
 
@@ -238,8 +238,8 @@ sequenceDiagram
 
 - **分级闹钟与可靠性自检**：强提醒与需确认主触发使用 `setAlarmClock()`，其余使用 `setExactAndAllowWhileIdle()`；内置 7 项**提醒可靠性中心**（含 MIUI `AppOps` 实时反射检测、系统勿扰/闹钟音量告警与 10 秒链路自测）。
 - **系统勿扰分级分流**：实时监听 `ZenMode`、`AudioManager` 真实响铃状态与闹钟音量，默认「按级别分流」（仅通知单卡静默、需确认节流轻振、强提醒穿透响铃），勿扰结束后推送静默汇总卡；原地保护既有 `*_v2` 渠道与用户权限配置。
-- **超级岛与实时倒计时（4 档模式）**：支持 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡` 自由切换；零前台服务 `FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle` + 镂空游标环 + Android 17 `STYLE_ICON_AND_TEXT` / `EMPHASIS_PRIMARY` 胶囊按钮；搭配 Compose 自绘实时浮卡 `IslandOverlayActivity` 与定制 `RemoteViews` 通知卡片。
-- **桌面入口与系统日历**：3 款 Glance `SizeMode.Exact` + 原生 XML 小部件（今日待办、环形表盘一键计时、1×1 速记）、2 个控制中心磁贴（含半透明 `TilePanelActivity`）、系统分享与划词速记，以及按任务可配置的 `CalendarContract` 本地日历映射。
+- **超级岛与实时倒计时（4 档模式 + Shizuku 可选增强）**：支持 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡` 自由切换；默认走零门槛 Android 16/17 原生 Live Updates（`FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle`），并可选通过 Shizuku 瞬时窗口解锁国行 HyperOS 4 原生 `param_v2` 超级岛（秒级倒计时小岛 + 定制大岛 + 1:1 三行「05 琉璃叠卡」共存），无 Shizuku 自动平滑回退。
+- **桌面入口与系统日历**：Glance `SizeMode.Exact` + 原生 XML 小部件（双轨架构：自由缩放版今日待办默认 3×3 / 1×1 速记 + HyperOS 4 原生堆叠版今日待办 2×2 & 4×2 / 环形表盘一键计时 2×2，支持应用内一键固定到桌面）、2 个控制中心磁贴（含半透明 `TilePanelActivity`）、系统分享与划词速记，以及按任务可配置的 `CalendarContract` 本地日历映射。
 
 ### 7.2 Windows（Windows 11）
 

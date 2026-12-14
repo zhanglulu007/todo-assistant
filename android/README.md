@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.3.0`, `versionCode = 10300`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.4.0`, `versionCode = 10400`).
 
 ## Implemented Milestones
 
@@ -32,6 +32,10 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
 - **v1.3 (05 Glass Card Brand Icon, 4-Mode Super Island & Live Card Polish)**:
   - **Adaptive & Monochrome Icon**: Redesigned app icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) and translucent layered Super Island glyph (`ic_stat_glass_check.xml`) in the unified "05 琉璃叠卡" visual identity.
   - **4-Mode Live Display & Super Island Refinement**: Added `island_only`（「仅超级岛」）alongside `native`（「岛+浮卡」）, `coexist`（「双卡共存」）, and `custom`（「仅彩色卡」）, new Compose floating overlay `IslandOverlayActivity`, 8-segment full-thickness gradient progress bar (`<= 9` segments, `>= 40‰` min width) with hollow sapphire-white ring tracker (`progressTrackerGlassRingIcon`), Android 17 `STYLE_ICON_AND_TEXT` + solid primary `EMPHASIS_PRIMARY` Done pill, `AlarmRingerService` Super Island promotion companion, and refined `LiveUpdateDiagnostics` / `ReliabilityInspector`.
+- **v1.4 (HyperOS 4 Native Widget Stacking, Shizuku `param_v2` Super Island & 05 Glass Card Coexistence)**:
+  - **Dual-Track Desktop Widgets**: Kept free-resizable `TodayTasksWidgetReceiver` (default `3×3`, no `miuiWidget`) alongside dedicated HyperOS 4 native stackable providers `TodayTasksStack2x2WidgetReceiver` (`2×2`), `TodayTasksStack4x2WidgetReceiver` (`4×2`), and `TimerShortcutsWidgetReceiver` (`2×2`, `miuiWidget="true"`), with sectioned in-app one-tap `requestPinAppWidget` buttons in `SettingsWidgetsScreen` and Xiaomi 18 `150×150dp` tight-grid fixes (auto-fit `TimerWidget` dial ring & two-row `TodayTasksWidget` compact header).
+  - **Optional Rootless Shizuku Path A Super Island**: Integrated `dev.rikka.shizuku:api` & `provider` (`13.1.5`), `ShizukuAvailability`, and `XmsfFirewallController` (1–2ms Shell transaction + AIDL fallback, ~450ms transient window with `NonCancellable` restore, startup self-heal, and one-tap MiPush recovery), strictly mutually exclusive with Path B Live Updates and silently falling back when Shizuku is absent.
+  - **Native `param_v2` & 1:1 Three-Row "05 琉璃叠卡" Polish**: Fixed `HyperIslandSupport.supportsDynamicIsland()` (`Settings.Global` primary), refined `HyperIslandParamBuilder` (`chatInfo` with `appIconPkg="none"`, circular `actions`, continuous gradient `progressInfo`), upgraded `NotificationCardRenderer` to the 1:1 three-row glass card, isolated `TIMER_LIVE_CAPSULE` on `CHANNEL_QUIET_V2` with `isShowNotification=false` to prevent HyperOS alerting-section aggregation auth failures, and routed Coexist taps directly to task detail.
 
 ## Prerequisites
 

@@ -1,13 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP).
+    Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP + optional Shizuku APK).
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.3.0
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.3.0 -DeployWindows
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.4.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.4.0 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.4.0 -DeployWindows
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.4.0",
+    [string]$ShizukuApkPath = "",
     [switch]$SkipTests,
     [switch]$DeployWindows,
     [string]$WindowsInstallDir = (Join-Path $env:LOCALAPPDATA "Programs\TodoAssistant"),
@@ -70,10 +72,20 @@ try {
     if (Test-Path $winZipPath) { Remove-Item $winZipPath -Force }
     Compress-Archive -Path (Join-Path $winStageDir "*") -DestinationPath $winZipPath -CompressionLevel Optimal
 
+    $bundledFiles = @($apkOutPath, $winZipPath)
+    if (-not [string]::IsNullOrWhiteSpace($ShizukuApkPath)) {
+        if (-not (Test-Path $ShizukuApkPath)) {
+            throw "Shizuku APK not found at $ShizukuApkPath"
+        }
+        $shizukuOutPath = Join-Path $releaseDir (Split-Path -Leaf $ShizukuApkPath)
+        Copy-Item $ShizukuApkPath $shizukuOutPath -Force
+        $bundledFiles += $shizukuOutPath
+        Write-Host "Bundled Shizuku APK: $shizukuOutPath" -ForegroundColor Green
+    }
+
     Write-Host "=== [5/5] Generating SHA-256 Checksums ===" -ForegroundColor Cyan
     $hashes = @(
-        Get-FileHash -Path $apkOutPath -Algorithm SHA256
-        Get-FileHash -Path $winZipPath -Algorithm SHA256
+        $bundledFiles | ForEach-Object { Get-FileHash -Path $_ -Algorithm SHA256 }
     ) | ForEach-Object {
         "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)"
     }

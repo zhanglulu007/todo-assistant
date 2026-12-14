@@ -4,6 +4,45 @@
 
 ---
 
+## [1.4.0] - 2026-12-14
+
+围绕 **HyperOS 4.0（Android 17）** 真机日常体验完成两项核心突破：推出 **桌面小组件原生堆叠卡片 + 自由缩放双轨架构**（兼顾 `2×2`/`4×2` 原生堆叠与 `3×3` 自由拉伸，并修复紧致网格裁切），以及 **国行原生 `param_v2` 超级岛增强（Shizuku 免 Root 瞬时窗口）+「05 琉璃叠卡」1:1 三行通知卡双卡共存**；本次发布随包附带官方 **Shizuku `v13.6.0` APK**，方便小米机型一键配置超级岛增强体验（完整实测记录见 [docs/hyperos4-widget-stack-and-island-plan.md](docs/hyperos4-widget-stack-and-island-plan.md)）。
+
+### 一、桌面小组件：HyperOS 4 原生堆叠卡片与自由缩放双轨方案
+- **双轨小部件架构（不「一刀切」，堆叠与 3×3 兼得）**：
+  - **自由缩放版「今日待办」**（`TodayTasksWidgetReceiver`）：保持不声明 `miuiWidget`，默认 `3×3`（支持 `2×2～4×4` 自由拖拉调整尺寸），完美兼容已有 `3×3` 桌面小部件升级；
+  - **HyperOS 4 原生堆叠版「今日待办 (2×2 堆叠)」与「今日待办 (4×2 堆叠)」**（`TodayTasksStack2x2WidgetReceiver` / `TodayTasksStack4x2WidgetReceiver`）：声明 `miuiWidget="true"`（桌面识别 `itemFlags=32`），锁定标准 `2×2` / `4×2` 卡片尺寸，可直接与同尺寸系统或第三方小部件拖拽叠放并上下滑动切换；
+  - **「一键计时」（`TimerShortcutsWidgetReceiver`）**：新增 `miuiWidget="true"`，在 HyperOS 4 上默认 `2×2` 原生可堆叠（非小米机型自动忽略该标记并保持自由缩放）。
+- **应用内一键添加桌面小部件**：
+  - 在 **「设置 → 小部件与磁贴」** 中按 **「自由缩放版（今日待办 3×3 / 快速添加 1×1）」** 与 **「HyperOS 原生堆叠版（今日待办 2×2 / 今日待办 4×2 / 一键计时 2×2 堆叠）」** 分区提供一键固定到桌面按钮（调用系统 `AppWidgetManager.requestPinAppWidget`），彻底解决侧载应用在小米桌面长按图标点击「小部件」触发应用商店校验失败的问题。
+- **小米 18 等紧致网格（`150×150dp`）排版与显示修复**：
+  - 修复 `TimerWidget` 2×2 环形表盘在 `150×150dp`（`450×450px @ 480dpi`）网格下橙色进度环上下裁切的问题：改为自适应高度 `match_parent` + `fitCenter` 与紧凑高度表盘字号缩放；
+  - 重构 `TodayTasksWidget` 2×2 紧凑头部为双行布局（首行日期 + 22/24dp 紧凑圆钮，次行满宽副标题），消除勿扰开启时日期/状态文案被省略号截断的问题，优化清空/全部完成态的明日预告卡片，并收紧 `4×2` 与 `3×3` 纵向留白避免贴边。
+
+### 二、超级岛：HyperOS 4 国行原生 `param_v2`（Shizuku 免 Root）与「05 琉璃叠卡」双卡共存
+- **Shizuku 免 Root 瞬时窗口增强（路径 A · 默认关闭，按需开启）**：
+  - 集成 `dev.rikka.shizuku:api` & `provider`（`13.1.5`），新增 `ShizukuAvailability` 与 `XmsfFirewallController`（通过 `ShizukuBinderWrapper` + `IBinder.SHELL_COMMAND_TRANSACTION` 直调 `connectivity` 服务并保留 AIDL 反射兜底，单次耗时约 `1–2ms`）；
+  - 默认采用 **「瞬时窗口（推荐）」** 策略：仅在投递或更新带 `miui.focus.param` 的通知时开启约 `450ms` 瞬时窗口绕过国行 `com.xiaomi.xmsf` 云端白名单阻拦，随即在 `NonCancellable` `finally` 中自动恢复 `com.xiaomi.xmsf` 联网与原有 `chain3` 状态（含进程异常退出启动自恢复与「一键恢复小米推送」应急按钮），避免持续影响小米推送（MiPush）；同时提供「活跃期间阻断」兜底策略；
+  - **路径 A / 路径 B 严格互斥与零风险回退**：未安装 Shizuku、未授权或未开启增强开关时，100% 平滑回退至 Android 16/17 原生 Live Updates（路径 B），零崩溃、不影响任何提醒可靠性。
+- **原生 `param_v2` 超级岛模板与能力探测修正**：
+  - 修复 `HyperIslandSupport.supportsDynamicIsland()` 优先读取 `Settings.Global` 并回退 `Settings.System`，在小米 15 / 小米 18 HyperOS 4 上准确探测超级岛协议 v3 能力；
+  - 计时器原生大岛采用 `chatInfo`（44dp「05 琉璃叠卡」方标 + `appIconPkg="none"` 去除重复应用角标 + 实时蓝/红 `HyperChronometer` 倒计时）+ 右侧圆形 `actions` 快捷操作 + 底部连续天蓝→靛蓝/绯红渐变 `progressInfo`；顶部挖孔小岛支持原生等宽实时读秒与环形进度条；强提醒同步补齐 `param_v2` 路径 A 支持。
+- **通知栏「05 琉璃叠卡」1:1 三行卡片与「双卡共存」深度打磨**：
+  - 升级 `NotificationCardRenderer` 与 `notif_timer_expanded.xml` / `notif_timer_collapsed.xml` 为 1:1 三行「05 琉璃叠卡」（44dp 琉璃方标 + 标题/预计完成时间 + 右侧 31dp 蓝/红实时倒计时 + 连续天蓝→靛蓝/绯红渐变进度条 + 满宽 `+10 分钟 / 完成` 双胶囊）；
+  - **「双卡共存」防聚合与点击体验优化**：伴随超级岛通知启用 `isShowNotification=false` 隐藏通知栏重复焦点卡片，并改发至静默分区 `CHANNEL_QUIET_V2` + 独立分组，彻底规避 HyperOS `g:Aggregate_AlertingSection` 自动聚合引发的延迟 `onAuthFailed` 回收；同时「双卡共存」与「仅超级岛」模式下轻点卡片直接进入应用任务详情，不再重复弹出顶部悬浮三行卡。
+- **设置页与诊断面板升级**：
+  - 在 **「设置 → 外观与锁屏隐私」** 与 **「开发者选项」** 新增「HyperOS 私有超级岛增强（Shizuku · 实验）」卡片，集成协议/超级岛/焦点开关探测、Shizuku 授权/一键启动、小米推送（`xmsf`）实时联网状态与「一键恢复小米推送」按钮，并同步更新 `ReliabilityInspector` 与 `LiveUpdateDiagnostics`。
+
+### 三、版本同步与随包附带 Shizuku
+- **随包附带官方 Shizuku**：本次发布目录与 GitHub Release 附带官方原版 **`shizuku-v13.6.0-release.apk`**（`moe.shizuku.privileged.api`，`13.6.0.r1086.2650830c`，已在 `SHA256SUMS.txt` 提供校验值），并扩展 `tools/release.ps1` 支持 `-ShizukuApkPath` 自动归档与哈希校验。
+- **快速启用超级岛增强步骤（小米 HyperOS 4 免 Root）**：
+  1. 安装 `TodoAssistant-Android-v1.4.0.apk` 与随包附带的 `shizuku-v13.6.0-release.apk`；
+  2. 打开系统「开发者选项 → 无线调试」，在 Shizuku 内完成配对并点击「启动」激活服务；
+  3. 打开待办助手 **「设置 → 外观与锁屏隐私」**，开启 **「启用私有超级岛协议（param_v2）」** 并点击 **「申请 Shizuku 授权」**（建议保持默认「瞬时窗口（推荐）」策略，实时展示模式可选「双卡共存」或「仅超级岛」）。
+- **Windows 端版本号同步升级至 `v1.4.0`**，保持与 Android 端局域网加密同步协议 100% 兼容。
+
+---
+
 ## [1.3.0] - 2026-12-04
 
 双端全面焕新统一品牌视觉（**「05 琉璃叠卡」**应用图标），并对 Android 端（HyperOS 4.0 / Android 17）超级岛实时更新卡片、4 档展示模式、自绘浮卡与强提醒上岛协同完成深度打磨与真机实测。
