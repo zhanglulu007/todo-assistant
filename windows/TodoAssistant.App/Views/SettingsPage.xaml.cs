@@ -55,6 +55,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
     }
 
     public Visibility BoolToVisibility(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility HasTextToVisibility(string? value) => string.IsNullOrWhiteSpace(value) ? Visibility.Collapsed : Visibility.Visible;
     public bool NotBool(bool value) => !value;
     public bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
     public string BoolToStatusTone(bool ok) => ok ? "Success" : "Danger";
@@ -643,6 +644,228 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
                 description: "清空后本地数据库中的通知与同步日志记录将无法恢复。",
                 confirmText: "确认清空",
                 onConfirmedAsync: () => DiagViewModel.ClearEventLogAsync());
+        }
+    }
+
+    // =========================================================================
+    // M4 Settings Handlers: Tag Manager, Extra Quiet Windows, Backup/Restore, Onboarding
+    // =========================================================================
+
+    private void OpenTagManager_Click(object sender, RoutedEventArgs e)
+    {
+        UiSafe.Run(async () =>
+        {
+            TodoRepository repo = App.Services.GetRequiredService<TodoRepository>();
+            var dialog = new TagManagerDialog(repo);
+            await _dialogService.ShowAsync(dialog, this);
+        }, "打开标签管理");
+    }
+
+    private void AddExtraQuietWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement anchor) return;
+
+        var startPicker = new TimePicker
+        {
+            ClockIdentifier = "24HourClock",
+            Time = new TimeSpan(12, 30, 0),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        var endPicker = new TimePicker
+        {
+            ClockIdentifier = "24HourClock",
+            Time = new TimeSpan(14, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+
+        var flyout = new Flyout();
+        var panel = new StackPanel { Spacing = 10, Width = 280 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "添加额外静默时段",
+            Style = Application.Current.Resources["ItemTitleStyle"] as Style
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "开始时间",
+            Style = Application.Current.Resources["CaptionTextStyle"] as Style
+        });
+        panel.Children.Add(startPicker);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "结束时间",
+            Style = Application.Current.Resources["CaptionTextStyle"] as Style
+        });
+        panel.Children.Add(endPicker);
+
+        var addBtn = new Button
+        {
+            Content = "添加该时段",
+            Style = Application.Current.Resources["IosPrimaryButtonStyle"] as Style,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        addBtn.Click += (_, _) =>
+        {
+            int startMin = startPicker.Time.Hours * 60 + startPicker.Time.Minutes;
+            int endMin = endPicker.Time.Hours * 60 + endPicker.Time.Minutes;
+            flyout.Hide();
+            ViewModel.AddExtraQuietWindow(startMin, endMin);
+        };
+        panel.Children.Add(addBtn);
+
+        flyout.Content = panel;
+        flyout.ShowAt(anchor);
+    }
+
+    private void RemoveExtraQuietWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: int idx })
+        {
+            ViewModel.RemoveExtraQuietWindow(idx);
+        }
+    }
+
+    private void ExportJsonBackup_Click(object sender, RoutedEventArgs e)
+    {
+        IntPtr hwnd = App.MainWindowInstance?.WindowHandle ?? IntPtr.Zero;
+        string defaultName = $"todo-assistant-backup-{DateTime.Now:yyyyMMdd}.json";
+        string? targetPath = NativeFileDialogHelper.ShowSaveFileDialog(
+            hwnd,
+            "导出 JSON 全量备份（与 Android 互通）",
+            defaultName,
+            "JSON 备份文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0",
+            "json");
+
+        if (string.IsNullOrWhiteSpace(targetPath)) return;
+
+        UiSafe.Run(async () =>
+        {
+            BackupAndSnapshotService backup = App.Services.GetRequiredService<BackupAndSnapshotService>();
+            await backup.ExportJsonBackupAsync(targetPath);
+            MainWindow.ShowGlobalBanner($"已导出 JSON 备份至：{Path.GetFileName(targetPath)}", severity: InfoBarSeverity.Success);
+        }, "导出 JSON 备份");
+    }
+
+    private void ImportJsonBackup_Click(object sender, RoutedEventArgs e)
+    {
+        IntPtr hwnd = App.MainWindowInstance?.WindowHandle ?? IntPtr.Zero;
+        string? sourcePath = NativeFileDialogHelper.ShowOpenFileDialog(
+            hwnd,
+            "选择要导入的 JSON 备份文件（支持 Android / Windows 备份）",
+            "JSON 备份文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0");
+
+        if (string.IsNullOrWhiteSpace(sourcePath)) return;
+
+        UiSafe.Run(async () =>
+        {
+            BackupAndSnapshotService backup = App.Services.GetRequiredService<BackupAndSnapshotService>();
+            (int applied, long exportedAtMs) = await backup.ImportJsonBackupAsync(sourcePath);
+            string whenText = exportedAtMs > 0
+                ? $"（备份时间：{RelativeTimeFormatter.FormatRelativeDateTime(exportedAtMs)}）"
+                : string.Empty;
+            MainWindow.ShowGlobalBanner(
+                $"已合并导入 {applied} 条记录{whenText}。",
+                severity: InfoBarSeverity.Success);
+        }, "导入 JSON 备份");
+    }
+
+    private void ExportTasksCsv_Click(object sender, RoutedEventArgs e)
+    {
+        IntPtr hwnd = App.MainWindowInstance?.WindowHandle ?? IntPtr.Zero;
+        string defaultName = $"todo-assistant-tasks-{DateTime.Now:yyyyMMdd}.csv";
+        string? targetPath = NativeFileDialogHelper.ShowSaveFileDialog(
+            hwnd,
+            "导出任务列表（CSV）",
+            defaultName,
+            "CSV 表格文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0",
+            "csv");
+
+        if (string.IsNullOrWhiteSpace(targetPath)) return;
+
+        UiSafe.Run(async () =>
+        {
+            BackupAndSnapshotService backup = App.Services.GetRequiredService<BackupAndSnapshotService>();
+            await backup.ExportCsvAsync(targetPath);
+            MainWindow.ShowGlobalBanner($"已导出 CSV 任务表格至：{Path.GetFileName(targetPath)}", severity: InfoBarSeverity.Success);
+        }, "导出 CSV 表格");
+    }
+
+    private void ManageSnapshots_Click(object sender, RoutedEventArgs e)
+    {
+        UiSafe.Run(async () =>
+        {
+            BackupAndSnapshotService backup = App.Services.GetRequiredService<BackupAndSnapshotService>();
+            IReadOnlyList<DatabaseSnapshotInfo> snapshots = backup.ListSnapshots();
+            if (snapshots.Count == 0)
+            {
+                MainWindow.ShowGlobalBanner("当前暂无可用的数据库快照，可先点击「立即创建快照」。");
+                return;
+            }
+
+            var panel = new StackPanel { Spacing = 10, Width = 440 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "选择要恢复的历史数据库快照。恢复前会自动将当前数据库备份为 .pre-restore 文件并重启应用。",
+                Style = Application.Current.Resources["BodySecondaryStyle"] as Style,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var warningBorder = new Border
+            {
+                Background = ThemeResourceLookup.GetBrush(this, "WarningSoftBgBrush"),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Child = new TextBlock
+                {
+                    Text = "同步提示：由于双向同步采用最新写入优先（LWW），恢复旧快照后，手机端时间更新的数据会在下次连接同步时覆盖本地对应记录。",
+                    Style = Application.Current.Resources["CaptionTextStyle"] as Style,
+                    Foreground = ThemeResourceLookup.GetBrush(this, "WarningSoftFgBrush"),
+                    TextWrapping = TextWrapping.Wrap
+                }
+            };
+            panel.Children.Add(warningBorder);
+
+            var list = new ListView
+            {
+                MaxHeight = 220,
+                SelectionMode = ListViewSelectionMode.Single
+            };
+            foreach (DatabaseSnapshotInfo snap in snapshots)
+            {
+                string timeText = RelativeTimeFormatter.FormatRelativeDateTime(snap.CreatedUtc.ToUnixTimeMilliseconds());
+                list.Items.Add(new ListViewItem
+                {
+                    Tag = snap,
+                    Content = $"{snap.FileName}  ·  {timeText}  ·  {BackupAndSnapshotService.FormatFileSize(snap.SizeBytes)}"
+                });
+            }
+
+            list.SelectedIndex = 0;
+            panel.Children.Add(list);
+
+            var dialog = new ContentDialog
+            {
+                Title = "查看与恢复数据库快照",
+                Content = panel,
+                PrimaryButtonText = "恢复选中快照并重启",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+
+            ContentDialogResult? res = await _dialogService.ShowAsync(dialog, this);
+            if (res == ContentDialogResult.Primary &&
+                list.SelectedItem is ListViewItem { Tag: DatabaseSnapshotInfo chosen })
+            {
+                await App.RestoreDatabaseSnapshotAndRestartAsync(chosen.FilePath);
+            }
+        }, "管理数据库快照");
+    }
+
+    private void OpenOnboarding_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindowInstance is not null)
+        {
+            UiSafe.Run(() => App.MainWindowInstance.ShowOnboardingDialogAsync(), "打开使用引导");
         }
     }
 }

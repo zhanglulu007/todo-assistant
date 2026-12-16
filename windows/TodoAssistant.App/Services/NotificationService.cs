@@ -5,7 +5,9 @@ using Microsoft.Extensions.Logging;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Scheduling;
+using TodoAssistant.Core.Settings;
 using TodoAssistant.Presentation;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
@@ -30,6 +32,7 @@ public sealed class NotificationService : INotificationSink, IDisposable
 
     private readonly IReminderScheduler _scheduler;
     private readonly AppDatabase _database;
+    private readonly AppSettings _settings;
     private readonly DiagnosticsState _diagnostics;
     private readonly ILogger<NotificationService> _logger;
     private readonly ToastComActivator _comActivator = new();
@@ -44,14 +47,23 @@ public sealed class NotificationService : INotificationSink, IDisposable
     public bool IsSystemNotificationsEnabled =>
         IsRegistered && _notifier is not null && _notifier.Setting == NotificationSetting.Enabled;
 
+    public NotificationSetting? CurrentNotificationSetting => _notifier?.Setting;
+
+    public string CurrentNotificationSettingDescription =>
+        !IsRegistered || _notifier is null
+            ? "通知服务未注册"
+            : DescribeSetting(_notifier.Setting);
+
     public NotificationService(
         IReminderScheduler scheduler,
         AppDatabase database,
+        AppSettings settings,
         DiagnosticsState diagnostics,
         ILogger<NotificationService> logger)
     {
         _scheduler = scheduler;
         _database = database;
+        _settings = settings;
         _diagnostics = diagnostics;
         _logger = logger;
 
@@ -180,17 +192,6 @@ public sealed class NotificationService : INotificationSink, IDisposable
                 return false;
             }
 
-            string scenario = silent
-                ? "default"
-                : isLeadReminder
-                    ? "reminder"
-                    : task.AckMode switch
-                    {
-                        AckMode.Alarm => "alarm",
-                        AckMode.Confirm => "reminder",
-                        _ => "default"
-                    };
-
             string title = ToastTextHelper.SanitizeXmlText(
                 task.TriggerType == TriggerType.Timer && !isLeadReminder
                     ? $"计时结束 · {task.Title}"
@@ -200,14 +201,20 @@ public sealed class NotificationService : INotificationSink, IDisposable
                 BuildOccurrenceSubtitle(occurrence, task, isLeadReminder, leadMinutesFired));
             string? notesPreview = ToastTextHelper.TruncatePreview(task.Notes, maxTextElements: 90);
 
-            string xmlPayload = BuildOccurrenceToastXml(
-                occurrence.Id,
-                title,
-                subtitle,
-                notesPreview,
-                scenario,
-                isLeadReminder,
-                silent);
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string localTz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+
+            string xmlPayload = ToastPayloadBuilder.BuildOccurrenceToastXml(
+                occurrence: occurrence,
+                task: task,
+                isLeadReminder: isLeadReminder,
+                subtitle: subtitle,
+                notesPreview: notesPreview,
+                silent: silent,
+                alarmLoopSound: _settings.AlarmLoopSound,
+                privacyHideTitle: _settings.PrivacyHideToastTitle,
+                nowMs: nowMs,
+                timezone: localTz);
             var xmlDoc = new XmlDocument();
             xmlDoc.LoadXml(xmlPayload);
 
@@ -223,12 +230,13 @@ public sealed class NotificationService : INotificationSink, IDisposable
 
             _notifier.Show(toast);
 
+            string logTitle = _settings.PrivacyHideToastTitle ? "待办提醒（隐私模式）" : title;
             await LogEventAsync(
                 category: "notification",
                 action: silent ? "occ_silent_sent" : (isLeadReminder ? "occ_lead_sent" : "occ_sent"),
-                summary: $"{(silent ? "已静默投递" : "已提醒")}：{title}（{subtitle}）",
+                summary: $"{(silent ? "已静默投递" : "已提醒")}：{logTitle}（{subtitle}）",
                 reminderId: occurrence.Id,
-                details: $"ack={task.AckMode.ToWireString()}, nag={occurrence.NagCount}, scenario={scenario}, silent={silent}").ConfigureAwait(false);
+                details: $"ack={task.AckMode.ToWireString()}, nag={occurrence.NagCount}, silent={silent}, privacy={_settings.PrivacyHideToastTitle}").ConfigureAwait(false);
 
             return true;
         }
@@ -839,48 +847,6 @@ public sealed class NotificationService : INotificationSink, IDisposable
         }
 
         return $"{minutes} 分钟";
-    }
-
-    private static string BuildOccurrenceToastXml(
-        string occurrenceId,
-        string title,
-        string subtitle,
-        string? notesPreview,
-        string scenario,
-        bool isLeadReminder,
-        bool silent)
-    {
-        string encodedId = Uri.EscapeDataString(occurrenceId);
-        string escapedIdArg = SecurityElement.Escape(encodedId) ?? encodedId;
-        string escapedTitle = SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(title)) ?? title;
-        string escapedSubtitle = SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(subtitle)) ?? subtitle;
-        string notesNode = string.IsNullOrWhiteSpace(notesPreview)
-            ? string.Empty
-            : $"\n      <text>{SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(notesPreview))}</text>";
-        string scenarioAttr = scenario == "default" ? string.Empty : $" scenario=\"{scenario}\"";
-        string audioNode = silent ? "\n  <audio silent=\"true\" />" : string.Empty;
-
-        // N-23: Lead reminders show "知道了" + snooze instead of "完成" so users do not accidentally close the deadline task early.
-        string primaryActionXml = isLeadReminder
-            ? $"<action content=\"知道了\" arguments=\"action=occ_ack;id={escapedIdArg}\" activationType=\"foreground\" />"
-            : $"<action content=\"完成\" arguments=\"action=occ_done;id={escapedIdArg}\" activationType=\"foreground\" />";
-
-        return
-            $"""
-            <toast launch="action=occ_open;id={escapedIdArg}"{scenarioAttr}>
-              <visual>
-                <binding template="ToastGeneric">
-                  <text>{escapedTitle}</text>
-                  <text>{escapedSubtitle}</text>{notesNode}
-                </binding>
-              </visual>{audioNode}
-              <actions>
-                {primaryActionXml}
-                <action content="10分钟后" arguments="action=occ_snooze10;id={escapedIdArg}" activationType="foreground" />
-                <action content="1小时后" arguments="action=occ_snooze60;id={escapedIdArg}" activationType="foreground" />
-              </actions>
-            </toast>
-            """;
     }
 
     private static string BuildCatchUpToastXml(string title, string body)

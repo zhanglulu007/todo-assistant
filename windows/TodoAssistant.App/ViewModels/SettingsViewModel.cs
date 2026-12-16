@@ -10,11 +10,18 @@ using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Diagnostics;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
+
+public sealed record ExtraQuietWindowDisplayItem(
+    int Index,
+    int StartMinutes,
+    int EndMinutes,
+    string DisplayText);
 
 public sealed record PairedDeviceDisplayItem(
     string DeviceId,
@@ -36,6 +43,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly LanSyncServerService _lanServer;
     private readonly ReminderOrchestratorService _orchestrator;
     private readonly AiAssistantService _aiService;
+    private readonly BackupAndSnapshotService _backupService;
+    private readonly UpdateCheckService _updateService;
 
     private bool _suppressChanges;
     private Timer? _debounceSaveTimer;
@@ -48,6 +57,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public DiagnosticsState Diagnostics { get; }
     public ObservableCollection<PairedDeviceDisplayItem> PairedDevices { get; } = [];
+    public ObservableCollection<ExtraQuietWindowDisplayItem> ExtraQuietWindows { get; } = [];
+    public IReadOnlyList<string> AlarmLoopSoundLabels { get; } =
+        ToastPayloadBuilder.AlarmLoopSoundOptions.Select(o => o.DisplayName).ToList();
 
     // General
     [ObservableProperty]
@@ -76,6 +88,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool ExperimentalDetailPane { get; set; }
+
+    [ObservableProperty]
+    public partial bool ExperimentalTrayPanel { get; set; }
 
     // Reminders & Defaults (F-30 / N-02)
     [ObservableProperty]
@@ -128,6 +143,40 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial string QuietHoursWindowSummary { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasExtraQuietWindows { get; set; }
+
+    [ObservableProperty]
+    public partial int AlarmLoopSoundIndex { get; set; }
+
+    [ObservableProperty]
+    public partial double AlarmRingDurationSeconds { get; set; }
+
+    [ObservableProperty]
+    public partial bool PrivacyHideToastTitle { get; set; }
+
+    // Backup & Updates (F-14 / F-17)
+    [ObservableProperty]
+    public partial string SnapshotSummaryText { get; set; }
+
+    [ObservableProperty]
+    public partial bool CheckUpdatesEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsCheckingUpdates { get; set; }
+
+    [ObservableProperty]
+    public partial string UpdateStatusText { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasAvailableUpdate { get; set; }
+
+    [ObservableProperty]
+    public partial string AvailableUpdateTag { get; set; }
+
+    [ObservableProperty]
+    public partial string AvailableUpdateNotes { get; set; }
 
     // Sync
     [ObservableProperty]
@@ -205,7 +254,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         PairingSessionManager pairingManager,
         LanSyncServerService lanServer,
         ReminderOrchestratorService orchestrator,
-        AiAssistantService aiService)
+        AiAssistantService aiService,
+        BackupAndSnapshotService backupService,
+        UpdateCheckService updateService)
     {
         _autostart = autostart;
         _settingsStore = settingsStore;
@@ -217,6 +268,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _lanServer = lanServer;
         _orchestrator = orchestrator;
         _aiService = aiService;
+        _backupService = backupService;
+        _updateService = updateService;
         Diagnostics = diagnostics;
 
         ThemeMode = "system";
@@ -224,8 +277,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         QuickAddHotkeySpec = HotkeySpec.Default.ToCanonicalString();
         HotkeyStatusText = hotkeyService.StatusText;
         QuietHoursWindowSummary = string.Empty;
+        SnapshotSummaryText = "尚未创建自动快照";
+        UpdateStatusText = _updateService.StatusText;
+        AvailableUpdateTag = string.Empty;
+        AvailableUpdateNotes = string.Empty;
         HasNoPairedDevices = true;
         EffectivePortSummary = string.Empty;
+
+        _updateService.StateChanged += (_, _) => Diagnostics.RunOnUi(SyncUpdateState);
 
         LlmBaseUrl = string.Empty;
         LlmModel = string.Empty;
@@ -258,6 +317,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             QuickAddHotkeySpec = _settings.QuickAddHotkey;
             HotkeyStatusText = _hotkeyService.StatusText;
             ExperimentalDetailPane = _settings.ExperimentalDetailPane;
+            ExperimentalTrayPanel = _settings.ExperimentalTrayPanel;
 
             DefaultAckModeIndex = AckModeToIndex(EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode));
             TimerDefaultAckModeIndex = AckModeToIndex(EnumWireExtensions.ParseAckMode(_settings.TimerDefaultAckMode));
@@ -294,9 +354,24 @@ public sealed partial class SettingsViewModel : ObservableObject
             QuietHoursEndTime = MinutesToTimeSpan(_settings.QuietHoursEndMinutes);
             QuietHoursAllowAlarmBypass = _settings.QuietHoursAllowAlarmBypass;
 
+            int soundIdx = Array.FindIndex(
+                ToastPayloadBuilder.AlarmLoopSoundOptions,
+                o => string.Equals(o.Key, _settings.AlarmLoopSound, StringComparison.OrdinalIgnoreCase));
+            AlarmLoopSoundIndex = soundIdx >= 0 ? soundIdx : 0;
+            if (!skipTextFields)
+            {
+                AlarmRingDurationSeconds = _settings.AlarmRingDurationSeconds;
+            }
+
+            PrivacyHideToastTitle = _settings.PrivacyHideToastTitle;
+            CheckUpdatesEnabled = _settings.CheckUpdatesEnabled;
+
             MissedSummaryEnabled = _settings.MissedSummaryEnabled;
             MissedSummaryTime = MinutesToTimeSpan(_settings.MissedSummaryTimeMinutes);
+            SyncExtraQuietWindows();
             UpdateQuietHoursWindowSummary();
+            RefreshSnapshotSummary();
+            SyncUpdateState();
 
             int effectiveTcp = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
             EffectivePortSummary = $"TCP {effectiveTcp} · UDP {_settings.UdpDiscoveryPort}";
@@ -532,6 +607,180 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settings.ExperimentalDetailPane = value;
         _settingsStore.Save(_settings);
         ShowStatus(value ? "已启用宽窗右侧详情面板。" : "已切换为弹窗查看任务详情。");
+    }
+
+    partial void OnExperimentalTrayPanelChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.ExperimentalTrayPanel = value;
+        _settingsStore.Save(_settings);
+        ShowStatus(value ? "左键点击系统托盘将打开迷你待办面板。" : "左键点击系统托盘将直接打开主窗口。");
+    }
+
+    partial void OnAlarmLoopSoundIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        int idx = Math.Clamp(value, 0, ToastPayloadBuilder.AlarmLoopSoundOptions.Length - 1);
+        (string key, string label) = ToastPayloadBuilder.AlarmLoopSoundOptions[idx];
+        _settings.AlarmLoopSound = key;
+        _settingsStore.Save(_settings);
+        ShowStatus($"已保存强提醒铃声：{label}。");
+    }
+
+    partial void OnAlarmRingDurationSecondsChanged(double value)
+    {
+        if (_suppressChanges || double.IsNaN(value)) return;
+        int sec = Math.Clamp((int)Math.Round(value), 5, 180);
+        if (_settings.AlarmRingDurationSeconds == sec) return;
+        _settings.AlarmRingDurationSeconds = sec;
+        ScheduleDebouncedSave($"已保存强提醒响铃时长：{sec} 秒。");
+    }
+
+    partial void OnPrivacyHideToastTitleChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.PrivacyHideToastTitle = value;
+        _settingsStore.Save(_settings);
+        ShowStatus(value
+            ? "已开启通知隐私模式：系统弹窗将隐藏具体任务标题与备注。"
+            : "已关闭通知隐私模式：系统弹窗将正常显示任务标题。");
+    }
+
+    partial void OnCheckUpdatesEnabledChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.CheckUpdatesEnabled = value;
+        _settingsStore.Save(_settings);
+        _updateService.RescheduleTimer();
+        ShowStatus(value ? "已开启每周自动检查更新（仅读取版本，绝不静默安装）。" : "已关闭自动检查更新。");
+    }
+
+    public void AddExtraQuietWindow(int startMinutes, int endMinutes)
+    {
+        int start = Math.Clamp(startMinutes, 0, 1439);
+        int end = Math.Clamp(endMinutes, 0, 1439);
+        if (start == end)
+        {
+            ShowStatus("开始和结束时间不能相同。", InfoBarSeverity.Warning);
+            return;
+        }
+
+        List<QuietHoursWindow> current = _settings.GetQuietHoursExtraWindows().ToList();
+        if (current.Count >= 5)
+        {
+            ShowStatus("最多添加 5 个额外静默时段。", InfoBarSeverity.Warning);
+            return;
+        }
+
+        if (current.Any(w => w.StartMinutes == start && w.EndMinutes == end))
+        {
+            ShowStatus("该静默时段已存在。", InfoBarSeverity.Informational);
+            return;
+        }
+
+        current.Add(new QuietHoursWindow(start, end));
+        _settings.SetQuietHoursExtraWindows(current);
+        _settingsStore.Save(_settings);
+        SyncExtraQuietWindows();
+        UpdateQuietHoursWindowSummary();
+        ShowStatus($"已添加额外静默时段：{FormatMinutes(start)} – {FormatMinutes(end)}。", InfoBarSeverity.Success);
+    }
+
+    public void RemoveExtraQuietWindow(int index)
+    {
+        List<QuietHoursWindow> current = _settings.GetQuietHoursExtraWindows().ToList();
+        if (index < 0 || index >= current.Count) return;
+
+        QuietHoursWindow removed = current[index];
+        current.RemoveAt(index);
+        _settings.SetQuietHoursExtraWindows(current);
+        _settingsStore.Save(_settings);
+        SyncExtraQuietWindows();
+        UpdateQuietHoursWindowSummary();
+        ShowStatus($"已移除额外静默时段：{FormatMinutes(removed.StartMinutes)} – {FormatMinutes(removed.EndMinutes)}。");
+    }
+
+    private void SyncExtraQuietWindows()
+    {
+        IReadOnlyList<QuietHoursWindow> extras = _settings.GetQuietHoursExtraWindows();
+        ExtraQuietWindows.Clear();
+        for (int i = 0; i < extras.Count; i++)
+        {
+            QuietHoursWindow w = extras[i];
+            string nextDay = w.StartMinutes > w.EndMinutes ? "次日 " : string.Empty;
+            ExtraQuietWindows.Add(new ExtraQuietWindowDisplayItem(
+                i,
+                w.StartMinutes,
+                w.EndMinutes,
+                $"{FormatMinutes(w.StartMinutes)} – {nextDay}{FormatMinutes(w.EndMinutes)}"));
+        }
+
+        HasExtraQuietWindows = ExtraQuietWindows.Count > 0;
+    }
+
+    public void RefreshSnapshotSummary()
+    {
+        IReadOnlyList<DatabaseSnapshotInfo> snapshots = _backupService.ListSnapshots();
+        if (snapshots.Count == 0)
+        {
+            SnapshotSummaryText = "当前暂无自动快照（应用每天会自动在本地保留最近 7 天快照）";
+            return;
+        }
+
+        DatabaseSnapshotInfo latest = snapshots[0];
+        string timeText = RelativeTimeFormatter.FormatRelativeDateTime(latest.CreatedUtc.ToUnixTimeMilliseconds());
+        SnapshotSummaryText = $"已保留 {snapshots.Count} 份快照 · 最新：{latest.FileName}（{timeText}，{BackupAndSnapshotService.FormatFileSize(latest.SizeBytes)}）";
+    }
+
+    [RelayCommand]
+    private async Task CreateSnapshotNowAsync()
+    {
+        try
+        {
+            DatabaseSnapshotInfo info = await _backupService.CreateSnapshotNowAsync(isAutomatic: false).ConfigureAwait(false);
+            Diagnostics.RunOnUi(() =>
+            {
+                RefreshSnapshotSummary();
+                ShowStatus($"已创建数据库快照：{info.FileName}。", InfoBarSeverity.Success);
+            });
+        }
+        catch (Exception ex)
+        {
+            UserFacingErrorInfo err = UserFacingError.From(ex, "创建数据库快照");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
+        }
+    }
+
+    private void SyncUpdateState()
+    {
+        IsCheckingUpdates = _updateService.IsChecking;
+        UpdateStatusText = _updateService.StatusText;
+        LatestReleaseInfo? update = _updateService.AvailableUpdate;
+        HasAvailableUpdate = update is not null;
+        AvailableUpdateTag = update?.TagName ?? string.Empty;
+        AvailableUpdateNotes = string.IsNullOrWhiteSpace(update?.Body)
+            ? string.Empty
+            : (ToastTextHelper.TruncatePreview(update.Body, 220) ?? string.Empty);
+    }
+
+    [RelayCommand]
+    private async Task CheckUpdatesNowAsync()
+    {
+        (bool ok, bool hasUpdate, string message) = await _updateService.CheckNowAsync(isManual: true).ConfigureAwait(false);
+        Diagnostics.RunOnUi(() =>
+        {
+            SyncUpdateState();
+            ShowStatus(message, hasUpdate ? InfoBarSeverity.Success : (ok ? InfoBarSeverity.Informational : InfoBarSeverity.Warning));
+        });
+    }
+
+    [RelayCommand]
+    private void OpenUpdateDownloadPage()
+    {
+        if (!_updateService.TryOpenDownloadPage())
+        {
+            ShowStatus("未能打开下载页面，请前往 GitHub Releases 查看最新版本。", InfoBarSeverity.Warning);
+        }
     }
 
     partial void OnDefaultAckModeIndexChanged(int value)
@@ -1053,7 +1302,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             string nextDayPrefix = _settings.QuietHoursStartMinutes > _settings.QuietHoursEndMinutes ? "次日 " : string.Empty;
             string bypassText = _settings.QuietHoursAllowAlarmBypass ? "允许强提醒穿透" : "全部提醒均静默";
-            QuietHoursWindowSummary = $"已生效：{start} – {nextDayPrefix}{end}（{bypassText}）";
+            int extraCount = _settings.GetQuietHoursExtraWindows().Count;
+            string extraSuffix = extraCount > 0 ? $" · 另含 {extraCount} 个额外时段" : string.Empty;
+            QuietHoursWindowSummary = $"已生效：{start} – {nextDayPrefix}{end}（{bypassText}）{extraSuffix}";
         }
     }
 

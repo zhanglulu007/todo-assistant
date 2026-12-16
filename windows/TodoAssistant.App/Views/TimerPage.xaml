@@ -119,6 +119,7 @@
                                 ExtendFiveRequested="TimerCard_ExtendFiveRequested"
                                 ExtendTenRequested="TimerCard_ExtendTenRequested"
                                 CompleteRequested="TimerCard_CompleteRequested"
+                                FloatRequested="TimerCard_FloatRequested"
                                 CancelRequested="TimerCard_CancelRequested" />
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>
@@ -178,7 +179,10 @@
                                             Spacing="4"
                                             Tag="{x:Bind}"
                                             Tapped="TemplateBody_Tapped">
-                                            <TextBlock Text="{x:Bind Title}" Style="{StaticResource ItemTitleStyle}" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Emoji}" Style="{StaticResource ItemTitleStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource ItemTitleStyle}" VerticalAlignment="Center" />
+                                            </StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="6">
                                                 <controls:SemanticBadge Text="{x:Bind DurationBadgeText}" Tone="Warning" />
                                                 <controls:SemanticBadge

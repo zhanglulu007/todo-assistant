@@ -75,7 +75,7 @@ public sealed partial class TimerViewModel : ObservableObject
     {
         long mySeq = Interlocked.Increment(ref _loadSequence);
         IReadOnlyList<OccurrenceWithTask> active = await _repository.GetActiveTimersAsync().ConfigureAwait(false);
-        IReadOnlyList<TaskWithTags> templates = await _repository.GetTimerTemplatesAsync().ConfigureAwait(false);
+        IReadOnlyList<TimerTemplateWithMeta> templates = await _repository.GetTimerTemplatesWithMetaAsync().ConfigureAwait(false);
 
         _diagnostics.RunOnUi(() =>
         {
@@ -90,16 +90,22 @@ public sealed partial class TimerViewModel : ObservableObject
                 .ToDictionary(g => g.Key, g => g.First().RemainingText, StringComparer.Ordinal);
 
             List<TaskListDisplayItem> templateItems = templates
-                .Select(x =>
+                .Select(m =>
                 {
-                    bool running = runningByTask.TryGetValue(x.Task.Id, out string? rem);
-                    return new TaskListDisplayItem(x, isRunningTimer: running, runningRemainingText: rem);
+                    bool running = runningByTask.TryGetValue(m.Template.Task.Id, out string? rem);
+                    return new TaskListDisplayItem(
+                        m.Template,
+                        isRunningTimer: running,
+                        runningRemainingText: rem,
+                        emoji: m.EffectiveEmoji,
+                        explicitEmoji: m.ExplicitEmoji,
+                        sortOrder: m.SortOrder);
                 })
                 .ToList();
 
             // N-27: Automatically hide starter template chips whose title already exists in Templates.
             var existingTitles = templates
-                .Select(t => t.Task.Title.Trim())
+                .Select(t => t.Template.Task.Title.Trim())
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             List<StarterTemplateSpec> remainingStarters = AllStarters
                 .Where(s => !existingTitles.Contains(s.Title))
@@ -290,6 +296,43 @@ public sealed partial class TimerViewModel : ObservableObject
         {
             Interlocked.Decrement(ref _localMutationDepth);
         }
+    }
+
+    public async Task SetTemplateEmojiAsync(string taskId, string? emoji)
+    {
+        await _repository.SetTimerTemplateMetaAsync(taskId, emoji).ConfigureAwait(false);
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    public async Task DuplicateTemplateAsync(string sourceTaskId)
+    {
+        Interlocked.Increment(ref _localMutationDepth);
+        try
+        {
+            TaskItem? created = await _repository.DuplicateTimerTemplateAsync(sourceTaskId).ConfigureAwait(false);
+            if (created is not null)
+            {
+                MainWindow.ShowGlobalBanner($"已复制模板「{created.Title}」", severity: InfoBarSeverity.Success);
+            }
+
+            await LoadAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _localMutationDepth);
+        }
+    }
+
+    public async Task MoveTemplateAsync(string taskId, int delta)
+    {
+        List<string> ids = Templates.Select(t => t.TaskId).ToList();
+        int idx = ids.IndexOf(taskId);
+        int targetIdx = idx + delta;
+        if (idx < 0 || targetIdx < 0 || targetIdx >= ids.Count) return;
+
+        (ids[idx], ids[targetIdx]) = (ids[targetIdx], ids[idx]);
+        await _repository.ReorderTimerTemplatesAsync(ids).ConfigureAwait(false);
+        await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task AddAllRemainingStartersAsync()

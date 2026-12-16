@@ -1,10 +1,13 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using CommunityToolkit.Mvvm.Input;
 using H.NotifyIcon;
 using H.NotifyIcon.Core;
 using Microsoft.UI.Xaml.Controls;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Services;
 
@@ -20,8 +23,11 @@ public sealed class TrayIconService : IDisposable
 
     private readonly DiagnosticsState _diagnostics;
 
+    private enum TrayBadgeKind { Normal, Overdue, ActiveTimer }
+
     private TaskbarIcon? _taskbarIcon;
     private MenuFlyoutItem? _quickAddMenuItem;
+    private MenuFlyoutSubItem? _todayTasksSubMenu;
     private MenuFlyoutSubItem? _timersSubMenu;
     private ToggleMenuFlyoutItem? _quietHoursMenuItem;
     private string? _activeHotkeyHint;
@@ -29,15 +35,18 @@ public sealed class TrayIconService : IDisposable
     private int _retryAttempt;
 
     private Action? _onOpenWindow;
+    private Action? _onLeftClickTray;
     private Action? _onQuickAdd;
     private Action<TaskItem>? _onStartTimer;
     private Action? _onToggleQuietHours;
     private Action? _onExit;
 
     private IReadOnlyList<TaskItem> _cachedTimerTemplates = [];
+    private IReadOnlyList<OccurrenceWithTask> _cachedTodayItems = [];
     private QuietHoursPolicy _quietHoursPolicy = new();
     private int _needsAttentionCount;
     private int _activeTimerCount;
+    private TrayBadgeKind _currentBadgeKind = TrayBadgeKind.Normal;
     private bool _disposed;
 
     public bool IsCreated => _taskbarIcon is not null && _taskbarIcon.IsCreated;
@@ -55,9 +64,11 @@ public sealed class TrayIconService : IDisposable
         Action onToggleQuietHours,
         Action onExit,
         bool quietHoursEnabled = false,
-        QuietHoursPolicy? quietHoursPolicy = null)
+        QuietHoursPolicy? quietHoursPolicy = null,
+        Action? onLeftClickTray = null)
     {
         _onOpenWindow = onOpenWindow;
+        _onLeftClickTray = onLeftClickTray ?? onOpenWindow;
         _onQuickAdd = onQuickAdd;
         _onStartTimer = onStartTimer;
         _onToggleQuietHours = onToggleQuietHours;
@@ -100,6 +111,7 @@ public sealed class TrayIconService : IDisposable
             {
                 _taskbarIcon = null;
                 _quickAddMenuItem = null;
+                _todayTasksSubMenu = null;
                 _timersSubMenu = null;
                 _quietHoursMenuItem = null;
             }
@@ -273,7 +285,51 @@ public sealed class TrayIconService : IDisposable
             _needsAttentionCount = Math.Max(0, needsAttentionCount);
             _activeTimerCount = Math.Max(0, activeTimerCount);
             RefreshToolTipUnsafe();
+            RefreshTrayIconBadgeUnsafe();
         });
+    }
+
+    /// <summary>
+    /// F-09: Updates the "今天待办（N）" tray context submenu with top overdue + today active items.
+    /// </summary>
+    public void UpdateTodayTasksMenu(IReadOnlyList<OccurrenceWithTask> items)
+    {
+        if (_disposed) return;
+
+        List<OccurrenceWithTask> snapshot = items?.Take(10).ToList() ?? [];
+        _diagnostics.RunOnUi(() =>
+        {
+            if (_disposed) return;
+            _cachedTodayItems = snapshot;
+            if (_todayTasksSubMenu is not null)
+            {
+                PopulateTodayTasksSubMenu(_todayTasksSubMenu, snapshot);
+            }
+        });
+    }
+
+    private void RefreshTrayIconBadgeUnsafe()
+    {
+        if (_taskbarIcon is null) return;
+
+        TrayBadgeKind next = _needsAttentionCount > 0
+            ? TrayBadgeKind.Overdue
+            : (_activeTimerCount > 0 ? TrayBadgeKind.ActiveTimer : TrayBadgeKind.Normal);
+        if (next == _currentBadgeKind) return;
+
+        _currentBadgeKind = next;
+        Icon? nextIcon = CreateStateTrayIcon(next);
+        if (nextIcon is not null)
+        {
+            try
+            {
+                _taskbarIcon.UpdateIcon(nextIcon);
+            }
+            catch
+            {
+                nextIcon.Dispose();
+            }
+        }
     }
 
     private void RefreshToolTipUnsafe()
@@ -296,9 +352,16 @@ public sealed class TrayIconService : IDisposable
         try
         {
             var openCommand = new RelayCommand(onOpenWindow);
+            var leftClickCommand = new RelayCommand(_onLeftClickTray ?? onOpenWindow);
             var quickAddCommand = new RelayCommand(onQuickAdd);
             var toggleQuietHoursCommand = new RelayCommand(() => _onToggleQuietHours?.Invoke());
             var exitCommand = new RelayCommand(onExit);
+
+            var todaySubMenu = new MenuFlyoutSubItem
+            {
+                Text = "今天待办（0）"
+            };
+            PopulateTodayTasksSubMenu(todaySubMenu, _cachedTodayItems);
 
             var timersSubMenu = new MenuFlyoutSubItem
             {
@@ -325,6 +388,7 @@ public sealed class TrayIconService : IDisposable
                 Command = quickAddCommand
             };
             menu.Items.Add(quickAddMenuItem);
+            menu.Items.Add(todaySubMenu);
             menu.Items.Add(timersSubMenu);
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(quietHoursItem);
@@ -335,11 +399,10 @@ public sealed class TrayIconService : IDisposable
                 Command = exitCommand
             });
 
-            string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-            if (File.Exists(icoPath))
-            {
-                icon = new Icon(icoPath);
-            }
+            _currentBadgeKind = _needsAttentionCount > 0
+                ? TrayBadgeKind.Overdue
+                : (_activeTimerCount > 0 ? TrayBadgeKind.ActiveTimer : TrayBadgeKind.Normal);
+            icon = CreateStateTrayIcon(_currentBadgeKind);
 
             tray = new TaskbarIcon
             {
@@ -349,7 +412,8 @@ public sealed class TrayIconService : IDisposable
                 NoLeftClickDelay = true,
                 ContextMenuMode = ContextMenuMode.PopupMenu,
                 ContextFlyout = menu,
-                LeftClickCommand = openCommand
+                LeftClickCommand = leftClickCommand,
+                DoubleClickCommand = openCommand
             };
 
             if (icon is not null)
@@ -361,6 +425,7 @@ public sealed class TrayIconService : IDisposable
             tray.ForceCreate(enablesEfficiencyMode: false);
 
             _quickAddMenuItem = quickAddMenuItem;
+            _todayTasksSubMenu = todaySubMenu;
             _timersSubMenu = timersSubMenu;
             _quietHoursMenuItem = quietHoursItem;
             _taskbarIcon = tray;
@@ -383,6 +448,91 @@ public sealed class TrayIconService : IDisposable
             return false;
         }
     }
+
+    private void PopulateTodayTasksSubMenu(MenuFlyoutSubItem subMenu, IReadOnlyList<OccurrenceWithTask> items)
+    {
+        subMenu.Text = $"今天待办（{items.Count}）";
+        subMenu.Items.Clear();
+
+        if (items.Count == 0)
+        {
+            subMenu.Items.Add(new MenuFlyoutItem
+            {
+                Text = "今天暂无待办",
+                IsEnabled = false
+            });
+            return;
+        }
+
+        foreach (OccurrenceWithTask item in items.Take(8))
+        {
+            long? effMs = item.Occurrence.SnoozeUntilMs ?? item.Occurrence.ScheduledAtMs;
+            string timeText = effMs.HasValue ? RelativeTimeFormatter.FormatClockTime(effMs.Value) : string.Empty;
+            string title = ToastTextHelper.TruncatePreview(item.Task.Title, 24) ?? item.Task.Title;
+            subMenu.Items.Add(new MenuFlyoutItem
+            {
+                Text = string.IsNullOrEmpty(timeText) ? title : $"{title}（{timeText}）",
+                Command = new RelayCommand(() => _onOpenWindow?.Invoke())
+            });
+        }
+    }
+
+    private static Icon? CreateStateTrayIcon(TrayBadgeKind badge)
+    {
+        string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+        if (!File.Exists(icoPath))
+        {
+            return null;
+        }
+
+        if (badge == TrayBadgeKind.Normal)
+        {
+            return new Icon(icoPath);
+        }
+
+        try
+        {
+            using var baseIcon = new Icon(icoPath, 32, 32);
+            using Bitmap bmp = baseIcon.ToBitmap();
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (badge == TrayBadgeKind.Overdue)
+                {
+                    using var borderBrush = new SolidBrush(Color.FromArgb(255, 255, 255, 255));
+                    using var dotBrush = new SolidBrush(Color.FromArgb(255, 255, 59, 48));
+                    g.FillEllipse(borderBrush, 18, 18, 13, 13);
+                    g.FillEllipse(dotBrush, 19.5f, 19.5f, 10f, 10f);
+                }
+                else if (badge == TrayBadgeKind.ActiveTimer)
+                {
+                    using var bgBrush = new SolidBrush(Color.FromArgb(255, 255, 255, 255));
+                    using var ringPen = new Pen(Color.FromArgb(255, 255, 149, 0), 3.0f);
+                    g.FillEllipse(bgBrush, 17, 17, 14, 14);
+                    g.DrawEllipse(ringPen, 19.5f, 19.5f, 9f, 9f);
+                }
+            }
+
+            IntPtr hIcon = bmp.GetHicon();
+            try
+            {
+                using Icon wrapped = Icon.FromHandle(hIcon);
+                return (Icon)wrapped.Clone();
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
+        }
+        catch
+        {
+            return new Icon(icoPath);
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
 
     private void PopulateTimerSubMenu(MenuFlyoutSubItem subMenu, IReadOnlyList<TaskItem> templates)
     {
@@ -437,8 +587,9 @@ public sealed class TrayIconService : IDisposable
             : timezone;
         if (quietHoursPolicy.Enabled && QuietHoursEngine.IsInQuietHours(now, tz, quietHoursPolicy))
         {
-            int endMin = Math.Clamp(quietHoursPolicy.EndMinutes, 0, 1439);
-            parts.Add($"静默中（至 {endMin / 60:D2}:{endMin % 60:D2}）");
+            long endMs = QuietHoursEngine.ComputeQuietHoursEndMs(now, tz, quietHoursPolicy);
+            DateTimeOffset endZoned = TimeZoneHelper.UtcMsToZoned(endMs, TimeZoneHelper.ResolveTimeZone(tz));
+            parts.Add($"静默中（至 {endZoned.Hour:D2}:{endZoned.Minute:D2}）");
         }
 
         return parts.Count == 0 ? "待办助手" : $"待办助手 ({string.Join(" · ", parts)})";

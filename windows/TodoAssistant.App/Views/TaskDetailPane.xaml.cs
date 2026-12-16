@@ -960,6 +960,46 @@ public sealed partial class TaskDetailPane : UserControl
                 () => ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), tz));
         }
 
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var customItem = new MenuFlyoutItem { Text = "改到…", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSchedule } };
+        customItem.Click += (_, _) =>
+        {
+            if (_task is null || _occurrence is null) return;
+            TaskItem capturedTask = _task;
+            Occurrence capturedOcc = _occurrence;
+            RescheduleFlyoutHelper.ShowRescheduleFlyout(SnoozeButton, capturedTask, capturedOcc, async (targetMs, alsoUpdateTask) =>
+            {
+                OccurrenceState prevState = capturedOcc.State;
+                long? prevSnooze = capturedOcc.SnoozeUntilMs;
+                long? prevNext = capturedOcc.NextFireAtMs;
+                int prevNag = capturedOcc.NagCount;
+                long? prevDue = capturedTask.DueAtMs;
+
+                await _repository.RescheduleOccurrenceAsync(capturedOcc.Id, targetMs, alsoUpdateTask);
+                MainWindow.ShowUndoBanner(
+                    ActionCopyCatalog.FormatSnoozedTo(targetMs),
+                    async () =>
+                    {
+                        if (alsoUpdateTask && prevDue.HasValue)
+                        {
+                            TaskItem? cur = await _repository.GetTaskByIdAsync(capturedTask.Id);
+                            if (cur is not null)
+                            {
+                                cur.DueAtMs = prevDue;
+                                await _repository.UpdateTaskAsync(cur, tagIds: null);
+                            }
+                        }
+                        else
+                        {
+                            await _repository.RestoreSnoozeStateAsync(capturedOcc.Id, prevState, prevSnooze, prevNext, prevNag);
+                        }
+                    });
+                await LoadTaskAsync(capturedTask.Id, alsoUpdateTask ? null : capturedOcc.Id);
+                TaskMutated?.Invoke(this, EventArgs.Empty);
+            });
+        };
+        menu.Items.Add(customItem);
+
         menu.ShowAt(SnoozeButton);
     }
 
@@ -999,6 +1039,24 @@ public sealed partial class TaskDetailPane : UserControl
             };
             menu.Items.Add(mi);
         }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var customSchedule = new MenuFlyoutItem { Text = "自定义时间…", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSchedule } };
+        customSchedule.Click += (_, _) =>
+        {
+            if (_task is null) return;
+            TaskItem capturedTask = _task;
+            RescheduleFlyoutHelper.ShowScheduleInboxFlyout(ScheduleInboxButton, capturedTask, async targetMs =>
+            {
+                await _repository.ScheduleInboxTaskAsync(capturedTask.Id, targetMs);
+                MainWindow.ShowUndoBanner(
+                    ActionCopyCatalog.FormatScheduledInbox(capturedTask.Title, targetMs),
+                    async () => await _repository.RevertTaskToInboxAsync(capturedTask.Id));
+                await LoadTaskAsync(capturedTask.Id);
+                TaskMutated?.Invoke(this, EventArgs.Empty);
+            });
+        };
+        menu.Items.Add(customSchedule);
 
         menu.ShowAt(ScheduleInboxButton);
     }

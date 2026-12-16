@@ -17,6 +17,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Sync;
 using TodoAssistant.Presentation;
 using Windows.Graphics;
 using Windows.System;
@@ -190,8 +191,11 @@ public sealed partial class MainWindow : Window
                             !_diagnostics.ServerRunning ||
                             !_diagnostics.FirewallTcpRuleExists ||
                             !_diagnostics.FirewallUdpRuleExists;
-            SettingsHealthDot.Visibility = hasIssue ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetName(SettingsNavItem, hasIssue ? "设置（检测到待排查异常）" : "设置");
+            bool hasUpdate = App.Services.GetService<UpdateCheckService>()?.AvailableUpdate is not null;
+            SettingsHealthDot.Visibility = (hasIssue || hasUpdate) ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(
+                SettingsNavItem,
+                hasIssue ? "设置（检测到待排查异常）" : (hasUpdate ? "设置（发现新版本）" : "设置"));
         });
     }
 
@@ -733,6 +737,10 @@ public sealed partial class MainWindow : Window
 
             TrayIconService trayIcon = App.Services.GetRequiredService<TrayIconService>();
             trayIcon.UpdateAttentionCounts(trayAttentionCount, activeTimerCount);
+            trayIcon.UpdateTodayTasksMenu(data.Overdue.Concat(data.TodayActive).ToList());
+
+            TaskbarIntegrationService taskbar = App.Services.GetRequiredService<TaskbarIntegrationService>();
+            taskbar.UpdateOverlayBadge(trayAttentionCount, activeTimerCount);
         }
         catch
         {
@@ -778,9 +786,17 @@ public sealed partial class MainWindow : Window
         NavigateTo(normalized, useTransition: true, parameter: parameter);
     }
 
+    public void NavigateToPlanSegment(PlanSegment segment)
+    {
+        PlanFilterState filter = App.Services.GetRequiredService<PlanFilterState>();
+        filter.ActiveSegment = segment;
+        NavigateToTag("plan", parameter: "apply_filter");
+    }
+
     public void NavigateToPlanWithFilter(TriggerType? triggerType = null, string? tagId = null, string? searchQuery = null)
     {
         PlanFilterState filter = App.Services.GetRequiredService<PlanFilterState>();
+        filter.ActiveSegment = PlanSegment.All;
         if (triggerType.HasValue)
         {
             filter.SelectedTriggerType = triggerType;
@@ -966,6 +982,110 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // =========================================================================
+    // F-08: TitleBar Global Search (Top 8 grouped suggestions -> Enter jumps to Plan All)
+    // =========================================================================
+
+    private sealed record GlobalSearchSuggestionItem(
+        string TaskId,
+        string? OccurrenceId,
+        string DisplayText)
+    {
+        public override string ToString() => DisplayText;
+    }
+
+    private long _globalSearchSeq;
+
+    private void GlobalSearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput)
+        {
+            return;
+        }
+
+        string query = sender.Text?.Trim() ?? string.Empty;
+        long seq = Interlocked.Increment(ref _globalSearchSeq);
+        if (string.IsNullOrEmpty(query))
+        {
+            sender.ItemsSource = null;
+            return;
+        }
+
+        UiSafe.Run(async () =>
+        {
+            await Task.Delay(180);
+            if (seq != Volatile.Read(ref _globalSearchSeq)) return;
+
+            IReadOnlyList<GlobalSearchHit> hits = await _repository.GlobalSearchAsync(query, maxResults: 8);
+            if (seq != Volatile.Read(ref _globalSearchSeq)) return;
+
+            List<GlobalSearchSuggestionItem> list = hits.Select(h =>
+            {
+                string catLabel = h.Category switch
+                {
+                    GlobalSearchCategory.Today => "今天",
+                    GlobalSearchCategory.Upcoming => "即将到来",
+                    GlobalSearchCategory.Archived => "已归档",
+                    _ => "其他"
+                };
+                string suffix = string.IsNullOrWhiteSpace(h.MatchedSnippet)
+                    ? string.Empty
+                    : $" · {ToastTextHelper.TruncatePreview(h.MatchedSnippet, 22)}";
+                return new GlobalSearchSuggestionItem(
+                    h.TaskWithTags.Task.Id,
+                    h.TaskWithTags.NextActiveOccurrence?.Id,
+                    $"[{catLabel}] {h.TaskWithTags.Task.Title}{suffix}");
+            }).ToList();
+
+            sender.ItemsSource = list;
+        }, "全局搜索");
+    }
+
+    private void GlobalSearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
+    {
+        if (args.SelectedItem is GlobalSearchSuggestionItem item)
+        {
+            sender.Text = string.Empty;
+            sender.ItemsSource = null;
+            NavigateToPlanSegment(PlanSegment.All);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ContentFrame.Content is AllTasksPage ap)
+                {
+                    UiSafe.Run(() => ap.OpenDetailAsync(item.TaskId, item.OccurrenceId), "查看搜索结果详情");
+                }
+            });
+        }
+    }
+
+    private void GlobalSearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        if (args.ChosenSuggestion is GlobalSearchSuggestionItem chosen)
+        {
+            sender.Text = string.Empty;
+            sender.ItemsSource = null;
+            NavigateToPlanSegment(PlanSegment.All);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ContentFrame.Content is AllTasksPage ap)
+                {
+                    UiSafe.Run(() => ap.OpenDetailAsync(chosen.TaskId, chosen.OccurrenceId), "查看搜索结果详情");
+                }
+            });
+            return;
+        }
+
+        string query = args.QueryText?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(query)) return;
+
+        sender.ItemsSource = null;
+        PlanFilterState filter = App.Services.GetRequiredService<PlanFilterState>();
+        filter.Clear();
+        filter.ActiveSegment = PlanSegment.All;
+        filter.SearchQuery = query;
+        NavigateToTag("plan", parameter: "apply_filter");
+    }
+
     private void ShortcutSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
@@ -975,13 +1095,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (ContentFrame.Content is AllTasksPage ap)
-        {
-            ap.FocusSearchBox();
-            return;
-        }
-
-        NavigateToTag("plan", parameter: "focus_search");
+        GlobalSearchBox.Focus(FocusState.Programmatic);
     }
 
     private void ShortcutRefresh_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -1019,7 +1133,8 @@ public sealed partial class MainWindow : Window
                 ("Space", "完成当前选中任务"),
                 ("Enter", "打开右侧详情 / 窄窗详情"),
                 ("Ctrl + Enter", "编辑任务完整规则"),
-                ("S / T", "推迟 10 分钟 / 推迟到今晚"),
+                ("S / T / R", "推迟 10 分钟 / 推迟到今晚 / 改到任意时间"),
+                ("Ctrl + A", "计划「全部」页全选进入批量操作"),
                 ("Delete", "删除任务（可 Ctrl+Z 撤销）"),
                 ("Alt + ← / →", "今天页切换前/后一天"),
                 ("Home / Esc", "回到今天 / 关闭详情面板")
@@ -1087,6 +1202,32 @@ public sealed partial class MainWindow : Window
         };
 
         await _dialogService.ShowAsync(dialog, RootGrid);
+    }
+
+    public async Task ShowOnboardingDialogAsync()
+    {
+        if (RootGrid.XamlRoot is null)
+        {
+            return;
+        }
+
+        var dialog = new OnboardingDialog(
+            _repository,
+            _settings,
+            _settingsStore,
+            App.Services.GetRequiredService<NotificationService>(),
+            App.Services.GetRequiredService<AutostartService>(),
+            App.Services.GetRequiredService<FirewallService>(),
+            App.Services.GetRequiredService<PairingSessionManager>(),
+            App.Services.GetRequiredService<LanSyncServerService>(),
+            App.Services.GetRequiredService<AiAssistantService>(),
+            _diagnostics);
+
+        await _dialogService.ShowAsync(dialog, RootGrid);
+        if (dialog.CreatedStarterTemplates)
+        {
+            await RefreshCurrentPageAsync();
+        }
     }
 
     public async Task OpenNewTaskDialogAsync(

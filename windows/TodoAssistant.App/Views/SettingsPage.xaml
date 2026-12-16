@@ -160,7 +160,6 @@
                                     Header="开机自动启动"
                                     Description="{x:Bind ViewModel.AutostartCommandPreview, Mode=OneWay}"
                                     IconGlyph="&#xE7E8;"
-                                    ShowDivider="False"
                                     SearchKeywords="开机 自启 启动 startup autostart">
                                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <Button
@@ -175,6 +174,32 @@
                                             MinWidth="0"
                                             AutomationProperties.Name="开机自动启动" />
                                     </StackPanel>
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="点击托盘图标打开迷你面板"
+                                    Description="开启后左键托盘弹出紧凑待办面板，双击图标或点击面板内按钮打开主窗口"
+                                    IconGlyph="&#xE8A7;"
+                                    SearchKeywords="托盘 迷你 面板 tray mini panel">
+                                    <ToggleSwitch
+                                        IsOn="{x:Bind ViewModel.ExperimentalTrayPanel, Mode=TwoWay}"
+                                        OffContent=""
+                                        OnContent=""
+                                        MinWidth="0"
+                                        AutomationProperties.Name="点击托盘图标打开迷你面板" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="标签管理"
+                                    Description="新建、重命名、合并、调色或删除任务标签（同步至手机端）"
+                                    IconGlyph="&#xE8EC;"
+                                    ShowDivider="False"
+                                    SearchKeywords="标签 管理 颜色 合并 tag manager">
+                                    <Button
+                                        Content="管理标签"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        AutomationProperties.Name="打开标签管理对话框"
+                                        Click="OpenTagManager_Click" />
                                 </controls:SettingsRow>
                             </StackPanel>
                         </controls:GroupedSection>
@@ -320,6 +345,33 @@
                                 </controls:SettingsRow>
 
                                 <controls:SettingsRow
+                                    Header="强提醒循环铃声"
+                                    Description="「强提醒」触发时播放的 Windows 闹钟循环提示音"
+                                    IconGlyph="&#xE8D6;"
+                                    SearchKeywords="强提醒 铃声 音频 闹钟 alarm sound loop">
+                                    <ComboBox
+                                        ItemsSource="{x:Bind ViewModel.AlarmLoopSoundLabels}"
+                                        SelectedIndex="{x:Bind ViewModel.AlarmLoopSoundIndex, Mode=TwoWay}"
+                                        CornerRadius="{StaticResource RadiusControl}"
+                                        MinWidth="210"
+                                        AutomationProperties.Name="强提醒循环铃声" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="强提醒参考响铃时长（秒）"
+                                    Description="用于同步策略与提醒持续时间参考（5–180 秒）"
+                                    IconGlyph="&#xE916;"
+                                    SearchKeywords="响铃 时长 强提醒 alarm duration">
+                                    <NumberBox
+                                        Value="{x:Bind ViewModel.AlarmRingDurationSeconds, Mode=TwoWay}"
+                                        Minimum="5"
+                                        Maximum="180"
+                                        Width="128"
+                                        SpinButtonPlacementMode="Compact"
+                                        AutomationProperties.Name="强提醒响铃时长秒数" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
                                     Header="手机日历（仅 Android 生效）"
                                     Description="新建任务同步到 Android 手机端后的默认系统日历写入策略"
                                     IconGlyph="&#xE8EA;"
@@ -377,6 +429,50 @@
                                 </controls:SettingsRow>
 
                                 <controls:SettingsRow
+                                    Header="额外静默时段（如午休）"
+                                    Description="除夜间静默外，还可添加多个日间静默时段（例如 12:30 – 14:00）"
+                                    IconGlyph="&#xE708;"
+                                    SearchKeywords="额外 静默 午休 多时段 extra quiet window">
+                                    <StackPanel Spacing="6" HorizontalAlignment="Right">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                            <Button
+                                                Content="添加时段…"
+                                                Style="{StaticResource IosChipButtonStyle}"
+                                                IsEnabled="{x:Bind ViewModel.QuietHoursEnabled, Mode=OneWay}"
+                                                AutomationProperties.Name="添加额外静默时段"
+                                                Click="AddExtraQuietWindow_Click" />
+                                        </StackPanel>
+                                        <ItemsRepeater
+                                            ItemsSource="{x:Bind ViewModel.ExtraQuietWindows}"
+                                            Visibility="{x:Bind BoolToVisibility(ViewModel.HasExtraQuietWindows), Mode=OneWay}">
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:ExtraQuietWindowDisplayItem">
+                                                    <Border
+                                                        Background="{ThemeResource InputFillBrush}"
+                                                        CornerRadius="8"
+                                                        Padding="8,4"
+                                                        Margin="0,2,0,0">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <TextBlock Text="{x:Bind DisplayText}" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
+                                                            <Button
+                                                                Tag="{x:Bind Index}"
+                                                                Style="{StaticResource IosSubtleIconButtonStyle}"
+                                                                Width="20"
+                                                                Height="20"
+                                                                Padding="0"
+                                                                AutomationProperties.Name="移除此额外静默时段"
+                                                                Click="RemoveExtraQuietWindow_Click">
+                                                                <FontIcon Glyph="&#xE711;" FontSize="10" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </StackPanel>
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
                                     Header="允许「强提醒」穿透静默"
                                     Description="关闭后，夜间静默时段内连同强提醒也静默投递"
                                     IconGlyph="&#xE7BA;"
@@ -423,6 +519,37 @@
                                             Command="{x:Bind ViewModel.TriggerMissedSummaryTestCommand}"
                                             AutomationProperties.Name="发送测试汇总通知" />
                                     </StackPanel>
+                                </controls:SettingsRow>
+                            </StackPanel>
+                        </controls:GroupedSection>
+
+                        <!-- F-32: Lockscreen & Notification Privacy -->
+                        <controls:GroupedSection Title="锁屏与通知隐私">
+                            <StackPanel>
+                                <controls:SettingsRow
+                                    Header="系统锁屏通知显示"
+                                    Description="锁屏时是否展示通知横幅由 Windows 系统统一控制，可前往系统设置按需关闭"
+                                    IconGlyph="&#xE72E;"
+                                    SearchKeywords="锁屏 通知 系统 设置 隐私 lockscreen">
+                                    <Button
+                                        Content="前往系统通知设置"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        Command="{x:Bind ViewModel.OpenWindowsNotificationSettingsCommand}"
+                                        AutomationProperties.Name="打开 Windows 系统通知与锁屏设置" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="隐私模式（通知隐藏任务标题）"
+                                    Description="开启后系统弹窗仅显示「待办助手提醒」，不在屏幕或通知中心暴露任务标题与备注"
+                                    IconGlyph="&#xED1A;"
+                                    ShowDivider="False"
+                                    SearchKeywords="隐私 模式 隐藏 标题 通知 privacy toast">
+                                    <ToggleSwitch
+                                        IsOn="{x:Bind ViewModel.PrivacyHideToastTitle, Mode=TwoWay}"
+                                        OffContent=""
+                                        OnContent=""
+                                        MinWidth="0"
+                                        AutomationProperties.Name="开启通知隐私模式隐藏任务标题" />
                                 </controls:SettingsRow>
                             </StackPanel>
                         </controls:GroupedSection>
@@ -674,6 +801,61 @@
                          5. DATA & MAINTENANCE (数据与维护)
                          ========================================================= -->
                     <StackPanel x:Name="SectionData" Tag="data" Spacing="14" Visibility="Collapsed">
+                        <controls:GroupedSection Title="备份、导入与导出">
+                            <StackPanel>
+                                <controls:SettingsRow
+                                    Header="JSON 全量备份（与 Android 互通）"
+                                    Description="导出包含全部任务、日程实例、标签与关联的标准 JSON，可直接与手机端互导"
+                                    IconGlyph="&#xE74E;"
+                                    SearchKeywords="备份 导入 导出 JSON Android backup restore">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            Content="导出 JSON"
+                                            Style="{StaticResource IosPrimaryButtonStyle}"
+                                            AutomationProperties.Name="导出全量 JSON 备份"
+                                            Click="ExportJsonBackup_Click" />
+                                        <Button
+                                            Content="导入 JSON"
+                                            Style="{StaticResource IosChipButtonStyle}"
+                                            AutomationProperties.Name="导入 JSON 备份"
+                                            Click="ImportJsonBackup_Click" />
+                                    </StackPanel>
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="导出任务列表（CSV）"
+                                    Description="导出兼容 Excel 的 UTF-8 CSV 表格（含标题、类型、提醒强度、状态、标签与备注）"
+                                    IconGlyph="&#xE9F9;"
+                                    SearchKeywords="导出 CSV Excel 表格 export">
+                                    <Button
+                                        Content="导出 CSV"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        AutomationProperties.Name="导出任务 CSV 表格"
+                                        Click="ExportTasksCsv_Click" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="每日自动 SQLite 快照"
+                                    Description="{x:Bind ViewModel.SnapshotSummaryText, Mode=OneWay}"
+                                    IconGlyph="&#xE81C;"
+                                    ShowDivider="False"
+                                    SearchKeywords="快照 自动 备份 恢复 SQLite snapshot restore">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            Content="立即创建快照"
+                                            Style="{StaticResource IosChipButtonStyle}"
+                                            Command="{x:Bind ViewModel.CreateSnapshotNowCommand}"
+                                            AutomationProperties.Name="立即创建本地数据库快照" />
+                                        <Button
+                                            Content="查看与恢复…"
+                                            Style="{StaticResource IosChipButtonStyle}"
+                                            AutomationProperties.Name="查看并恢复历史数据库快照"
+                                            Click="ManageSnapshots_Click" />
+                                    </StackPanel>
+                                </controls:SettingsRow>
+                            </StackPanel>
+                        </controls:GroupedSection>
+
                         <controls:GroupedSection Title="数据目录与维护">
                             <StackPanel>
                                 <controls:SettingsRow
@@ -929,6 +1111,57 @@
                                     IconGlyph="&#xE73E;"
                                     SearchKeywords="关于 版本 about version">
                                     <controls:SemanticBadge Text="{x:Bind ViewModel.Diagnostics.AppVersion, Mode=OneWay}" Tone="Accent" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="检查版本更新"
+                                    Description="{x:Bind ViewModel.UpdateStatusText, Mode=OneWay}"
+                                    IconGlyph="&#xE895;"
+                                    SearchKeywords="更新 检查 新版本 GitHub Release update">
+                                    <StackPanel Spacing="6" HorizontalAlignment="Right">
+                                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <controls:SemanticBadge
+                                                Text="{x:Bind ViewModel.AvailableUpdateTag, Mode=OneWay}"
+                                                Tone="Success"
+                                                Visibility="{x:Bind BoolToVisibility(ViewModel.HasAvailableUpdate), Mode=OneWay}" />
+                                            <Button
+                                                Content="前往下载"
+                                                Style="{StaticResource IosPrimaryButtonStyle}"
+                                                Visibility="{x:Bind BoolToVisibility(ViewModel.HasAvailableUpdate), Mode=OneWay}"
+                                                Command="{x:Bind ViewModel.OpenUpdateDownloadPageCommand}"
+                                                AutomationProperties.Name="在浏览器中打开发布页面下载新版本" />
+                                            <Button
+                                                Content="立即检查"
+                                                Style="{StaticResource IosChipButtonStyle}"
+                                                IsEnabled="{x:Bind NotBool(ViewModel.IsCheckingUpdates), Mode=OneWay}"
+                                                Command="{x:Bind ViewModel.CheckUpdatesNowCommand}"
+                                                AutomationProperties.Name="立即检查 GitHub 新版本" />
+                                            <ToggleSwitch
+                                                IsOn="{x:Bind ViewModel.CheckUpdatesEnabled, Mode=TwoWay}"
+                                                OffContent=""
+                                                OnContent=""
+                                                MinWidth="0"
+                                                AutomationProperties.Name="每周自动检查版本更新" />
+                                        </StackPanel>
+                                        <TextBlock
+                                            Text="{x:Bind ViewModel.AvailableUpdateNotes, Mode=OneWay}"
+                                            Style="{StaticResource CaptionTextStyle}"
+                                            MaxWidth="320"
+                                            TextWrapping="Wrap"
+                                            Visibility="{x:Bind HasTextToVisibility(ViewModel.AvailableUpdateNotes), Mode=OneWay}" />
+                                    </StackPanel>
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="首次使用引导"
+                                    Description="重新查看通知送达自检、手机配对与快捷键入门引导"
+                                    IconGlyph="&#xE946;"
+                                    SearchKeywords="引导 入门 向导 onboarding tutorial">
+                                    <Button
+                                        Content="重新查看引导"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        AutomationProperties.Name="重新打开首次使用引导"
+                                        Click="OpenOnboarding_Click" />
                                 </controls:SettingsRow>
 
                                 <controls:SettingsRow

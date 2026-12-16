@@ -312,14 +312,26 @@ public sealed class TaskListDisplayItem
 
     public IReadOnlyList<TagBadgeItem> TagBadges { get; }
     public bool HasTags => TagBadges.Count > 0;
+    public string HighlightQuery { get; }
+    public string Emoji { get; }
+    public string? ExplicitEmoji { get; }
+    public int SortOrder { get; }
 
     public TaskListDisplayItem(
         TaskWithTags source,
         bool isRunningTimer = false,
         string? runningRemainingText = null,
-        DateTimeOffset? nowLocal = null)
+        DateTimeOffset? nowLocal = null,
+        string? highlightQuery = null,
+        string? emoji = null,
+        string? explicitEmoji = null,
+        int sortOrder = 0)
     {
         Source = source;
+        HighlightQuery = highlightQuery ?? string.Empty;
+        Emoji = string.IsNullOrWhiteSpace(emoji) ? TimerEmojiGuesser.Guess(source.Task.Title, explicitEmoji) : emoji;
+        ExplicitEmoji = explicitEmoji;
+        SortOrder = sortOrder;
         IsRunningTimer = isRunningTimer;
         RunningTimerLabel = isRunningTimer && !string.IsNullOrWhiteSpace(runningRemainingText)
             ? $"运行中 · {runningRemainingText}"

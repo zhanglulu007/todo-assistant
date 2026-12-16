@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TodoAssistant.App.ViewModels;
@@ -55,6 +56,14 @@ public sealed partial class TaskRow : UserControl
         DependencyProperty.Register(nameof(ShowInlineSubtasks), typeof(bool), typeof(TaskRow),
             new PropertyMetadata(true, OnDataChanged));
 
+    public static readonly DependencyProperty HighlightQueryProperty =
+        DependencyProperty.Register(nameof(HighlightQuery), typeof(string), typeof(TaskRow),
+            new PropertyMetadata(string.Empty, OnDataChanged));
+
+    public static readonly DependencyProperty ShowSelectOptionProperty =
+        DependencyProperty.Register(nameof(ShowSelectOption), typeof(bool), typeof(TaskRow),
+            new PropertyMetadata(false));
+
     public event EventHandler<TaskRowActionArgs>? CheckClicked;
     public event EventHandler<TaskRowActionArgs>? RowClicked;
     public event EventHandler<TaskRowActionArgs>? RowDoubleClicked;
@@ -63,6 +72,8 @@ public sealed partial class TaskRow : UserControl
     public event EventHandler<TaskRowActionArgs>? StartTimerRequested;
     public event EventHandler<TaskRowActionArgs>? ArchiveToggleRequested;
     public event EventHandler<TaskRowActionArgs>? DeleteRequested;
+    public event EventHandler<TaskRowActionArgs>? RescheduleRequested;
+    public event EventHandler<TaskRowActionArgs>? SelectModeRequested;
     public event EventHandler<TaskRowSnoozeArgs>? SnoozeRequested;
     public event EventHandler<TaskRowSnoozeArgs>? ScheduleInboxRequested;
     public event EventHandler<SubtaskRowItem>? SubtaskToggled;
@@ -100,6 +111,18 @@ public sealed partial class TaskRow : UserControl
     {
         get => (bool)GetValue(ShowInlineSubtasksProperty);
         set => SetValue(ShowInlineSubtasksProperty, value);
+    }
+
+    public string HighlightQuery
+    {
+        get => (string)(GetValue(HighlightQueryProperty) ?? string.Empty);
+        set => SetValue(HighlightQueryProperty, value);
+    }
+
+    public bool ShowSelectOption
+    {
+        get => (bool)GetValue(ShowSelectOptionProperty);
+        set => SetValue(ShowSelectOptionProperty, value);
     }
 
     public TaskRow()
@@ -143,6 +166,40 @@ public sealed partial class TaskRow : UserControl
         else if (TaskItem is TaskListDisplayItem taskItem)
         {
             BindTaskListItem(taskItem);
+        }
+
+        ApplySearchHighlight(TitleBlock, HighlightQuery);
+        ApplySearchHighlight(NotesBlock, HighlightQuery);
+    }
+
+    private void ApplySearchHighlight(TextBlock block, string query)
+    {
+        block.TextHighlighters.Clear();
+        string trimmed = query?.Trim() ?? string.Empty;
+        string text = block.Text ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed) || string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        var highlighter = new TextHighlighter
+        {
+            Background = ThemeResourceLookup.GetBrush(this, "WarningSoftBgBrush"),
+            Foreground = ThemeResourceLookup.GetBrush(this, "WarningSoftFgBrush")
+        };
+
+        int index = 0;
+        while (index < text.Length)
+        {
+            int found = text.IndexOf(trimmed, index, StringComparison.OrdinalIgnoreCase);
+            if (found < 0) break;
+            highlighter.Ranges.Add(new TextRange { StartIndex = found, Length = trimmed.Length });
+            index = found + trimmed.Length;
+        }
+
+        if (highlighter.Ranges.Count > 0)
+        {
+            block.TextHighlighters.Add(highlighter);
         }
     }
 
@@ -519,6 +576,11 @@ public sealed partial class TaskRow : UserControl
             menu.Items.Add(mTomorrow);
         }
 
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var mCustom = new MenuFlyoutItem { Text = "改到…", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSchedule } };
+        mCustom.Click += (_, _) => RescheduleRequested?.Invoke(this, args);
+        menu.Items.Add(mCustom);
+
         menu.ShowAt(anchor);
     }
 
@@ -556,8 +618,8 @@ public sealed partial class TaskRow : UserControl
         AddOption(weekendLabel, "weekend", weekendMs, ActionCopyCatalog.GlyphSchedule);
 
         menu.Items.Add(new MenuFlyoutSeparator());
-        var custom = new MenuFlyoutItem { Text = "自定义时间…", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphEdit } };
-        custom.Click += (_, _) => EditRequested?.Invoke(this, args);
+        var custom = new MenuFlyoutItem { Text = "自定义时间…", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSchedule } };
+        custom.Click += (_, _) => RescheduleRequested?.Invoke(this, args);
         menu.Items.Add(custom);
 
         menu.ShowAt(anchor);
@@ -622,11 +684,22 @@ public sealed partial class TaskRow : UserControl
             var mTomorrow = new MenuFlyoutItem { Text = ReminderStateMachine.GetTomorrowMorningLabel(nowMs, tz) };
             mTomorrow.Click += (_, _) => SnoozeRequested?.Invoke(this, new TaskRowSnoozeArgs(args, "tomorrow"));
             snoozeSub.Items.Add(mTomorrow);
+            snoozeSub.Items.Add(new MenuFlyoutSeparator());
+            var mReschedule = new MenuFlyoutItem { Text = "改到… (R)", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSchedule } };
+            mReschedule.Click += (_, _) => RescheduleRequested?.Invoke(this, args);
+            snoozeSub.Items.Add(mReschedule);
             menu.Items.Add(snoozeSub);
 
             var skipItem = new MenuFlyoutItem { Text = "跳过本次", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphSkip } };
             skipItem.Click += (_, _) => SkipRequested?.Invoke(this, args);
             menu.Items.Add(skipItem);
+        }
+
+        if (ShowSelectOption)
+        {
+            var selectItem = new MenuFlyoutItem { Text = "选择（批量操作）", Icon = new FontIcon { Glyph = "\uE762" } };
+            selectItem.Click += (_, _) => SelectModeRequested?.Invoke(this, args);
+            menu.Items.Add(selectItem);
         }
 
         var archiveItem = new MenuFlyoutItem

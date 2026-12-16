@@ -39,6 +39,21 @@ public sealed class AppSettings
     public bool WindowMaximized { get; set; }
     public string LastPageTag { get; set; } = "today";
     public bool ExperimentalDetailPane { get; set; } = true;
+    public bool ExperimentalPlanPage { get; set; } = true;
+    public bool ExperimentalTrayPanel { get; set; } = true;
+
+    // M4 Plan sort, quiet extra windows, alarm sound, privacy, onboarding, backup, floating timer, update check
+    public string PlanSortOrder { get; set; } = "next_reminder"; // "next_reminder" | "created" | "title" | "type"
+    public string QuietHoursExtraWindowsJson { get; set; } = "[]";
+    public string AlarmLoopSound { get; set; } = "Alarm"; // "Alarm".."Alarm10", "Default"
+    public int AlarmRingDurationSeconds { get; set; } = 30;
+    public bool PrivacyHideToastTitle { get; set; }
+    public bool CheckUpdatesEnabled { get; set; } = true;
+    public long LastUpdateCheckAtMs { get; set; }
+    public bool HasCompletedOnboarding { get; set; }
+    public string? LastDailyBackupDateIso { get; set; }
+    public int? FloatingTimerX { get; set; }
+    public int? FloatingTimerY { get; set; }
 
     // M3 Quiet Hours (DND) & Daily Missed Summary Digest preferences
     public bool QuietHoursEnabled { get; set; }
@@ -57,11 +72,53 @@ public sealed class AppSettings
     public string AsrModel { get; set; } = string.Empty;
     public bool PreferOfflineAiParser { get; set; }
 
-    public QuietHoursPolicy GetQuietHoursPolicy() => new(
-        Enabled: QuietHoursEnabled,
-        StartMinutes: Math.Clamp(QuietHoursStartMinutes, 0, 1439),
-        EndMinutes: Math.Clamp(QuietHoursEndMinutes, 0, 1439),
-        AllowAlarmBypass: QuietHoursAllowAlarmBypass);
+    public QuietHoursPolicy GetQuietHoursPolicy()
+    {
+        IReadOnlyList<QuietHoursWindow> extra = GetQuietHoursExtraWindows();
+        return new QuietHoursPolicy(
+            Enabled: QuietHoursEnabled,
+            StartMinutes: Math.Clamp(QuietHoursStartMinutes, 0, 1439),
+            EndMinutes: Math.Clamp(QuietHoursEndMinutes, 0, 1439),
+            AllowAlarmBypass: QuietHoursAllowAlarmBypass,
+            ExtraWindows: extra.Count > 0 ? extra : null);
+    }
+
+    public IReadOnlyList<QuietHoursWindow> GetQuietHoursExtraWindows()
+    {
+        if (string.IsNullOrWhiteSpace(QuietHoursExtraWindowsJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            List<QuietHoursWindow>? list = JsonSerializer.Deserialize(
+                QuietHoursExtraWindowsJson,
+                DomainJsonContext.Default.ListQuietHoursWindow);
+            if (list is null || list.Count == 0)
+            {
+                return [];
+            }
+
+            return list
+                .Select(w => new QuietHoursWindow(Math.Clamp(w.StartMinutes, 0, 1439), Math.Clamp(w.EndMinutes, 0, 1439)))
+                .Where(w => w.IsValid)
+                .ToArray();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    public void SetQuietHoursExtraWindows(IEnumerable<QuietHoursWindow> windows)
+    {
+        var normalized = windows
+            .Select(w => new QuietHoursWindow(Math.Clamp(w.StartMinutes, 0, 1439), Math.Clamp(w.EndMinutes, 0, 1439)))
+            .Where(w => w.IsValid)
+            .ToList();
+        QuietHoursExtraWindowsJson = JsonSerializer.Serialize(normalized, DomainJsonContext.Default.ListQuietHoursWindow);
+    }
 
     public MissedSummaryPolicy GetMissedSummaryPolicy() => new(
         Enabled: MissedSummaryEnabled,
@@ -403,6 +460,33 @@ public sealed class SettingsStore
                 needsSave = true;
             }
 
+            string normalizedSort = PlanSortOrderExtensions.ParsePlanSortOrder(settings.PlanSortOrder).ToWireString();
+            if (!string.Equals(settings.PlanSortOrder, normalizedSort, StringComparison.Ordinal))
+            {
+                settings.PlanSortOrder = normalizedSort;
+                needsSave = true;
+            }
+
+            string normalizedAlarmSound = NormalizeAlarmLoopSound(settings.AlarmLoopSound);
+            if (!string.Equals(settings.AlarmLoopSound, normalizedAlarmSound, StringComparison.Ordinal))
+            {
+                settings.AlarmLoopSound = normalizedAlarmSound;
+                needsSave = true;
+            }
+
+            int clampedRingSeconds = Math.Clamp(settings.AlarmRingDurationSeconds, 5, 180);
+            if (settings.AlarmRingDurationSeconds != clampedRingSeconds)
+            {
+                settings.AlarmRingDurationSeconds = clampedRingSeconds;
+                needsSave = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(settings.QuietHoursExtraWindowsJson))
+            {
+                settings.QuietHoursExtraWindowsJson = "[]";
+                needsSave = true;
+            }
+
             if (needsSave)
             {
                 SaveUnsafe(settings);
@@ -469,6 +553,22 @@ public sealed class SettingsStore
 
         return null;
     }
+
+    private static string NormalizeAlarmLoopSound(string? raw) => (raw?.Trim()) switch
+    {
+        "Default" => "Default",
+        "Alarm" => "Alarm",
+        "Alarm2" => "Alarm2",
+        "Alarm3" => "Alarm3",
+        "Alarm4" => "Alarm4",
+        "Alarm5" => "Alarm5",
+        "Alarm6" => "Alarm6",
+        "Alarm7" => "Alarm7",
+        "Alarm8" => "Alarm8",
+        "Alarm9" => "Alarm9",
+        "Alarm10" => "Alarm10",
+        _ => "Alarm"
+    };
 
     private static string? BackupCorruptFile(string path)
     {

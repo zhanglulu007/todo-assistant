@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using TodoAssistant.Core.Ai;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
 
@@ -1100,5 +1101,162 @@ public sealed class AppDatabase
             cmd.CommandText = "DELETE FROM spike_event_log;";
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // =========================================================================
+    // F-14: Daily Automatic SQLite Snapshots (VACUUM INTO, 7-day retention) & Restore
+    // =========================================================================
+
+    public async Task<string?> CreateDailySnapshotAsync(
+        DateOnly localDate,
+        int maxRetention = 7,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsReadOnlyFallback)
+        {
+            return null;
+        }
+
+        string? dataDir = Path.GetDirectoryName(DatabasePath);
+        if (string.IsNullOrEmpty(dataDir))
+        {
+            return null;
+        }
+
+        string backupsDir = AppPaths.GetBackupsDirectory(dataDir);
+        Directory.CreateDirectory(backupsDir);
+
+        string fileName = $"todoassistant-{localDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.db";
+        string targetPath = Path.Combine(backupsDir, fileName);
+        string tempPath = Path.Combine(backupsDir, $".{fileName}.{Guid.NewGuid():N}.tmp");
+
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using SqliteConnection conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+            string escapedTemp = tempPath.Replace("'", "''", StringComparison.Ordinal);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"VACUUM INTO '{escapedTemp}';";
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+
+        File.Move(tempPath, targetPath, overwrite: true);
+        PruneDailySnapshots(backupsDir, Math.Max(1, maxRetention));
+        return targetPath;
+    }
+
+    public IReadOnlyList<DatabaseSnapshotInfo> ListDatabaseSnapshots()
+    {
+        string? dataDir = Path.GetDirectoryName(DatabasePath);
+        if (string.IsNullOrEmpty(dataDir))
+        {
+            return [];
+        }
+
+        string backupsDir = AppPaths.GetBackupsDirectory(dataDir);
+        if (!Directory.Exists(backupsDir))
+        {
+            return [];
+        }
+
+        var files = new DirectoryInfo(backupsDir)
+            .GetFiles("*.db", SearchOption.TopDirectoryOnly)
+            .Where(f => !f.Name.StartsWith(".", StringComparison.Ordinal))
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Select(f => new DatabaseSnapshotInfo(
+                FilePath: f.FullName,
+                FileName: f.Name,
+                CreatedUtc: new DateTimeOffset(f.LastWriteTimeUtc, TimeSpan.Zero),
+                SizeBytes: f.Length))
+            .ToList();
+
+        return files;
+    }
+
+    public async Task<string> RestoreFromSnapshotAsync(
+        string snapshotPath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshotPath);
+        if (!File.Exists(snapshotPath))
+        {
+            throw new FileNotFoundException("找不到所选的数据库快照文件。", snapshotPath);
+        }
+
+        // Verify SQLite magic header before touching live DB.
+        byte[] header = new byte[16];
+        await using (var fs = File.OpenRead(snapshotPath))
+        {
+            int read = await fs.ReadAsync(header.AsMemory(0, 16), cancellationToken).ConfigureAwait(false);
+            if (read < 16 || !Encoding.ASCII.GetString(header, 0, 15).Equals("SQLite format 3", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("所选文件不是有效的 SQLite 数据库快照。");
+            }
+        }
+
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SqliteConnection.ClearAllPools();
+
+            string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            string preRestorePath = $"{DatabasePath}.pre-restore-{stamp}";
+
+            if (File.Exists(DatabasePath))
+            {
+                File.Move(DatabasePath, preRestorePath, overwrite: true);
+            }
+
+            TryDeleteFile(DatabasePath + "-wal");
+            TryDeleteFile(DatabasePath + "-shm");
+
+            File.Copy(snapshotPath, DatabasePath, overwrite: true);
+            return preRestorePath;
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private static void PruneDailySnapshots(string backupsDir, int maxRetention)
+    {
+        try
+        {
+            var daily = new DirectoryInfo(backupsDir)
+                .GetFiles("todoassistant-*.db", SearchOption.TopDirectoryOnly)
+                .Where(f => f.Name.Length == "todoassistant-YYYYMMDD.db".Length)
+                .OrderByDescending(f => f.Name, StringComparer.Ordinal)
+                .Skip(maxRetention)
+                .ToList();
+
+            foreach (FileInfo old in daily)
+            {
+                TryDeleteFile(old.FullName);
+            }
+        }
+        catch
+        {
+            // Best-effort snapshot pruning.
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Ignore locked temp/WAL cleanup failure.
+        }
     }
 }

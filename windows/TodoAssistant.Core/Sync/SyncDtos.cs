@@ -247,6 +247,16 @@ public sealed record ErrorResponse
     public string? Message { get; init; }
 }
 
+/// <summary>
+/// F-14: Cross-platform local JSON backup envelope identical to Android LocalBackupBundle.
+/// </summary>
+public sealed record LocalBackupBundle
+{
+    public int Version { get; init; } = 1;
+    public long ExportedAtMs { get; init; }
+    public SyncChangeset Changeset { get; init; } = new();
+}
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true,
@@ -270,6 +280,17 @@ public sealed record ErrorResponse
 [JsonSerializable(typeof(UdpDiscoveryResponse))]
 [JsonSerializable(typeof(SyncPeerRecord))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(LocalBackupBundle))]
 public sealed partial class SyncJsonContext : JsonSerializerContext
+{
+}
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+    WriteIndented = true)]
+[JsonSerializable(typeof(LocalBackupBundle))]
+public sealed partial class BackupJsonContext : JsonSerializerContext
 {
 }

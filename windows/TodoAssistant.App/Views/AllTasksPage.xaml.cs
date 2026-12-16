@@ -1,3 +1,4 @@
+using System.Numerics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -10,6 +11,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Presentation;
 using Windows.System;
@@ -26,7 +28,9 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     private readonly AppSettings _settings;
     private readonly DialogService _dialogService;
     private bool _suppressFilterEvents;
-    private TaskListDisplayItem? _selectedTaskItem;
+    private bool _isMultiSelectMode;
+    private string? _selectedTaskId;
+    private Occurrence? _selectedOccurrence;
 
     public AllTasksViewModel ViewModel { get; }
 
@@ -39,6 +43,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         _dialogService = App.Services.GetRequiredService<DialogService>();
 
         InitializeComponent();
+        BatchActionBar.Translation = new Vector3(0, 0, 24);
         ViewModel.TagOptionsRefreshed += OnTagOptionsRefreshed;
     }
 
@@ -59,6 +64,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     public void ApplyFilterStateFromSingleton()
     {
+        ExitMultiSelectMode();
         ViewModel.PullFromFilterState();
         SyncAllFilterControlsFromVm();
         UiSafe.Run(() => ViewModel.LoadAsync(), "加载计划列表");
@@ -68,6 +74,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     {
         base.OnNavigatedTo(e);
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
+        _orchestrator.DayChanged += OnDayChanged;
 
         ViewModel.PullFromFilterState();
         SyncAllFilterControlsFromVm();
@@ -86,6 +93,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     {
         base.OnNavigatedFrom(e);
         _orchestrator.RemindersUpdated -= OnRemindersUpdated;
+        _orchestrator.DayChanged -= OnDayChanged;
         ViewModel.CancelPendingLoads();
     }
 
@@ -96,7 +104,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void UpdateDetailPaneLayout()
     {
-        bool show = _selectedTaskItem is not null && CanShowInlineDetailPane;
+        bool show = !string.IsNullOrEmpty(_selectedTaskId) && CanShowInlineDetailPane && !_isMultiSelectMode;
         DetailPaneColumn.Width = show ? new GridLength(420) : new GridLength(0);
         DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -107,7 +115,13 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         try
         {
             SearchBox.Text = ViewModel.SearchQuery;
-            ShowArchivedSwitch.IsOn = ViewModel.ShowArchived;
+            SortOrderCombo.SelectedIndex = ViewModel.SortOrderIndex;
+            TagFilterCombo.Visibility = ViewModel.ActiveSegment is PlanSegment.All or PlanSegment.Inbox
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+            UpdateSegmentButtonVisuals();
+            UpdateArchiveViewButtonVisuals();
 
             string activeTag = ViewModel.SelectedTriggerType?.ToWireString() ?? string.Empty;
             foreach (UIElement child in TriggerChipsPanel.Children)
@@ -126,6 +140,25 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         }
     }
 
+    private void UpdateSegmentButtonVisuals()
+    {
+        Style? normal = Application.Current.Resources["IosSegmentButtonStyle"] as Style;
+        Style? selected = Application.Current.Resources["IosSegmentButtonSelectedStyle"] as Style;
+        SegUpcomingBtn.Style = ViewModel.ActiveSegment == PlanSegment.Upcoming ? selected : normal;
+        SegInboxBtn.Style = ViewModel.ActiveSegment == PlanSegment.Inbox ? selected : normal;
+        SegAllBtn.Style = ViewModel.ActiveSegment == PlanSegment.All ? selected : normal;
+        SegCompletedBtn.Style = ViewModel.ActiveSegment == PlanSegment.Completed ? selected : normal;
+    }
+
+    private void UpdateArchiveViewButtonVisuals()
+    {
+        Style? normal = Application.Current.Resources["IosSegmentButtonStyle"] as Style;
+        Style? selected = Application.Current.Resources["IosSegmentButtonSelectedStyle"] as Style;
+        ActiveTasksBtn.Style = !ViewModel.ArchivedOnly ? selected : normal;
+        ArchivedTasksBtn.Style = ViewModel.ArchivedOnly ? selected : normal;
+        BatchArchiveBtn.Content = ViewModel.ArchivedOnly ? "恢复" : "归档";
+    }
+
     private void OnTagOptionsRefreshed(object? sender, EventArgs e) => SyncTagFilterSelectionUi();
 
     private void SyncTagFilterSelectionUi()
@@ -136,7 +169,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         {
             if (ViewModel.TagOptions.Count == 0) return;
             TagFilterOption? match = ViewModel.TagOptions.FirstOrDefault(o =>
-                string.Equals(o.TagId, ViewModel.SelectedTagId, StringComparison.Ordinal));
+                !o.IsManageAction && string.Equals(o.TagId, ViewModel.SelectedTagId, StringComparison.Ordinal));
             TagFilterCombo.SelectedItem = match ?? ViewModel.TagOptions[0];
         }
         finally
@@ -145,13 +178,382 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         }
     }
 
-    private void OnRemindersUpdated(object? sender, EventArgs e)
+    private void OnRemindersUpdated(object? sender, EventArgs e) => _ = ViewModel.LoadAsync();
+
+    private void OnDayChanged(object? sender, EventArgs e)
     {
-        _ = ViewModel.LoadAsync();
+        DispatcherQueue.TryEnqueue(() => UiSafe.Run(() => ViewModel.LoadAsync(), "跨日刷新计划"));
     }
 
     // =========================================================================
-    // I-11: Keyboard Navigation
+    // Segment Switching & Filter Bar Events
+    // =========================================================================
+
+    private void SegmentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        PlanSegment next = tag switch
+        {
+            "inbox" => PlanSegment.Inbox,
+            "all" => PlanSegment.All,
+            "completed" => PlanSegment.Completed,
+            _ => PlanSegment.Upcoming
+        };
+
+        if (ViewModel.ActiveSegment == next) return;
+        ExitMultiSelectMode();
+        CloseDetailPane();
+        ViewModel.ActiveSegment = next;
+        SyncAllFilterControlsFromVm();
+        UiSafe.Run(() => ViewModel.LoadAsync(), "切换计划分段");
+    }
+
+    private void ArchiveViewSegment_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        bool archivedOnly = string.Equals(tag, "archived", StringComparison.OrdinalIgnoreCase);
+        if (ViewModel.ArchivedOnly == archivedOnly) return;
+
+        ExitMultiSelectMode();
+        ViewModel.ArchivedOnly = archivedOnly;
+        UpdateArchiveViewButtonVisuals();
+        UiSafe.Run(() => ViewModel.LoadAsync(), "切换归档视图");
+    }
+
+    private void SortOrderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressFilterEvents) return;
+        UiSafe.Run(() => ViewModel.LoadAsync(), "调整排序");
+    }
+
+    private void TriggerChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton clicked) return;
+
+        foreach (UIElement child in TriggerChipsPanel.Children)
+        {
+            if (child is ToggleButton tb)
+            {
+                tb.IsChecked = ReferenceEquals(tb, clicked);
+            }
+        }
+
+        string tag = clicked.Tag as string ?? string.Empty;
+        ViewModel.SelectedTriggerType = string.IsNullOrEmpty(tag)
+            ? null
+            : EnumWireExtensions.ParseTriggerType(tag);
+
+        UiSafe.Run(() => ViewModel.LoadAsync(), "筛选类型");
+    }
+
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (_suppressFilterEvents) return;
+        // F-08: Ignore programmatic / IME intermediate churn by only triggering on UserInput with debounce.
+        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+        {
+            ViewModel.SearchQuery = sender.Text ?? string.Empty;
+            _ = ViewModel.LoadDebouncedAsync(260);
+        }
+    }
+
+    private void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        ViewModel.SearchQuery = args.QueryText ?? string.Empty;
+        UiSafe.Run(() => ViewModel.LoadAsync(), "搜索任务");
+    }
+
+    private void TagFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressFilterEvents) return;
+        if (TagFilterCombo.SelectedItem is not TagFilterOption opt) return;
+
+        if (opt.IsManageAction)
+        {
+            SyncTagFilterSelectionUi();
+            UiSafe.Run(OpenTagManagerAsync, "管理标签");
+            return;
+        }
+
+        if (!string.Equals(ViewModel.SelectedTagId, opt.TagId, StringComparison.Ordinal))
+        {
+            ViewModel.SelectedTagId = opt.TagId;
+            UiSafe.Run(() => ViewModel.LoadAsync(), "按标签筛选");
+        }
+    }
+
+    private async Task OpenTagManagerAsync()
+    {
+        var dialog = new TagManagerDialog(_repository);
+        await _dialogService.ShowAsync(dialog, this);
+        if (dialog.WasMutated)
+        {
+            await ViewModel.LoadAsync();
+            SyncTagFilterSelectionUi();
+        }
+    }
+
+    private void ClearFilters_Click(object sender, RoutedEventArgs e)
+    {
+        UiSafe.Run(async () =>
+        {
+            await ViewModel.ClearFiltersAsync();
+            SyncAllFilterControlsFromVm();
+        }, "清除筛选");
+    }
+
+    private void EmptyPrimary_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.HasActiveFilters)
+        {
+            ClearFilters_Click(sender, e);
+            return;
+        }
+
+        if (ViewModel.ActiveSegment == PlanSegment.All && ViewModel.ArchivedOnly)
+        {
+            ViewModel.ArchivedOnly = false;
+            UpdateArchiveViewButtonVisuals();
+            UiSafe.Run(() => ViewModel.LoadAsync(), "查看进行中");
+            return;
+        }
+
+        TriggerType? initialTrigger = ViewModel.ActiveSegment == PlanSegment.Inbox
+            ? TriggerType.Inbox
+            : ViewModel.SelectedTriggerType;
+
+        UiSafe.Run(async () =>
+        {
+            if (App.MainWindowInstance is MainWindow mw)
+            {
+                await mw.OpenNewTaskDialogAsync(initialTriggerType: initialTrigger);
+            }
+        }, "新建待办");
+    }
+
+    private void EmptySecondary_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.ArchivedOnly = true;
+        UpdateArchiveViewButtonVisuals();
+        UiSafe.Run(() => ViewModel.LoadAsync(), "查看已归档");
+    }
+
+    private void AddTaskOnUpcomingDate_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DateOnly date })
+        {
+            long dueMs = TimeZoneHelper.LocalDateTimeToUtcMs(date, 9 * 60, TimeZoneInfo.Local);
+            UiSafe.Run(async () =>
+            {
+                if (App.MainWindowInstance is MainWindow mw)
+                {
+                    await mw.OpenNewTaskDialogAsync(initialTriggerType: TriggerType.Once, initialDueAtMs: dueMs);
+                }
+            }, "新建待办");
+        }
+    }
+
+    private void LoadMoreCompleted_Click(object sender, RoutedEventArgs e) =>
+        UiSafe.Run(() => ViewModel.LoadMoreCompletedAsync(), "加载更多已完成记录");
+
+    private void CompletedItem_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
+        {
+            UiSafe.Run(() => OpenDetailAsync(item.TaskId, item.OccurrenceId), "查看详情");
+        }
+    }
+
+    private void CompletedReopen_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
+        {
+            UiSafe.Run(() => ViewModel.ReopenOccurrenceAsync(item.OccurrenceId, item.Title), "恢复待办");
+        }
+    }
+
+    // =========================================================================
+    // F-04: Multi-Select & Floating Batch Action Bar
+    // =========================================================================
+
+    private void MultiSelectToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (MultiSelectToggle.IsChecked == true)
+        {
+            EnterMultiSelectMode();
+        }
+        else
+        {
+            ExitMultiSelectMode();
+        }
+    }
+
+    private void EnterMultiSelectMode(TaskListDisplayItem? initialItem = null)
+    {
+        if (ViewModel.ActiveSegment != PlanSegment.All) return;
+        _isMultiSelectMode = true;
+        MultiSelectToggle.IsChecked = true;
+        CloseDetailPane();
+        PlanTasksListView.SelectionMode = ListViewSelectionMode.Multiple;
+        if (initialItem is not null && !PlanTasksListView.SelectedItems.Contains(initialItem))
+        {
+            PlanTasksListView.SelectedItems.Add(initialItem);
+        }
+
+        UpdateBatchBarVisuals();
+    }
+
+    private void ExitMultiSelectMode()
+    {
+        if (!_isMultiSelectMode && PlanTasksListView.SelectionMode != ListViewSelectionMode.Multiple)
+        {
+            BatchActionBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _isMultiSelectMode = false;
+        MultiSelectToggle.IsChecked = false;
+        PlanTasksListView.SelectedItems.Clear();
+        PlanTasksListView.SelectionMode = ListViewSelectionMode.Single;
+        BatchActionBar.Visibility = Visibility.Collapsed;
+    }
+
+    private List<TaskListDisplayItem> GetSelectedBatchItems() =>
+        PlanTasksListView.SelectedItems.OfType<TaskListDisplayItem>().ToList();
+
+    private void UpdateBatchBarVisuals()
+    {
+        if (!_isMultiSelectMode)
+        {
+            BatchActionBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int count = PlanTasksListView.SelectedItems.Count;
+        BatchCountText.Text = $"已选 {count} 项";
+        BatchActionBar.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void TaskRow_SelectModeRequested(object? sender, TaskRowActionArgs e)
+    {
+        TaskListDisplayItem? item = ViewModel.Tasks.FirstOrDefault(t => t.TaskId == e.TaskId);
+        EnterMultiSelectMode(item);
+    }
+
+    private void BatchComplete_Click(object sender, RoutedEventArgs e)
+    {
+        List<string> ids = GetSelectedBatchItems().Select(t => t.TaskId).ToList();
+        if (ids.Count == 0) return;
+        ExitMultiSelectMode();
+        UiSafe.Run(() => ViewModel.BatchCompleteAsync(ids), "批量完成");
+    }
+
+    private void BatchSnooze_Click(object sender, RoutedEventArgs e)
+    {
+        List<string> ids = GetSelectedBatchItems().Select(t => t.TaskId).ToList();
+        if (ids.Count == 0) return;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string tz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.Top };
+
+        void AddOption(string label, long targetMs, int? mins = null)
+        {
+            var mi = new MenuFlyoutItem { Text = label };
+            mi.Click += (_, _) =>
+            {
+                ExitMultiSelectMode();
+                UiSafe.Run(() => ViewModel.BatchSnoozeAsync(ids, targetMs, mins), "批量推迟");
+            };
+            menu.Items.Add(mi);
+        }
+
+        AddOption("10 分钟后", nowMs + 10 * 60_000L, 10);
+        AddOption("1 小时后", nowMs + 60 * 60_000L, 60);
+        AddOption(ReminderStateMachine.GetSnoozeTonightLabel(nowMs, tz), ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tz));
+        AddOption(ReminderStateMachine.GetTomorrowMorningLabel(nowMs, tz), ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tz));
+        menu.ShowAt(BatchSnoozeBtn);
+    }
+
+    private void BatchTag_Click(object sender, RoutedEventArgs e)
+    {
+        List<string> ids = GetSelectedBatchItems().Select(t => t.TaskId).ToList();
+        if (ids.Count == 0) return;
+
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.Top };
+        if (ViewModel.AllTagsSnapshot.Count == 0)
+        {
+            menu.Items.Add(new MenuFlyoutItem { Text = "暂无可用标签", IsEnabled = false });
+        }
+        else
+        {
+            foreach (TagItem tag in ViewModel.AllTagsSnapshot)
+            {
+                TagItem captured = tag;
+                var mi = new MenuFlyoutItem { Text = captured.Name };
+                mi.Click += (_, _) =>
+                {
+                    ExitMultiSelectMode();
+                    UiSafe.Run(() => ViewModel.BatchAssignTagAsync(ids, captured), "批量打标签");
+                };
+                menu.Items.Add(mi);
+            }
+        }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var manage = new MenuFlyoutItem { Text = "管理标签…" };
+        manage.Click += (_, _) => UiSafe.Run(OpenTagManagerAsync, "管理标签");
+        menu.Items.Add(manage);
+        menu.ShowAt(BatchTagBtn);
+    }
+
+    private void BatchArchive_Click(object sender, RoutedEventArgs e)
+    {
+        List<string> ids = GetSelectedBatchItems().Select(t => t.TaskId).ToList();
+        if (ids.Count == 0) return;
+        bool targetArchived = !ViewModel.ArchivedOnly;
+        ExitMultiSelectMode();
+        UiSafe.Run(() => ViewModel.BatchSetArchivedAsync(ids, targetArchived), targetArchived ? "批量归档" : "批量恢复");
+    }
+
+    private void BatchDelete_Click(object sender, RoutedEventArgs e)
+    {
+        List<TaskListDisplayItem> selected = GetSelectedBatchItems();
+        if (selected.Count == 0) return;
+
+        List<string> ids = selected.Select(t => t.TaskId).ToList();
+        if (ids.Count == 1)
+        {
+            string title = selected[0].Title;
+            ExitMultiSelectMode();
+            UiSafe.Run(() => ViewModel.DeleteTaskAsync(ids[0], title), "删除任务");
+            return;
+        }
+
+        // F-04: Batch deletion of >= 2 tasks requires ContentDialog confirmation!
+        UiSafe.Run(async () =>
+        {
+            var dialog = new ContentDialog
+            {
+                Title = $"确认删除 {ids.Count} 项任务？",
+                Content = $"将删除所选的 {ids.Count} 项任务及其后续提醒（删除后可在 8 秒内按 Ctrl+Z 撤销）。",
+                PrimaryButtonText = "删除",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            ContentDialogResult? res = await _dialogService.ShowAsync(dialog, this);
+            if (res == ContentDialogResult.Primary)
+            {
+                ExitMultiSelectMode();
+                await ViewModel.BatchDeleteAsync(ids);
+            }
+        }, "批量删除");
+    }
+
+    private void BatchCancel_Click(object sender, RoutedEventArgs e) => ExitMultiSelectMode();
+
+    // =========================================================================
+    // I-11 / F-03 / F-04: Keyboard Navigation
     // =========================================================================
 
     private void PageRootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
@@ -162,48 +564,77 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
             return;
         }
 
-        if (e.Key == VirtualKey.Escape && _selectedTaskItem is not null)
+        CoreVirtualKeyStates ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        bool isCtrl = (ctrl & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+
+        if (e.Key == VirtualKey.Escape)
+        {
+            if (_isMultiSelectMode)
+            {
+                e.Handled = true;
+                ExitMultiSelectMode();
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(_selectedTaskId))
+            {
+                e.Handled = true;
+                CloseDetailPane();
+                return;
+            }
+        }
+
+        // F-04: Ctrl+A selects all items in All segment!
+        if (isCtrl && e.Key == VirtualKey.A && ViewModel.ActiveSegment == PlanSegment.All && ViewModel.Tasks.Count > 0)
         {
             e.Handled = true;
-            CloseDetailPane();
+            EnterMultiSelectMode();
+            PlanTasksListView.SelectAll();
+            UpdateBatchBarVisuals();
             return;
         }
 
-        if (_selectedTaskItem is not TaskListDisplayItem selected) return;
+        if (_isMultiSelectMode) return;
 
-        CoreVirtualKeyStates ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-        bool isCtrl = (ctrl & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+        TaskListDisplayItem? selectedTask = PlanTasksListView.SelectedItem as TaskListDisplayItem
+            ?? InboxListView.SelectedItem as TaskListDisplayItem;
+        if (selectedTask is null) return;
 
         if (isCtrl && e.Key == VirtualKey.Enter)
         {
             e.Handled = true;
-            UiSafe.Run(() => OpenEditTaskAsync(selected.Task), "编辑任务");
+            UiSafe.Run(() => OpenEditTaskAsync(selectedTask.Task), "编辑任务");
         }
         else if (e.Key == VirtualKey.Enter)
         {
             e.Handled = true;
-            UiSafe.Run(() => OpenDetailAsync(selected.TaskId, selected.NextOccurrence?.Id), "查看详情");
+            UiSafe.Run(() => OpenDetailAsync(selectedTask.TaskId, selectedTask.NextOccurrence?.Id), "查看详情");
         }
-        else if (e.Key == VirtualKey.Space && selected.CanQuickCheck && selected.NextOccurrence is not null)
+        else if (e.Key == VirtualKey.Space && selectedTask.CanQuickCheck && selectedTask.NextOccurrence is not null)
         {
             e.Handled = true;
-            UiSafe.Run(() => ViewModel.CompleteOccurrenceAsync(selected.NextOccurrence.Id, selected.Title), "完成任务");
+            UiSafe.Run(() => ViewModel.CompleteOccurrenceAsync(selectedTask.NextOccurrence.Id, selectedTask.Title), "完成任务");
         }
-        else if (e.Key == VirtualKey.S && selected.NextOccurrence is not null && !selected.IsInbox && !selected.IsTimer)
+        else if (e.Key == VirtualKey.S && selectedTask.NextOccurrence is not null && !selectedTask.IsInbox && !selectedTask.IsTimer)
         {
             e.Handled = true;
-            UiSafe.Run(() => ViewModel.SnoozeOccurrenceAsync(selected.NextOccurrence, "10m", 10), "推迟 10 分钟");
+            UiSafe.Run(() => ViewModel.SnoozeOccurrenceAsync(selectedTask.NextOccurrence, "10m", 10), "推迟 10 分钟");
         }
-        else if (e.Key == VirtualKey.T && selected.NextOccurrence is not null && !selected.IsInbox && !selected.IsTimer)
+        else if (e.Key == VirtualKey.T && selectedTask.NextOccurrence is not null && !selectedTask.IsInbox && !selectedTask.IsTimer)
         {
             e.Handled = true;
-            UiSafe.Run(() => ViewModel.SnoozeOccurrenceAsync(selected.NextOccurrence, "tonight"), "推迟到今晚");
+            UiSafe.Run(() => ViewModel.SnoozeOccurrenceAsync(selectedTask.NextOccurrence, "tonight"), "推迟到今晚");
+        }
+        else if (e.Key == VirtualKey.R && !selectedTask.IsTimer)
+        {
+            e.Handled = true;
+            OpenRescheduleForTask(PageRootGrid, selectedTask.Task, selectedTask.NextOccurrence);
         }
         else if (e.Key == VirtualKey.Delete)
         {
             e.Handled = true;
             CloseDetailPane();
-            UiSafe.Run(() => ViewModel.DeleteTaskAsync(selected.TaskId, selected.Title), "删除任务");
+            UiSafe.Run(() => ViewModel.DeleteTaskAsync(selectedTask.TaskId, selectedTask.Title), "删除任务");
         }
     }
 
@@ -213,12 +644,30 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void PlanTasksListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (PlanTasksListView.SelectedItem is not TaskListDisplayItem selected)
+        if (_isMultiSelectMode)
+        {
+            UpdateBatchBarVisuals();
+            return;
+        }
+
+        if (sender is not ListView lv || lv.SelectedItem is not TaskListDisplayItem selected)
         {
             return;
         }
 
-        _selectedTaskItem = selected;
+        // Ctrl+Click or Shift+Click in All segment automatically enters multi-select mode!
+        if (ReferenceEquals(lv, PlanTasksListView))
+        {
+            CoreVirtualKeyStates ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+            if ((ctrl & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down)
+            {
+                EnterMultiSelectMode(selected);
+                return;
+            }
+        }
+
+        _selectedTaskId = selected.TaskId;
+        _selectedOccurrence = selected.NextOccurrence;
         if (CanShowInlineDetailPane)
         {
             bool wasHidden = DetailPane.Visibility != Visibility.Visible;
@@ -232,17 +681,37 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         }
     }
 
-    private void TaskRow_RowClicked(object? sender, TaskRowActionArgs e) =>
-        UiSafe.Run(() => OpenDetailAsync(e.TaskId, e.OccurrenceId), "查看详情");
-
-    private void TaskRow_RowDoubleClicked(object? sender, TaskRowActionArgs e) =>
-        UiSafe.Run(() => OpenEditTaskAsync(e.Task), "编辑任务");
-
-    private async Task OpenDetailAsync(string taskId, string? occurrenceId)
+    private void TaskRow_RowClicked(object? sender, TaskRowActionArgs e)
     {
+        if (_isMultiSelectMode)
+        {
+            TaskListDisplayItem? item = ViewModel.Tasks.FirstOrDefault(t => t.TaskId == e.TaskId);
+            if (item is not null)
+            {
+                if (PlanTasksListView.SelectedItems.Contains(item))
+                    PlanTasksListView.SelectedItems.Remove(item);
+                else
+                    PlanTasksListView.SelectedItems.Add(item);
+                UpdateBatchBarVisuals();
+            }
+
+            return;
+        }
+
+        UiSafe.Run(() => OpenDetailAsync(e.TaskId, e.OccurrenceId), "查看详情");
+    }
+
+    private void TaskRow_RowDoubleClicked(object? sender, TaskRowActionArgs e)
+    {
+        if (_isMultiSelectMode) return;
+        UiSafe.Run(() => OpenEditTaskAsync(e.Task), "编辑任务");
+    }
+
+    public async Task OpenDetailAsync(string taskId, string? occurrenceId = null)
+    {
+        _selectedTaskId = taskId;
         if (CanShowInlineDetailPane)
         {
-            _selectedTaskItem = ViewModel.Tasks.FirstOrDefault(t => t.TaskId == taskId) ?? _selectedTaskItem;
             bool wasHidden = DetailPane.Visibility != Visibility.Visible;
             DetailPaneColumn.Width = new GridLength(420);
             DetailPane.Visibility = Visibility.Visible;
@@ -288,8 +757,14 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void CloseDetailPane()
     {
-        _selectedTaskItem = null;
-        PlanTasksListView.SelectedItem = null;
+        _selectedTaskId = null;
+        _selectedOccurrence = null;
+        if (!_isMultiSelectMode)
+        {
+            PlanTasksListView.SelectedItem = null;
+            InboxListView.SelectedItem = null;
+        }
+
         DetailPane.ShowEmpty();
         DetailPaneColumn.Width = new GridLength(0);
         DetailPane.Visibility = Visibility.Collapsed;
@@ -357,6 +832,27 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         }
     }
 
+    private void TaskRow_RescheduleRequested(object? sender, TaskRowActionArgs e) =>
+        OpenRescheduleForTask(e.Anchor, e.Task, e.Occurrence);
+
+    private void OpenRescheduleForTask(FrameworkElement anchor, TaskItem task, Occurrence? occurrence)
+    {
+        if (task.TriggerType == TriggerType.Inbox)
+        {
+            RescheduleFlyoutHelper.ShowScheduleInboxFlyout(anchor, task, async targetMs =>
+            {
+                await ViewModel.ScheduleInboxAsync(task.Id, task.Title, targetMs);
+            });
+            return;
+        }
+
+        if (occurrence is null) return;
+        RescheduleFlyoutHelper.ShowRescheduleFlyout(anchor, task, occurrence, async (targetMs, alsoUpdateTask) =>
+        {
+            await ViewModel.RescheduleOccurrenceAsync(task, occurrence, targetMs, alsoUpdateTask);
+        });
+    }
+
     private void TaskRow_ScheduleInboxRequested(object? sender, TaskRowSnoozeArgs e)
     {
         if (e.ExplicitTargetMs.HasValue)
@@ -373,7 +869,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void TaskRow_DeleteRequested(object? sender, TaskRowActionArgs e)
     {
-        if (_selectedTaskItem?.TaskId == e.TaskId)
+        if (_selectedTaskId == e.TaskId)
         {
             CloseDetailPane();
         }
@@ -385,94 +881,13 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void ApplyTagFilter(string tagId)
     {
+        if (ViewModel.ActiveSegment is PlanSegment.Upcoming or PlanSegment.Completed)
+        {
+            ViewModel.ActiveSegment = PlanSegment.All;
+        }
+
         ViewModel.SelectedTagId = tagId;
-        SyncTagFilterSelectionUi();
+        SyncAllFilterControlsFromVm();
         UiSafe.Run(() => ViewModel.LoadAsync(), "按标签筛选");
-    }
-
-    // =========================================================================
-    // Filter Bar Events & EmptyState CTAs
-    // =========================================================================
-
-    private void TriggerChip_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ToggleButton clicked) return;
-
-        foreach (UIElement child in TriggerChipsPanel.Children)
-        {
-            if (child is ToggleButton tb)
-            {
-                tb.IsChecked = ReferenceEquals(tb, clicked);
-            }
-        }
-
-        string tag = clicked.Tag as string ?? string.Empty;
-        ViewModel.SelectedTriggerType = string.IsNullOrEmpty(tag)
-            ? null
-            : EnumWireExtensions.ParseTriggerType(tag);
-
-        UiSafe.Run(() => ViewModel.LoadAsync(), "筛选类型");
-    }
-
-    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
-    {
-        if (_suppressFilterEvents) return;
-        ViewModel.SearchQuery = sender.Text ?? string.Empty;
-        _ = ViewModel.LoadDebouncedAsync(250);
-    }
-
-    private void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
-    {
-        ViewModel.SearchQuery = args.QueryText ?? string.Empty;
-        UiSafe.Run(() => ViewModel.LoadAsync(), "搜索任务");
-    }
-
-    private void TagFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressFilterEvents) return;
-        if (TagFilterCombo.SelectedItem is TagFilterOption opt &&
-            !string.Equals(ViewModel.SelectedTagId, opt.TagId, StringComparison.Ordinal))
-        {
-            ViewModel.SelectedTagId = opt.TagId;
-            UiSafe.Run(() => ViewModel.LoadAsync(), "按标签筛选");
-        }
-    }
-
-    private void ShowArchivedSwitch_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_suppressFilterEvents) return;
-        ViewModel.ShowArchived = ShowArchivedSwitch.IsOn;
-        UiSafe.Run(() => ViewModel.LoadAsync(), "切换归档显示");
-    }
-
-    private void ClearFilters_Click(object sender, RoutedEventArgs e)
-    {
-        UiSafe.Run(async () =>
-        {
-            await ViewModel.ClearFiltersAsync();
-            SyncAllFilterControlsFromVm();
-        }, "清除筛选");
-    }
-
-    private void EmptyPrimary_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel.HasActiveFilters)
-        {
-            ClearFilters_Click(sender, e);
-            return;
-        }
-
-        UiSafe.Run(async () =>
-        {
-            if (App.MainWindowInstance is MainWindow mw)
-            {
-                await mw.OpenNewTaskDialogAsync(initialTriggerType: ViewModel.SelectedTriggerType);
-            }
-        }, "新建待办");
-    }
-
-    private void EmptySecondary_Click(object sender, RoutedEventArgs e)
-    {
-        ShowArchivedSwitch.IsOn = true;
     }
 }

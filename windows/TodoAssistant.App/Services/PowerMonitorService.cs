@@ -34,6 +34,7 @@ public sealed class PowerMonitorService : IPowerEvents, IDisposable
     private IntPtr _hwnd;
     private IntPtr _suspendResumeHandle;
     private uint _wmTaskbarCreated;
+    private uint _wmTaskbarButtonCreated;
     private SubclassProc? _subclassProc;
     private Timer? _clockJumpTimer;
     private long _lastWallUtcMs;
@@ -43,6 +44,7 @@ public sealed class PowerMonitorService : IPowerEvents, IDisposable
 
     public event EventHandler? SystemResumed;
     public event EventHandler? TaskbarCreated;
+    public event EventHandler? TaskbarButtonCreated;
     public event EventHandler<uint>? DpiChanged;
 
     public PowerMonitorService(
@@ -66,6 +68,7 @@ public sealed class PowerMonitorService : IPowerEvents, IDisposable
 
         _hwnd = hwnd;
         _wmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+        _wmTaskbarButtonCreated = RegisterWindowMessageW("TaskbarButtonCreated");
         _subclassProc = WindowSubclassProc;
 
         if (SetWindowSubclass(_hwnd, _subclassProc, SubclassId, IntPtr.Zero))
@@ -114,6 +117,10 @@ public sealed class PowerMonitorService : IPowerEvents, IDisposable
         else if (_wmTaskbarCreated != 0 && uMsg == _wmTaskbarCreated)
         {
             TaskbarCreated?.Invoke(this, EventArgs.Empty);
+        }
+        else if (_wmTaskbarButtonCreated != 0 && uMsg == _wmTaskbarButtonCreated)
+        {
+            TaskbarButtonCreated?.Invoke(this, EventArgs.Empty);
         }
         else if (uMsg == WmDpiChanged)
         {

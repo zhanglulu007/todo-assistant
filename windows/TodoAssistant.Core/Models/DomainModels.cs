@@ -284,3 +284,79 @@ public sealed record TaskWithTags(
     TaskItem Task,
     IReadOnlyList<TagItem> Tags,
     Occurrence? NextActiveOccurrence);
+
+public enum PlanSortOrder
+{
+    NextReminder = 0,
+    CreatedAt = 1,
+    Title = 2,
+    TriggerType = 3
+}
+
+public static class PlanSortOrderExtensions
+{
+    public static string ToWireString(this PlanSortOrder order) => order switch
+    {
+        PlanSortOrder.CreatedAt => "created",
+        PlanSortOrder.Title => "title",
+        PlanSortOrder.TriggerType => "type",
+        _ => "next_reminder"
+    };
+
+    public static PlanSortOrder ParsePlanSortOrder(string? raw) => (raw?.Trim().ToLowerInvariant()) switch
+    {
+        "created" => PlanSortOrder.CreatedAt,
+        "title" => PlanSortOrder.Title,
+        "type" => PlanSortOrder.TriggerType,
+        _ => PlanSortOrder.NextReminder
+    };
+}
+
+public sealed record TagUsageSummary(
+    TagItem Tag,
+    int ActiveTaskCount);
+
+public sealed record TimerTemplateMeta(
+    string TaskId,
+    string? Emoji,
+    int SortOrder);
+
+public sealed record TimerTemplateWithMeta(
+    TaskWithTags Template,
+    string EffectiveEmoji,
+    string? ExplicitEmoji,
+    int SortOrder);
+
+public sealed record UpcomingViewData(
+    IReadOnlyList<OccurrenceWithTask> Overdue,
+    IReadOnlyList<OccurrenceWithTask> Upcoming);
+
+public enum GlobalSearchCategory
+{
+    Today = 0,
+    Upcoming = 1,
+    Other = 2,
+    Archived = 3
+}
+
+public sealed record GlobalSearchHit(
+    TaskWithTags TaskWithTags,
+    GlobalSearchCategory Category,
+    string MatchedSnippet);
+
+public sealed record BatchSnoozeSnapshot(
+    string OccurrenceId,
+    OccurrenceState PrevState,
+    long? PrevSnoozeUntilMs,
+    long? PrevNextFireAtMs,
+    int PrevNagCount);
+
+public sealed record BatchDeletedTaskSnapshot(
+    string TaskId,
+    IReadOnlyList<string> TagIds);
+
+public sealed record DatabaseSnapshotInfo(
+    string FilePath,
+    string FileName,
+    DateTimeOffset CreatedUtc,
+    long SizeBytes);

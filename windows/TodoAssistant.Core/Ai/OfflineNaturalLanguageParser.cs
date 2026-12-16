@@ -69,6 +69,65 @@ public static partial class OfflineNaturalLanguageParser
             ModelUsed: "offline-rules");
     }
 
+    /// <summary>
+    /// F-03: Parses a natural-language reschedule / schedule expression (e.g. "明天下午3点", "下周一上午", "2小时后")
+    /// into a concrete UTC epoch millisecond timestamp using the unified offline NL rules.
+    /// </summary>
+    public static long? ParseRescheduleTargetMs(
+        string? inputText,
+        long nowMs,
+        string? timezone = null)
+    {
+        string trimmed = NormalizeWhitespace(inputText);
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        string tzId = string.IsNullOrWhiteSpace(timezone) ? TimeZoneHelper.GetDefaultIanaTimeZoneId() : timezone.Trim();
+
+        // Try direct snooze syntax first ("把任务推到<inputText>") for preset expressions like "今晚", "明天", "30分钟后".
+        AiPlanResult snoozeTry = Parse($"把占位任务推到{trimmed}", nowMs, tzId);
+        AiOperation? snoozeOp = snoozeTry.Operations.FirstOrDefault(o => o.Kind == AiOperationKind.SnoozeOccurrence);
+        if (snoozeOp is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(snoozeOp.SnoozeUntilIso) &&
+                DateTimeOffset.TryParse(snoozeOp.SnoozeUntilIso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset dto))
+            {
+                return dto.ToUnixTimeMilliseconds();
+            }
+
+            if (snoozeOp.SnoozeMinutes is > 0)
+            {
+                return nowMs + snoozeOp.SnoozeMinutes.Value * 60_000L;
+            }
+
+            if (!string.IsNullOrWhiteSpace(snoozeOp.Preset))
+            {
+                return snoozeOp.Preset switch
+                {
+                    "10m" => nowMs + 10 * 60_000L,
+                    "1h" => nowMs + 60 * 60_000L,
+                    "tonight" => ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tzId),
+                    "tomorrow_morning" => ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tzId),
+                    _ => null
+                };
+            }
+        }
+
+        // Fall back to create_task time extraction ("<inputText> 占位任务").
+        AiPlanResult createTry = Parse($"{trimmed} 占位任务", nowMs, tzId);
+        AiOperation? createOp = createTry.Operations.FirstOrDefault(o =>
+            o.Kind == AiOperationKind.CreateTask && !string.IsNullOrWhiteSpace(o.DueAtIso));
+        if (createOp is not null &&
+            DateTimeOffset.TryParse(createOp.DueAtIso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset createDto))
+        {
+            return createDto.ToUnixTimeMilliseconds();
+        }
+
+        return null;
+    }
+
     public static AiOperation? NormalizeToolCall(
         string toolName,
         string argumentsJson,

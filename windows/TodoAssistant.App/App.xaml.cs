@@ -28,10 +28,13 @@ public partial class App : Application
     private IHost? _host;
     private MainWindow? _mainWindow;
     private QuickAddWindow? _quickAddWindow;
+    private TrayMiniPanelWindow? _trayMiniPanel;
     private EventHandler? _repoDataChangedHandler;
     private EventHandler<AppSettings>? _settingsSavedHandler;
     private EventHandler? _taskbarCreatedHandler;
+    private EventHandler? _taskbarButtonCreatedHandler;
     private Timer? _dbMaintenanceTimer;
+    private DateTimeOffset _lastExternalActionHandledUtc = DateTimeOffset.MinValue;
     private bool _isExiting;
 
     public static IServiceProvider Services =>
@@ -69,6 +72,7 @@ public partial class App : Application
         {
             _mainWindow?.ApplyTheme(theme);
             _quickAddWindow?.ApplyTheme(theme);
+            _trayMiniPanel?.ApplyTheme(theme);
             return;
         }
 
@@ -77,6 +81,8 @@ public partial class App : Application
         {
             _mainWindow?.ApplyTheme(theme);
             _quickAddWindow?.ApplyTheme(theme);
+            _trayMiniPanel?.ApplyTheme(theme);
+            Services.GetService<FloatingTimerManager>()?.ApplyTheme(theme);
         });
     }
 
@@ -120,6 +126,7 @@ public partial class App : Application
             TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
             PowerMonitorService powerMonitor = Services.GetRequiredService<PowerMonitorService>();
             GlobalHotkeyService hotkeyService = Services.GetRequiredService<GlobalHotkeyService>();
+            TaskbarIntegrationService taskbar = Services.GetRequiredService<TaskbarIntegrationService>();
 
             if (!Program.IsIsolatedDataDir && autostartService.RefreshPathIfEnabled())
             {
@@ -147,7 +154,10 @@ public partial class App : Application
             notificationService.Initialize(skipComRegistration: Program.IsIsolatedDataDir);
 
             // Create main window immediately and activate FIRST before H.NotifyIcon / async background work.
-            bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
+            bool launchedForOverlayAction = !string.IsNullOrWhiteSpace(Program.InitialAction) &&
+                                            (Program.InitialAction.Equals("quickadd", StringComparison.OrdinalIgnoreCase) ||
+                                             Program.InitialAction.StartsWith("timer:", StringComparison.OrdinalIgnoreCase));
+            bool showWindow = !Program.StartInBackground && !Program.StartedFromToast && !launchedForOverlayAction;
             _mainWindow = new MainWindow(diagnostics, powerMonitor, deferInitialNavigation: !showWindow);
             _mainWindow.ApplyTheme(ParseElementTheme(settings.ThemeMode));
             _mainWindow.ClosingToTrayRequested += () =>
@@ -211,6 +221,11 @@ public partial class App : Application
             }
             WriteStartupTrace($"MainWindow created: {_mainWindow.GetWindowDiagnosticSummary()}");
 
+            // F-21: Attach Taskbar AUMID/Relaunch props & overlay icon listener.
+            taskbar.AttachWindow(_mainWindow.WindowHandle);
+            _taskbarButtonCreatedHandler = (_, _) => taskbar.OnTaskbarButtonCreated();
+            powerMonitor.TaskbarButtonCreated += _taskbarButtonCreatedHandler;
+
             // Show and activate main window IMMEDIATELY (before TaskbarIcon.ForceCreate) so WinUI XAML paints reliably.
             if (showWindow)
             {
@@ -245,7 +260,8 @@ public partial class App : Application
                     onToggleQuietHours: OnTrayToggleQuietHours,
                     onExit: () => _ = ExitApplicationAsync(),
                     quietHoursEnabled: settings.QuietHoursEnabled,
-                    quietHoursPolicy: settings.GetQuietHoursPolicy());
+                    quietHoursPolicy: settings.GetQuietHoursPolicy(),
+                    onLeftClickTray: OnTrayLeftClick);
 
                 // S-35: Automatically recreate tray icon if Explorer restarts.
                 _taskbarCreatedHandler = (_, _) => trayIcon.RecreateAfterTaskbarReset();
@@ -312,6 +328,35 @@ public partial class App : Application
             }, null, dueTime: TimeSpan.FromSeconds(30), period: TimeSpan.FromHours(6));
 
             WriteStartupTrace($"Host started cleanly. Window={_mainWindow.GetWindowDiagnosticSummary()}");
+
+            // F-14 & F-17: Start daily automatic SQLite snapshots and weekly read-only update check.
+            BackupAndSnapshotService backupService = Services.GetRequiredService<BackupAndSnapshotService>();
+            backupService.StartDailySchedule();
+
+            UpdateCheckService updateChecker = Services.GetRequiredService<UpdateCheckService>();
+            updateChecker.StateChanged += (_, _) => _mainWindow?.UpdateSettingsHealthDot();
+            updateChecker.StartBackgroundSchedule();
+
+            // F-21: Dispatch initial Jump List action if cold-started with --action=...
+            if (!string.IsNullOrWhiteSpace(Program.InitialAction))
+            {
+                DispatchExternalAction(Program.InitialAction);
+            }
+            else if (showWindow && !settings.HasCompletedOnboarding && !Program.IsIsolatedDataDir)
+            {
+                // F-11: Present first-launch onboarding wizard once after main window paints.
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(350).ConfigureAwait(false);
+                    diagnostics.RunOnUi(() =>
+                    {
+                        if (_mainWindow is not null && !_isExiting)
+                        {
+                            UiSafe.Run(() => _mainWindow.ShowOnboardingDialogAsync(), "首次使用引导");
+                        }
+                    });
+                });
+            }
         }
         catch (Exception ex)
         {
@@ -361,6 +406,94 @@ public partial class App : Application
         });
     }
 
+    private void OnTrayLeftClick()
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        AppSettings settings = Services.GetRequiredService<AppSettings>();
+        if (!settings.ExperimentalTrayPanel)
+        {
+            ShowMainWindow();
+            return;
+        }
+
+        DiagnosticsState diagnostics = Services.GetRequiredService<DiagnosticsState>();
+        diagnostics.RunOnUi(() =>
+        {
+            if (_trayMiniPanel is null)
+            {
+                TodoRepository repo = Services.GetRequiredService<TodoRepository>();
+                _trayMiniPanel = new TrayMiniPanelWindow(repo, settings, diagnostics, ShowMainWindow);
+                _trayMiniPanel.ApplyTheme(ParseElementTheme(settings.ThemeMode));
+            }
+
+            _trayMiniPanel.TogglePanel();
+        });
+    }
+
+    private void DispatchExternalAction(string action)
+    {
+        if (_host is null || _isExiting || string.IsNullOrWhiteSpace(action))
+        {
+            return;
+        }
+
+        _lastExternalActionHandledUtc = DateTimeOffset.UtcNow;
+        string trimmed = action.Trim();
+        WriteStartupTrace($"DispatchExternalAction: {trimmed}");
+
+        if (string.Equals(trimmed, "quickadd", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowQuickAddWindow();
+            return;
+        }
+
+        if (string.Equals(trimmed, "new", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowMainWindow();
+            DiagnosticsState diagnostics = Services.GetRequiredService<DiagnosticsState>();
+            diagnostics.RunOnUi(() =>
+            {
+                if (_mainWindow is not null)
+                {
+                    UiSafe.Run(() => _mainWindow.OpenNewTaskDialogAsync(), "新建待办");
+                }
+            });
+            return;
+        }
+
+        if (trimmed.StartsWith("timer:", StringComparison.OrdinalIgnoreCase))
+        {
+            string taskId = trimmed["timer:".Length..].Trim();
+            if (!string.IsNullOrEmpty(taskId))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        TodoRepository repo = Services.GetRequiredService<TodoRepository>();
+                        TaskItem? target = await repo.GetTaskByIdAsync(taskId).ConfigureAwait(false);
+                        if (target is not null && !target.Deleted)
+                        {
+                            OnTrayStartTimer(target);
+                        }
+                    }
+                    catch
+                    {
+                        // Non-fatal Jump List timer trigger failure.
+                    }
+                });
+            }
+
+            return;
+        }
+
+        ShowMainWindow();
+    }
+
     private async Task RefreshTrayTimerTemplatesAsync()
     {
         if (_host is null || _isExiting)
@@ -372,8 +505,15 @@ public partial class App : Application
         {
             TodoRepository repository = Services.GetRequiredService<TodoRepository>();
             TrayIconService trayIcon = Services.GetRequiredService<TrayIconService>();
-            IReadOnlyList<TaskWithTags> templates = await repository.GetTimerTemplatesAsync().ConfigureAwait(false);
-            trayIcon.UpdateTimerTemplates(templates.Select(t => t.Task).ToList());
+            TaskbarIntegrationService taskbar = Services.GetRequiredService<TaskbarIntegrationService>();
+
+            IReadOnlyList<TimerTemplateWithMeta> templatesWithMeta = await repository.GetTimerTemplatesWithMetaAsync().ConfigureAwait(false);
+            List<TaskItem> templates = templatesWithMeta.Select(t => t.Template.Task).ToList();
+            trayIcon.UpdateTimerTemplates(templates);
+            taskbar.UpdateJumpList(templates);
+
+            TodayViewData today = await repository.GetTodayViewAsync().ConfigureAwait(false);
+            trayIcon.UpdateTodayTasksMenu(today.Overdue.Concat(today.TodayActive).ToList());
         }
         catch (Exception ex)
         {
@@ -475,6 +615,9 @@ public partial class App : Application
             _quickAddWindow?.Close();
             _quickAddWindow = null;
 
+            _trayMiniPanel?.ForceClose();
+            _trayMiniPanel = null;
+
             _dbMaintenanceTimer?.Dispose();
             _dbMaintenanceTimer = null;
 
@@ -497,6 +640,17 @@ public partial class App : Application
                     Services.GetRequiredService<PowerMonitorService>().TaskbarCreated -= _taskbarCreatedHandler;
                     _taskbarCreatedHandler = null;
                 }
+
+                if (_taskbarButtonCreatedHandler is not null)
+                {
+                    Services.GetRequiredService<PowerMonitorService>().TaskbarButtonCreated -= _taskbarButtonCreatedHandler;
+                    _taskbarButtonCreatedHandler = null;
+                }
+
+                Services.GetService<FloatingTimerManager>()?.Dispose();
+                Services.GetService<TaskbarIntegrationService>()?.Dispose();
+                Services.GetService<BackupAndSnapshotService>()?.Dispose();
+                Services.GetService<UpdateCheckService>()?.Dispose();
 
                 GlobalHotkeyService hotkey = Services.GetRequiredService<GlobalHotkeyService>();
                 hotkey.Dispose();
@@ -536,9 +690,107 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// F-14: Safely stops all database-touching services, creates a .pre-restore backup, restores the
+    /// selected SQLite snapshot, schedules a delayed clean relaunch, and exits the current process.
+    /// </summary>
+    public static Task RestoreDatabaseSnapshotAndRestartAsync(string snapshotPath) =>
+        s_current is null
+            ? Task.CompletedTask
+            : s_current.RestoreSnapshotAndRestartInternalAsync(snapshotPath);
+
+    private async Task RestoreSnapshotAndRestartInternalAsync(string snapshotPath)
+    {
+        if (_host is null || _isExiting)
+        {
+            return;
+        }
+
+        _isExiting = true;
+        try
+        {
+            _quickAddWindow?.Close();
+            _quickAddWindow = null;
+            _trayMiniPanel?.ForceClose();
+            _trayMiniPanel = null;
+            _dbMaintenanceTimer?.Dispose();
+            _dbMaintenanceTimer = null;
+
+            AppDatabase database = Services.GetRequiredService<AppDatabase>();
+
+            Services.GetService<FloatingTimerManager>()?.Dispose();
+            Services.GetService<TaskbarIntegrationService>()?.Dispose();
+            Services.GetService<BackupAndSnapshotService>()?.Dispose();
+            Services.GetService<UpdateCheckService>()?.Dispose();
+            Services.GetService<GlobalHotkeyService>()?.Dispose();
+            Services.GetService<ReminderOrchestratorService>()?.Dispose();
+            Services.GetService<TrayIconService>()?.Dispose();
+            Services.GetService<NotificationService>()?.Dispose();
+            Services.GetService<PowerMonitorService>()?.Dispose();
+            Services.GetService<AiAssistantService>()?.Dispose();
+
+            IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
+            await scheduler.StopAsync();
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _host.StopAsync(cts.Token);
+
+            // Now no live DB connections remain — swap SQLite snapshot safely.
+            await database.RestoreFromSnapshotAsync(snapshotPath);
+
+            _host.Dispose();
+            _host = null;
+
+            ScheduleDelayedRelaunch();
+        }
+        finally
+        {
+            _mainWindow?.ForceClose();
+            Exit();
+        }
+    }
+
+    private static void ScheduleDelayedRelaunch()
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            {
+                return;
+            }
+
+            string extraArgs = Program.IsIsolatedDataDir && !string.IsNullOrWhiteSpace(Program.DataDirectory)
+                ? $" --data-dir \"{Program.DataDirectory}\""
+                : string.Empty;
+
+            // Wait ~2s for the current single-instance registration to release, then relaunch cleanly.
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c ping -n 3 127.0.0.1 >nul & start \"\" \"{exePath}\"{extraArgs}",
+                CreateNoWindow = true,
+                UseShellExecute = false
+            };
+            Process.Start(psi);
+        }
+        catch
+        {
+            // Non-fatal: user can launch manually if delayed spawn fails.
+        }
+    }
+
     internal static void HandleRedirectedActivation(AppActivationArguments e)
     {
         WriteStartupTrace("HandleRedirectedActivation received");
+        App? app = s_current;
+        if (app is not null &&
+            (DateTimeOffset.UtcNow - app._lastExternalActionHandledUtc).TotalMilliseconds < 1500)
+        {
+            WriteStartupTrace("HandleRedirectedActivation suppressed (recent external action already handled)");
+            return;
+        }
+
         HandleExternalWakeSignal();
     }
 
@@ -547,6 +799,13 @@ public partial class App : Application
         App? app = s_current;
         if (app?._host is null)
         {
+            return;
+        }
+
+        string? pendingAction = Program.ConsumePendingExternalAction();
+        if (!string.IsNullOrWhiteSpace(pendingAction))
+        {
+            app.DispatchExternalAction(pendingAction);
             return;
         }
 
@@ -601,6 +860,10 @@ public partial class App : Application
         builder.Services.AddSingleton<MdnsAdvertiserService>();
         builder.Services.AddSingleton<UdpDiscoveryService>();
         builder.Services.AddSingleton<TrayIconService>();
+        builder.Services.AddSingleton<TaskbarIntegrationService>();
+        builder.Services.AddSingleton<FloatingTimerManager>();
+        builder.Services.AddSingleton<BackupAndSnapshotService>();
+        builder.Services.AddSingleton<UpdateCheckService>();
 
         // M4 AI Natural Language & Voice services
         builder.Services.AddSingleton(sp => new AiSecretStore(sp.GetRequiredService<ISecretProtector>(), dataDir));

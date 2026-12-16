@@ -24,6 +24,7 @@ public sealed partial class TimerCard : UserControl
     public event EventHandler<ActiveTimerDisplayItem>? ExtendTenRequested;
     public event EventHandler<ActiveTimerDisplayItem>? CompleteRequested;
     public event EventHandler<ActiveTimerDisplayItem>? CancelRequested;
+    public event EventHandler<ActiveTimerDisplayItem>? FloatRequested;
 
     private ActiveTimerDisplayItem? _subscribedItem;
     private bool _breathingActive;
@@ -116,6 +117,7 @@ public sealed partial class TimerCard : UserControl
         AutomationProperties.SetName(Extend5Button, $"延长「{item.Title}」5 分钟");
         AutomationProperties.SetName(Extend10Button, $"延长「{item.Title}」10 分钟");
         AutomationProperties.SetName(DoneButton, $"完成计时「{item.Title}」");
+        AutomationProperties.SetName(FloatButton, $"悬浮显示计时「{item.Title}」");
         AutomationProperties.SetName(CancelButton, $"取消计时「{item.Title}」");
     }
 
@@ -146,5 +148,10 @@ public sealed partial class TimerCard : UserControl
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
         if (TimerItem is not null) CancelRequested?.Invoke(this, TimerItem);
+    }
+
+    private void Float_Click(object sender, RoutedEventArgs e)
+    {
+        if (TimerItem is not null) FloatRequested?.Invoke(this, TimerItem);
     }
 }

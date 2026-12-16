@@ -41,7 +41,7 @@ public sealed record TodayViewData(
 /// SQLite repository with atomic transactions, monotonic local_seq, canonical HLC stamping,
 /// deterministic recurrence window expansion, reminder state transitions, and M2 LWW sync merge.
 /// </summary>
-public sealed class TodoRepository
+public sealed partial class TodoRepository
 {
     private const long DayMs = 86_400_000L;
 
@@ -1688,6 +1688,8 @@ public sealed class TodoRepository
         string? tagId = null,
         string? searchQuery = null,
         bool includeArchived = false,
+        PlanSortOrder sortOrder = PlanSortOrder.NextReminder,
+        bool archivedOnly = false,
         CancellationToken cancellationToken = default)
     {
         return await _database.ExecuteReadAsync(async conn =>
@@ -1701,7 +1703,11 @@ public sealed class TodoRepository
                     // F-23 / N-28: Exclude ephemeral ad-hoc timer tasks from templates & All Tasks lists.
                     "NOT EXISTS (SELECT 1 FROM adhoc_timer_tasks a WHERE a.task_id = t.id)"
                 };
-                if (!includeArchived)
+                if (archivedOnly)
+                {
+                    conditions.Add("t.archived = 1");
+                }
+                else if (!includeArchived)
                 {
                     conditions.Add("t.archived = 0");
                 }
@@ -1725,12 +1731,30 @@ public sealed class TodoRepository
 
                 if (!string.IsNullOrWhiteSpace(searchQuery))
                 {
-                    // S-21: Escape SQL LIKE wildcards (\, %, _) with explicit ESCAPE '\'.
+                    // S-21 + F-08: Escape SQL LIKE wildcards (\, %, _) and search title, notes, subtasks (json_each), and tag names.
                     string escaped = searchQuery.Trim()
                         .Replace("\\", "\\\\", StringComparison.Ordinal)
                         .Replace("%", "\\%", StringComparison.Ordinal)
                         .Replace("_", "\\_", StringComparison.Ordinal);
-                    conditions.Add("(t.title LIKE $search ESCAPE '\\' OR t.notes LIKE $search ESCAPE '\\')");
+                    conditions.Add("""
+                        (
+                            t.title LIKE $search ESCAPE '\'
+                            OR t.notes LIKE $search ESCAPE '\'
+                            OR (
+                                json_valid(t.subtasks_json)
+                                AND EXISTS (
+                                    SELECT 1 FROM json_each(t.subtasks_json) je
+                                    WHERE json_extract(je.value, '$.title') LIKE $search ESCAPE '\'
+                                )
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM task_tags stt
+                                INNER JOIN tags sg ON sg.id = stt.tag_id
+                                WHERE stt.task_id = t.id AND stt.deleted = 0 AND sg.deleted = 0
+                                  AND sg.name LIKE $search ESCAPE '\'
+                            )
+                        )
+                        """);
                     cmd.Parameters.AddWithValue("$search", $"%{escaped}%");
                 }
 
@@ -1757,40 +1781,65 @@ public sealed class TodoRepository
             Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
             Dictionary<string, Occurrence> nextOccMap = await LoadNextActiveOccurrenceByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
 
-            // I-23 / N-48: Default sort by next reminder time (SnoozeUntilMs ?? ScheduledAtMs), undated/inbox after timed, archived last.
             var assembled = tasks.Select(t => new TaskWithTags(
                 t,
                 tagsMap.TryGetValue(t.Id, out List<TagItem>? list) ? list : [],
                 nextOccMap.TryGetValue(t.Id, out Occurrence? occ) ? occ : null)).ToList();
 
-            assembled.Sort((a, b) =>
-            {
-                int archCmp = a.Task.Archived.CompareTo(b.Task.Archived);
-                if (archCmp != 0)
-                {
-                    return archCmp;
-                }
-
-                long? timeA = GetEffectiveSortTimeMs(a);
-                long? timeB = GetEffectiveSortTimeMs(b);
-                if (timeA.HasValue && timeB.HasValue)
-                {
-                    int timeCmp = timeA.Value.CompareTo(timeB.Value);
-                    if (timeCmp != 0)
-                    {
-                        return timeCmp;
-                    }
-                }
-                else if (timeA.HasValue != timeB.HasValue)
-                {
-                    return timeA.HasValue ? -1 : 1;
-                }
-
-                return b.Task.UpdatedAtMs.CompareTo(a.Task.UpdatedAtMs);
-            });
+            SortTaskWithTags(assembled, sortOrder);
 
             return (IReadOnlyList<TaskWithTags>)assembled;
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void SortTaskWithTags(List<TaskWithTags> assembled, PlanSortOrder sortOrder)
+    {
+        assembled.Sort((a, b) =>
+        {
+            // F-07: Archived tasks ALWAYS sort last regardless of selected sort order.
+            int archCmp = a.Task.Archived.CompareTo(b.Task.Archived);
+            if (archCmp != 0)
+            {
+                return archCmp;
+            }
+
+            switch (sortOrder)
+            {
+                case PlanSortOrder.CreatedAt:
+                {
+                    int createdCmp = b.Task.CreatedAtMs.CompareTo(a.Task.CreatedAtMs);
+                    if (createdCmp != 0) return createdCmp;
+                    break;
+                }
+                case PlanSortOrder.Title:
+                {
+                    int titleCmp = StringComparer.CurrentCultureIgnoreCase.Compare(a.Task.Title, b.Task.Title);
+                    if (titleCmp != 0) return titleCmp;
+                    break;
+                }
+                case PlanSortOrder.TriggerType:
+                {
+                    int typeCmp = ((int)a.Task.TriggerType).CompareTo((int)b.Task.TriggerType);
+                    if (typeCmp != 0) return typeCmp;
+                    break;
+                }
+            }
+
+            // Default / tie-breaker: next reminder time (SnoozeUntilMs ?? ScheduledAtMs), undated after timed.
+            long? timeA = GetEffectiveSortTimeMs(a);
+            long? timeB = GetEffectiveSortTimeMs(b);
+            if (timeA.HasValue && timeB.HasValue)
+            {
+                int timeCmp = timeA.Value.CompareTo(timeB.Value);
+                if (timeCmp != 0) return timeCmp;
+            }
+            else if (timeA.HasValue != timeB.HasValue)
+            {
+                return timeA.HasValue ? -1 : 1;
+            }
+
+            return b.Task.UpdatedAtMs.CompareTo(a.Task.UpdatedAtMs);
+        });
     }
 
     private static long? GetEffectiveSortTimeMs(TaskWithTags item)

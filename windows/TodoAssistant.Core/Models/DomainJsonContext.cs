@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using TodoAssistant.Core.Recurrence;
 
 namespace TodoAssistant.Core.Models;
 
@@ -26,6 +27,8 @@ internal sealed class HolidaysJsonDocument
 [JsonSerializable(typeof(NagPolicy))]
 [JsonSerializable(typeof(List<int>))]
 [JsonSerializable(typeof(List<SubtaskItem>))]
+[JsonSerializable(typeof(QuietHoursWindow))]
+[JsonSerializable(typeof(List<QuietHoursWindow>))]
 [JsonSerializable(typeof(HolidaysJsonDocument))]
 [JsonSerializable(typeof(Dictionary<string, object>))]
 [JsonSerializable(typeof(ActionLogPayload))]

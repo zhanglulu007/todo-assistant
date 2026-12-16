@@ -244,6 +244,7 @@
                                     ExtendFiveRequested="TimerCard_ExtendFiveRequested"
                                     ExtendTenRequested="TimerCard_ExtendTenRequested"
                                     CompleteRequested="TimerCard_CompleteRequested"
+                                    FloatRequested="TimerCard_FloatRequested"
                                     CancelRequested="TimerCard_CancelRequested" />
                             </DataTemplate>
                         </ItemsRepeater.ItemTemplate>
@@ -293,6 +294,7 @@
                                         EditRequested="TaskRow_EditRequested"
                                         SkipRequested="TaskRow_SkipRequested"
                                         SnoozeRequested="TaskRow_SnoozeRequested"
+                                        RescheduleRequested="TaskRow_RescheduleRequested"
                                         ArchiveToggleRequested="TaskRow_ArchiveToggleRequested"
                                         DeleteRequested="TaskRow_DeleteRequested"
                                         SubtaskToggled="TaskRow_SubtaskToggled"
@@ -399,6 +401,7 @@
                                     RowDoubleClicked="TaskRow_RowDoubleClicked"
                                     EditRequested="TaskRow_EditRequested"
                                     ScheduleInboxRequested="TaskRow_ScheduleInboxRequested"
+                                    RescheduleRequested="TaskRow_RescheduleRequested"
                                     ArchiveToggleRequested="TaskRow_ArchiveToggleRequested"
                                     DeleteRequested="TaskRow_DeleteRequested"
                                     SubtaskToggled="TaskRow_SubtaskToggled"

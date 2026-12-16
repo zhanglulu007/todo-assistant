@@ -743,8 +743,51 @@ public sealed class ReminderOrchestratorCore : IDisposable
                     await _logEventAsync("notification", "occ_snooze60", $"通过通知推迟 1 小时 ({sourceTag})", occurrenceId, null).ConfigureAwait(false);
                     if (isColdStart && updated.State is not (OccurrenceState.Done or OccurrenceState.Skipped))
                     {
-                        DateTimeOffset untilLocal = DateTimeOffset.FromUnixTimeMilliseconds(untilMs).ToLocalTime();
-                        await _notifications.SendActionConfirmationToastAsync("已推迟待办", $"「{taskTitle}」已推迟至 {untilLocal:HH:mm}").ConfigureAwait(false);
+                        await _notifications.SendActionConfirmationToastAsync("已推迟待办", $"「{taskTitle}」已推迟至 {RelativeTimeFormatter.FormatClockTime(untilMs)}").ConfigureAwait(false);
+                    }
+
+                    return false;
+                }
+
+                case "occ_snooze_tonight":
+                {
+                    long nowMs = _clock.UtcNow.ToUnixTimeMilliseconds();
+                    string localTz = _timezoneProvider();
+                    long untilMs = ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, localTz);
+                    Occurrence updated = await _repository.SnoozeOccurrenceAsync(occurrenceId, untilMs, nowMs: nowMs).ConfigureAwait(false);
+                    await _logEventAsync("notification", "occ_snooze_tonight", $"通过通知推迟至今晚 ({sourceTag})", occurrenceId, null).ConfigureAwait(false);
+                    if (isColdStart && updated.State is not (OccurrenceState.Done or OccurrenceState.Skipped))
+                    {
+                        await _notifications.SendActionConfirmationToastAsync("已推迟待办", $"「{taskTitle}」已推迟至 {RelativeTimeFormatter.FormatRelativeDateTime(untilMs)}").ConfigureAwait(false);
+                    }
+
+                    return false;
+                }
+
+                case "occ_extend5":
+                case "occ_extend10":
+                {
+                    int extendMin = string.Equals(action, "occ_extend5", StringComparison.OrdinalIgnoreCase) ? 5 : 10;
+                    long nowMs = _clock.UtcNow.ToUnixTimeMilliseconds();
+                    Occurrence updated = await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, extendMin, nowMs: nowMs).ConfigureAwait(false);
+                    await _logEventAsync("notification", action, $"通过通知延长计时 {extendMin} 分钟 ({sourceTag})", occurrenceId, null).ConfigureAwait(false);
+                    if (isColdStart && updated.State is not (OccurrenceState.Done or OccurrenceState.Skipped))
+                    {
+                        long targetMs = updated.SnoozeUntilMs ?? updated.ScheduledAtMs ?? (nowMs + extendMin * 60_000L);
+                        await _notifications.SendActionConfirmationToastAsync("已延长计时", $"「{taskTitle}」已延长 {extendMin} 分钟至 {RelativeTimeFormatter.FormatClockTime(targetMs)}").ConfigureAwait(false);
+                    }
+
+                    return false;
+                }
+
+                case "occ_skip":
+                {
+                    _scheduler.Cancel(ToSchedulerId(occurrenceId));
+                    await _repository.MarkSkippedAsync(occurrenceId, nowMs: _clock.UtcNow.ToUnixTimeMilliseconds()).ConfigureAwait(false);
+                    await _logEventAsync("notification", "occ_skip", $"通过通知跳过本次待办 ({sourceTag})", occurrenceId, null).ConfigureAwait(false);
+                    if (isColdStart)
+                    {
+                        await _notifications.SendActionConfirmationToastAsync("已跳过待办", $"已跳过「{taskTitle}」本次提醒").ConfigureAwait(false);
                     }
 
                     return false;

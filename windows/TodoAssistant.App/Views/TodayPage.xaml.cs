@@ -158,7 +158,15 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             return;
         }
 
-        ToastWarningInfoBar.IsOpen = !_notifications.IsSystemNotificationsEnabled;
+        if (!_notifications.IsSystemNotificationsEnabled)
+        {
+            ToastWarningInfoBar.Message = $"当前状态：{_notifications.CurrentNotificationSettingDescription}。提醒可能无法按时弹出，建议前往 Windows 通知设置开启。";
+            ToastWarningInfoBar.IsOpen = true;
+        }
+        else
+        {
+            ToastWarningInfoBar.IsOpen = false;
+        }
     }
 
     private void ToastWarningInfoBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
@@ -603,6 +611,11 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             e.Handled = true;
             UiSafe.Run(() => ViewModel.SnoozeAsync(selected.AllOccurrenceIds, "tonight"), "推迟到今晚");
         }
+        else if (e.Key == VirtualKey.R && !selected.IsCompleted)
+        {
+            e.Handled = true;
+            OpenRescheduleForItem(PageRootGrid, selected.Task, selected.Occurrence);
+        }
         else if (e.Key == VirtualKey.Delete)
         {
             e.Handled = true;
@@ -794,6 +807,52 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
     private void TaskRow_SnoozeRequested(object? sender, TaskRowSnoozeArgs e) =>
         UiSafe.Run(() => ViewModel.SnoozeAsync(e.Target.AllOccurrenceIds, e.PresetKey, e.Minutes), "推迟提醒");
 
+    private void TaskRow_RescheduleRequested(object? sender, TaskRowActionArgs e) =>
+        OpenRescheduleForItem(e.Anchor, e.Task, e.Occurrence);
+
+    private void OpenRescheduleForItem(FrameworkElement anchor, TaskItem task, Occurrence? occurrence)
+    {
+        if (task.TriggerType == TriggerType.Inbox)
+        {
+            RescheduleFlyoutHelper.ShowScheduleInboxFlyout(anchor, task, async targetMs =>
+            {
+                await ViewModel.ScheduleInboxAsync(task.Id, task.Title, targetMs);
+            });
+            return;
+        }
+
+        if (occurrence is null) return;
+        RescheduleFlyoutHelper.ShowRescheduleFlyout(anchor, task, occurrence, async (targetMs, alsoUpdateTask) =>
+        {
+            OccurrenceState prevState = occurrence.State;
+            long? prevSnooze = occurrence.SnoozeUntilMs;
+            long? prevNext = occurrence.NextFireAtMs;
+            int prevNag = occurrence.NagCount;
+            long? prevDue = task.DueAtMs;
+
+            await _repository.RescheduleOccurrenceAsync(occurrence.Id, targetMs, alsoUpdateTask);
+            MainWindow.ShowUndoBanner(
+                ActionCopyCatalog.FormatSnoozedTo(targetMs),
+                async () =>
+                {
+                    if (alsoUpdateTask && prevDue.HasValue)
+                    {
+                        TaskItem? cur = await _repository.GetTaskByIdAsync(task.Id);
+                        if (cur is not null)
+                        {
+                            cur.DueAtMs = prevDue;
+                            await _repository.UpdateTaskAsync(cur, tagIds: null);
+                        }
+                    }
+                    else
+                    {
+                        await _repository.RestoreSnoozeStateAsync(occurrence.Id, prevState, prevSnooze, prevNext, prevNag);
+                    }
+                });
+            await ViewModel.LoadAsync();
+        });
+    }
+
     private void TaskRow_ScheduleInboxRequested(object? sender, TaskRowSnoozeArgs e)
     {
         if (e.ExplicitTargetMs.HasValue)
@@ -846,8 +905,11 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
     private void TimerCard_CancelRequested(object? sender, ActiveTimerDisplayItem item) =>
         UiSafe.Run(() => ViewModel.CancelTimerAsync(item.OccurrenceId, item.Title), "取消计时");
 
+    private void TimerCard_FloatRequested(object? sender, ActiveTimerDisplayItem item) =>
+        App.Services.GetRequiredService<FloatingTimerManager>().ShowForTimer(item);
+
     private void ViewAllInbox_Click(object sender, RoutedEventArgs e) =>
-        App.MainWindowInstance?.NavigateToPlanWithFilter(triggerType: TriggerType.Inbox);
+        App.MainWindowInstance?.NavigateToPlanSegment(PlanSegment.Inbox);
 
     private void ViewPlan_Click(object sender, RoutedEventArgs e) =>
         App.MainWindowInstance?.NavigateToTag("plan");

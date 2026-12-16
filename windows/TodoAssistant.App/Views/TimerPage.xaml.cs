@@ -248,6 +248,27 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         edit.Click += (_, _) => UiSafe.Run(() => OpenEditTemplateAsync(item), "编辑计时模板");
         menu.Items.Add(edit);
 
+        var emojiItem = new MenuFlyoutItem { Text = "更改图标（Emoji）…", Icon = new FontIcon { Glyph = "\uE76E" } };
+        emojiItem.Click += (_, _) => ShowEmojiPickerFlyout(anchor, item);
+        menu.Items.Add(emojiItem);
+
+        var dup = new MenuFlyoutItem { Text = "复制模板", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        dup.Click += (_, _) => UiSafe.Run(() => ViewModel.DuplicateTemplateAsync(item.TaskId), "复制计时模板");
+        menu.Items.Add(dup);
+
+        int idx = ViewModel.Templates.IndexOf(item);
+        if (ViewModel.Templates.Count > 1 && idx >= 0)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var movePrev = new MenuFlyoutItem { Text = "前移", Icon = new FontIcon { Glyph = "\uE76B" }, IsEnabled = idx > 0 };
+            movePrev.Click += (_, _) => UiSafe.Run(() => ViewModel.MoveTemplateAsync(item.TaskId, -1), "前移模板");
+            menu.Items.Add(movePrev);
+
+            var moveNext = new MenuFlyoutItem { Text = "后移", Icon = new FontIcon { Glyph = "\uE76C" }, IsEnabled = idx < ViewModel.Templates.Count - 1 };
+            moveNext.Click += (_, _) => UiSafe.Run(() => ViewModel.MoveTemplateAsync(item.TaskId, 1), "后移模板");
+            menu.Items.Add(moveNext);
+        }
+
         menu.Items.Add(new MenuFlyoutSeparator());
 
         var del = new MenuFlyoutItem
@@ -283,8 +304,62 @@ public sealed partial class TimerPage : Page, IRefreshablePage
     private void TimerCard_CompleteRequested(object? sender, ActiveTimerDisplayItem item) =>
         UiSafe.Run(() => UiSafe.RunOnceAsync($"done:{item.OccurrenceId}", () => ViewModel.CompleteTimerAsync(item.OccurrenceId, item.Title), "完成计时"), "完成计时");
 
+    private void ShowEmojiPickerFlyout(FrameworkElement anchor, TaskListDisplayItem item)
+    {
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+        var root = new StackPanel { Spacing = 8, Width = 240 };
+        root.Children.Add(new TextBlock
+        {
+            Text = $"选择「{item.Title}」图标",
+            Style = Application.Current.Resources["CaptionTextStyle"] as Style
+        });
+
+        var wrap = new FlowWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
+        foreach (string emoji in TimerEmojiGuesser.CandidateEmojis)
+        {
+            string captured = emoji;
+            var btn = new Button
+            {
+                Content = captured,
+                Width = 36,
+                Height = 36,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Style = Application.Current.Resources["IosChipButtonStyle"] as Style
+            };
+            AutomationProperties.SetName(btn, $"选择图标 {captured}");
+            btn.Click += (_, _) =>
+            {
+                flyout.Hide();
+                UiSafe.Run(() => ViewModel.SetTemplateEmojiAsync(item.TaskId, captured), "设置模板图标");
+            };
+            wrap.Children.Add(btn);
+        }
+
+        var autoBtn = new Button
+        {
+            Content = $"按标题自动猜测（{TimerEmojiGuesser.Guess(item.Title)}）",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Style = Application.Current.Resources["IosChipButtonStyle"] as Style
+        };
+        AutomationProperties.SetName(autoBtn, "恢复按标题自动猜测图标");
+        autoBtn.Click += (_, _) =>
+        {
+            flyout.Hide();
+            UiSafe.Run(() => ViewModel.SetTemplateEmojiAsync(item.TaskId, null), "重置模板图标");
+        };
+
+        root.Children.Add(wrap);
+        root.Children.Add(autoBtn);
+        flyout.Content = root;
+        flyout.ShowAt(anchor);
+    }
+
     private void TimerCard_CancelRequested(object? sender, ActiveTimerDisplayItem item) =>
         UiSafe.Run(() => ViewModel.CancelTimerAsync(item.OccurrenceId, item.Title), "取消计时");
+
+    private void TimerCard_FloatRequested(object? sender, ActiveTimerDisplayItem item) =>
+        App.Services.GetRequiredService<FloatingTimerManager>().ShowForTimer(item);
 
     // =========================================================================
     // Quick Ad-hoc Launch & Custom Minutes Flyout

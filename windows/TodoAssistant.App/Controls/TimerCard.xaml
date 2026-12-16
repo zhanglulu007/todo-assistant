@@ -98,6 +98,13 @@
                         Style="{StaticResource AccentButtonStyle}"
                         Click="Done_Click" />
                     <Button
+                        x:Name="FloatButton"
+                        Style="{StaticResource IosSubtleIconButtonStyle}"
+                        ToolTipService.ToolTip="悬浮小窗"
+                        Click="Float_Click">
+                        <FontIcon Glyph="&#xE8A7;" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" />
+                    </Button>
+                    <Button
                         x:Name="CancelButton"
                         Style="{StaticResource IosSubtleIconButtonStyle}"
                         ToolTipService.ToolTip="取消计时"

@@ -41,6 +41,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
             <!-- Draggable Left Title Area -->
@@ -62,9 +63,24 @@
                 </StackPanel>
             </Grid>
 
+            <!-- F-08: TitleBar Global Search Box (Top 8 grouped suggestions, Enter -> Plan All) -->
+            <AutoSuggestBox
+                x:Name="GlobalSearchBox"
+                Grid.Column="1"
+                Width="248"
+                VerticalAlignment="Center"
+                Margin="0,0,10,0"
+                PlaceholderText="全局搜索待办… (Ctrl+F)"
+                QueryIcon="Find"
+                CornerRadius="8"
+                AutomationProperties.Name="全局搜索待办"
+                TextChanged="GlobalSearchBox_TextChanged"
+                SuggestionChosen="GlobalSearchBox_SuggestionChosen"
+                QuerySubmitted="GlobalSearchBox_QuerySubmitted" />
+
             <!-- Unified Global Action Cluster (I-02: Single New + QuickAdd entry) -->
             <StackPanel
-                Grid.Column="1"
+                Grid.Column="2"
                 Orientation="Horizontal"
                 Spacing="8"
                 VerticalAlignment="Center"
@@ -104,7 +120,7 @@
             </StackPanel>
 
             <!-- Dynamic Spacer Matching System Caption Buttons RightInset -->
-            <Border x:Name="TitleBarRightSpacer" Grid.Column="2" Width="138" />
+            <Border x:Name="TitleBarRightSpacer" Grid.Column="3" Width="138" />
         </Grid>
 
         <!-- Main Navigation Shell (I-01: 今天 / 计划 / 计时 / 助手 ‖ 设置) -->

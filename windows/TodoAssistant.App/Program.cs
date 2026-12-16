@@ -22,8 +22,10 @@ public static class Program
     internal static bool StartedFromToast { get; private set; }
     internal static bool DisableTray { get; private set; }
     internal static string? DataDirectory { get; private set; }
+    internal static string? InitialAction { get; private set; }
     internal static bool IsIsolatedDataDir => !string.IsNullOrWhiteSpace(DataDirectory);
     internal static string EffectiveDataDirectory => DataDirectory ?? AppPaths.DefaultDataDirectory;
+    internal static string PendingActionFilePath => Path.Combine(EffectiveDataDirectory, ".pending-action");
     internal static string SingleInstanceKey { get; private set; } = DefaultSingleInstanceKey;
     internal static string WakeEventName { get; private set; } = DefaultWakeEventName;
     internal static AppActivationArguments? InitialActivationArgs { get; private set; }
@@ -58,6 +60,7 @@ public static class Program
             string.Equals(a, ToastComActivator.ToastActivatedArg, StringComparison.OrdinalIgnoreCase));
         DisableTray = args.Any(a =>
             string.Equals(a, "--no-tray", StringComparison.OrdinalIgnoreCase));
+        InitialAction = ParseActionArgument(args);
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
 
@@ -77,6 +80,12 @@ public static class Program
             // Grant foreground rights and signal the named Win32 wake event (reliable even under EnableLUA=0 / elevated).
             try
             {
+                if (!string.IsNullOrWhiteSpace(InitialAction))
+                {
+                    Directory.CreateDirectory(EffectiveDataDirectory);
+                    File.WriteAllText(PendingActionFilePath, InitialAction);
+                }
+
                 AllowSetForegroundWindow(AsfwAny);
                 if (EventWaitHandle.TryOpenExisting(WakeEventName, out EventWaitHandle? wake))
                 {
@@ -190,6 +199,53 @@ public static class Program
     private static void OnMainInstanceActivated(object? sender, AppActivationArguments e)
     {
         App.HandleRedirectedActivation(e);
+    }
+
+    internal static string? ConsumePendingExternalAction()
+    {
+        try
+        {
+            if (File.Exists(PendingActionFilePath))
+            {
+                string content = File.ReadAllText(PendingActionFilePath).Trim();
+                File.Delete(PendingActionFilePath);
+                if (!string.IsNullOrWhiteSpace(content))
+                {
+                    return content;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore race if file already consumed.
+        }
+
+        return null;
+    }
+
+    private static string? ParseActionArgument(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (string.Equals(arg, "--action", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    return args[i + 1].Trim().Trim('"');
+                }
+            }
+            else if (arg.StartsWith("--action=", StringComparison.OrdinalIgnoreCase))
+            {
+                string value = arg["--action=".Length..].Trim().Trim('"');
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static string? ParseDataDirectory(string[] args)
