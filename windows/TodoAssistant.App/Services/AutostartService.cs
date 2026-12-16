@@ -2,24 +2,57 @@ using Microsoft.Win32;
 
 namespace TodoAssistant.App.Services;
 
+public enum AutostartState
+{
+    Disabled,
+    Enabled,
+    DisabledBySystem
+}
+
+/// <summary>
+/// S-36: Manages HKCU Run autostart AND detects when Windows Task Manager / Settings
+/// has disabled the startup entry via Explorer\StartupApproved\Run.
+/// </summary>
 public sealed class AutostartService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupApprovedRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string ValueName = "TodoAssistant";
 
-    public bool IsEnabled()
+    public AutostartState GetState()
     {
         try
         {
-            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-            string? value = key?.GetValue(ValueName) as string;
-            return !string.IsNullOrWhiteSpace(value);
+            using RegistryKey? runKey = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+            string? value = runKey?.GetValue(ValueName) as string;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return AutostartState.Disabled;
+            }
+
+            // S-36: Check Explorer\StartupApproved\Run binary flag.
+            // Leading byte 0x02 or 0x06 indicates Enabled; odd bytes (e.g. 0x03, 0x07) indicate Disabled by user in Task Manager / Settings.
+            using RegistryKey? approvedKey = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKeyPath, writable: false);
+            if (approvedKey?.GetValue(ValueName) is byte[] bytes && bytes.Length > 0)
+            {
+                byte statusByte = bytes[0];
+                if (statusByte != 0x02 && statusByte != 0x06)
+                {
+                    return AutostartState.DisabledBySystem;
+                }
+            }
+
+            return AutostartState.Enabled;
         }
         catch
         {
-            return false;
+            return AutostartState.Disabled;
         }
     }
+
+    public bool IsEnabled() => GetState() == AutostartState.Enabled;
+
+    public bool IsDisabledBySystem() => GetState() == AutostartState.DisabledBySystem;
 
     public string? GetCurrentCommand()
     {
@@ -47,10 +80,6 @@ public sealed class AutostartService
         }
     }
 
-    /// <summary>
-    /// Ensures an enabled autostart entry always tracks the current executable path
-    /// (for example when upgrading from a Debug build or relocating the installed release folder).
-    /// </summary>
     public bool RefreshPathIfEnabled()
     {
         try

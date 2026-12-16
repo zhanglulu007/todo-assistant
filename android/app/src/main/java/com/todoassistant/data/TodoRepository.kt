@@ -1339,7 +1339,7 @@ class TodoRepository @Inject constructor(
                             } else {
                                 due
                             }
-                            if (existingOcc == null || (existingOcc.deleted && existingOcc.state == OccurrenceState.PENDING.wireName)) {
+                            if (existingOcc == null || existingOcc.deleted) {
                                 val (oHlc, _) = stampHlcInTx(nowMs)
                                 val oSeq = nextSeqInTx()
                                 occurrenceDao.upsert(
@@ -1363,7 +1363,7 @@ class TodoRepository @Inject constructor(
                     TriggerType.INBOX -> {
                         val occId = RecurrenceEngine.makeOccurrenceId(taskId, TriggerType.INBOX, null)
                         val existingOcc = occurrenceDao.getById(occId)
-                        if (existingOcc == null || (existingOcc.deleted && existingOcc.state == OccurrenceState.PENDING.wireName)) {
+                        if (existingOcc == null || existingOcc.deleted) {
                             val (oHlc, _) = stampHlcInTx(nowMs)
                             val oSeq = nextSeqInTx()
                             occurrenceDao.upsert(
@@ -1390,7 +1390,7 @@ class TodoRepository @Inject constructor(
                             val nextMs = resolveFutureIntervalDueMs(updated, nowMs)
                             val occId = RecurrenceEngine.makeOccurrenceId(taskId, TriggerType.INTERVAL, nextMs)
                             val existingOcc = occurrenceDao.getById(occId)
-                            if (existingOcc == null || (existingOcc.deleted && existingOcc.state == OccurrenceState.PENDING.wireName)) {
+                            if (existingOcc == null || existingOcc.deleted) {
                                 val (oHlc, _) = stampHlcInTx(nowMs)
                                 val oSeq = nextSeqInTx()
                                 occurrenceDao.upsert(
@@ -1413,6 +1413,7 @@ class TodoRepository @Inject constructor(
                     }
                     TriggerType.RRULE, TriggerType.LUNAR, TriggerType.WORKDAY -> {
                         // E-01: Never generate past occurrences when editing recurring schedules!
+                        // S-03: Resurrect tombstoned future occurrences matching the updated rule.
                         expandTaskOccurrencesInTx(
                             task = updated,
                             windowStartMs = nowMs,
@@ -1420,6 +1421,7 @@ class TodoRepository @Inject constructor(
                             nowMs = nowMs,
                             holidays = holidays,
                             minScheduledMs = nowMs,
+                            resurrectTombstones = true,
                         )
                     }
                     TriggerType.TIMER -> Unit
@@ -3030,6 +3032,7 @@ class TodoRepository @Inject constructor(
         nowMs: Long,
         holidays: com.todoassistant.domain.HolidayCalendar,
         minScheduledMs: Long? = null,
+        resurrectTombstones: Boolean = false,
     ): Int {
         var inserted = 0
         when (task.triggerType) {
@@ -3163,25 +3166,35 @@ class TodoRepository @Inject constructor(
                 for (ts in timestamps) {
                     if (minScheduledMs != null && ts < minScheduledMs) continue
                     val occId = RecurrenceEngine.makeOccurrenceId(task.id, task.triggerType, ts)
-                    if (!occurrenceDao.exists(occId)) {
+                    val existingOcc = if (resurrectTombstones) occurrenceDao.getById(occId) else null
+                    val shouldInsert = if (resurrectTombstones) {
+                        existingOcc == null || existingOcc.deleted
+                    } else {
+                        !occurrenceDao.exists(occId)
+                    }
+                    if (shouldInsert) {
                         val (hlc, _) = stampHlcInTx(nowMs)
                         val seq = nextSeqInTx()
-                        val rowId = occurrenceDao.insertIgnore(
-                            OccurrenceEntity.fromDomain(
-                                Occurrence(
-                                    id = occId,
-                                    taskId = task.id,
-                                    scheduledAtMs = ts,
-                                    state = OccurrenceState.PENDING,
-                                    nextFireAtMs = ts,
-                                    updatedAtMs = nowMs,
-                                    hlc = hlc,
-                                    deleted = false,
-                                    localSeq = seq,
-                                ),
+                        val entity = OccurrenceEntity.fromDomain(
+                            Occurrence(
+                                id = occId,
+                                taskId = task.id,
+                                scheduledAtMs = ts,
+                                state = OccurrenceState.PENDING,
+                                nextFireAtMs = ts,
+                                updatedAtMs = nowMs,
+                                hlc = hlc,
+                                deleted = false,
+                                localSeq = seq,
                             ),
                         )
-                        if (rowId != -1L) inserted += 1
+                        if (existingOcc != null && existingOcc.deleted) {
+                            occurrenceDao.upsert(entity)
+                            inserted += 1
+                        } else {
+                            val rowId = occurrenceDao.insertIgnore(entity)
+                            if (rowId != -1L) inserted += 1
+                        }
                     }
                 }
             }

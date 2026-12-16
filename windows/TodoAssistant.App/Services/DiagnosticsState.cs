@@ -1,13 +1,15 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Reflection;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Dispatching;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Diagnostics;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Services;
 
-public sealed partial class DiagnosticsState : ObservableObject
+public sealed partial class DiagnosticsState : ObservableObject, IUiDispatcher
 {
     private const int MaxInMemoryLogs = 250;
     private DispatcherQueue? _dispatcherQueue;
@@ -113,9 +115,18 @@ public sealed partial class DiagnosticsState : ObservableObject
         LanAddressesSummary = "正在检测...";
     }
 
+    public bool HasThreadAccess => _dispatcherQueue is null || _dispatcherQueue.HasThreadAccess;
+
     public void AttachDispatcher(DispatcherQueue dispatcherQueue)
     {
         _dispatcherQueue = dispatcherQueue;
+    }
+
+    [Conditional("DEBUG")]
+    public void AssertUiThread()
+    {
+        DispatcherQueue? queue = _dispatcherQueue;
+        Debug.Assert(queue is null || queue.HasThreadAccess, "UI-bound state mutated off the WinUI dispatcher thread.");
     }
 
     public void RunOnUi(Action action)
@@ -128,6 +139,38 @@ public sealed partial class DiagnosticsState : ObservableObject
         }
 
         queue.TryEnqueue(() => action());
+    }
+
+    public Task RunOnUiAsync(Func<Task> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        DispatcherQueue? queue = _dispatcherQueue;
+        if (queue is null || queue.HasThreadAccess)
+        {
+            return action();
+        }
+
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool enqueued = queue.TryEnqueue(async () =>
+        {
+            try
+            {
+                await action();
+                tcs.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+
+        if (!enqueued)
+        {
+            tcs.TrySetCanceled();
+        }
+
+        return tcs.Task;
     }
 
     public void AddHttpRequest(HttpRequestLogEntry entry)
@@ -204,6 +247,6 @@ public sealed partial class DiagnosticsState : ObservableObject
         }
 
         Version? version = assembly.GetName().Version;
-        return version is null ? "v1.5.0" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+        return version is null ? "v1.5.2" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
     }
 }

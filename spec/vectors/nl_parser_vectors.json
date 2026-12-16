@@ -368,6 +368,81 @@
           "taskTitleHint": "洗衣服"
         }
       ]
+    },
+    {
+      "id": "snooze_tomorrow_evening_with_clock",
+      "input": "把倒垃圾推到明晚8点",
+      "expectedOperations": [
+        {
+          "kind": "snooze_occurrence",
+          "taskTitleHint": "倒垃圾",
+          "snoozeUntilIso": "2026-11-30T20:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "snooze_tomorrow_evening_default",
+      "input": "把倒垃圾推到明晚",
+      "expectedOperations": [
+        {
+          "kind": "snooze_occurrence",
+          "taskTitleHint": "倒垃圾",
+          "snoozeUntilIso": "2026-11-30T20:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "create_mid_sentence_search_not_query",
+      "input": "明天下午3点搜索资料",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "搜索资料",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-30T15:00:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "lunar_day_twenty_five",
+      "input": "农历腊月二十五扫房子",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "扫房子",
+          "triggerType": "lunar",
+          "lunarMonth": 12,
+          "lunarDay": 25,
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "once_clock_with_zero_minute",
+      "input": "明天早上8点零5分出门",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "出门",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-30T08:05:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
+    },
+    {
+      "id": "once_relative_single_char_min",
+      "input": "10分后关火",
+      "expectedOperations": [
+        {
+          "kind": "create_task",
+          "title": "关火",
+          "triggerType": "once",
+          "dueAtIso": "2026-11-29T10:10:00+08:00",
+          "ackMode": "notify"
+        }
+      ]
     }
   ],
   "toolCallNormalizationCases": [

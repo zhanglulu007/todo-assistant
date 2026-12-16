@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="ThemeProbe.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="RootGrid">
+        <NavigationView x:Name="NavView" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left">
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="Probe" IsSelected="True" />
+            </NavigationView.MenuItems>
+            <Grid x:Name="ContentHost" Background="{ThemeResource AppCanvasBrush}" Padding="24">
+                <StackPanel Spacing="16" MaxWidth="540" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Button x:Name="AccentBtn" Content="Accent Button" Style="{StaticResource AccentButtonStyle}" />
+                        <ToggleButton x:Name="ChipBtn" Content="Checked Chip" IsChecked="True" />
+                        <ToggleSwitch x:Name="SwitchCtrl" IsOn="True" OffContent="Off" OnContent="On" />
+                    </StackPanel>
+                    <Border Background="{ThemeResource CardSurfaceBrush}" CornerRadius="12" Padding="16">
+                        <StackPanel Spacing="12">
+                            <TextBox x:Name="InputBox" Text="Focused input box" BorderThickness="1.5" />
+                            <InfoBar x:Name="SuccessBar" IsOpen="True" Severity="Success" Title="Success" Message="Theme override check" IsClosable="False" />
+                            <Button x:Name="DialogBtn" Content="Open ContentDialog" Click="OnOpenDialog" />
+                            <Button x:Name="ToggleThemeBtn" Content="Switch Light / Dark" Click="OnToggleTheme" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

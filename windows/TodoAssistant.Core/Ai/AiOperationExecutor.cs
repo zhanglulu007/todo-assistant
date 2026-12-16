@@ -359,8 +359,7 @@ public sealed class AiOperationExecutor
                 }
                 case "tomorrow_morning":
                 {
-                    DateOnly localToday = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(nowMs, tz).DateTime);
-                    long tomorrowMs = TimeZoneHelper.LocalDateTimeToUtcMs(localToday.AddDays(1), 9 * 60, tz);
+                    long tomorrowMs = ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tzId);
                     updated = await _repository.SnoozeOccurrenceAsync(target.Occurrence.Id, tomorrowMs, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
                 }
@@ -440,8 +439,16 @@ public sealed class AiOperationExecutor
             createdNewTemplate = true;
         }
 
-        Occurrence occ = await _repository.StartTimerAsync(template.Id, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
-        int mins = Math.Max(1, template.TimerMinutes ?? 1);
+        // S-33: If user explicitly spoke a duration on an existing template, honor it for this run without modifying the template.
+        int? overrideMinutes = !createdNewTemplate && op.TimerMinutes is > 0
+            ? op.TimerMinutes.Value
+            : null;
+        Occurrence occ = await _repository.StartTimerAsync(
+            template.Id,
+            nowMs: nowMs,
+            overrideMinutes: overrideMinutes,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        int mins = Math.Max(1, overrideMinutes ?? template.TimerMinutes ?? 1);
         string suffix = createdNewTemplate ? "（已自动创建计时模板）" : string.Empty;
 
         return new AiExecutionItemResult(

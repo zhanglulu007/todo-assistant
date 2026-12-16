@@ -652,13 +652,22 @@ public static partial class OfflineNaturalLanguageParser
                     targetDate = wdDate;
                 }
 
-                if (!hasExplicitPeriod && after.Contains("今晚", StringComparison.Ordinal) && clockMinutes < 12 * 60 && clockMinutes >= 60)
+                if (!hasExplicitPeriod &&
+                    (after.Contains("今晚", StringComparison.Ordinal) ||
+                     after.Contains("明晚", StringComparison.Ordinal) ||
+                     after.Contains("明天晚上", StringComparison.Ordinal)) &&
+                    clockMinutes < 12 * 60 && clockMinutes >= 60)
                 {
                     clockMinutes += 12 * 60;
                 }
 
                 _ = periodWord;
                 long targetMs = TimeZoneHelper.LocalDateTimeToUtcMs(targetDate, clockMinutes, tz);
+                snoozeUntilIso = FormatIso(targetMs, tz);
+            }
+            else if (after.Contains("明晚", StringComparison.Ordinal) || after.Contains("明天晚上", StringComparison.Ordinal))
+            {
+                long targetMs = TimeZoneHelper.LocalDateTimeToUtcMs(localToday.AddDays(1), 20 * 60, tz);
                 snoozeUntilIso = FormatIso(targetMs, tz);
             }
             else if (after.Contains("今晚", StringComparison.Ordinal))
@@ -1636,6 +1645,11 @@ public static partial class OfflineNaturalLanguageParser
         }
 
         string s = token.Trim();
+        while (s.Length > 1 && (s[0] == '零' || s[0] == '〇'))
+        {
+            s = s[1..];
+        }
+
         if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int arabic))
         {
             return arabic;
@@ -2090,10 +2104,10 @@ public static partial class OfflineNaturalLanguageParser
     [GeneratedRegex(@"^[\s，,;；、和与并要需的]+$")]
     private static partial Regex ModifierConnectorTrimRegex();
 
-    [GeneratedRegex(@"(?:今天有什么|今日待办|有哪些待办|有什么待办|查看.*(?:待办|任务|提醒|逾期|错过|计时)|(?:^|帮我|请)?(?:搜索|找一下).+)")]
+    [GeneratedRegex(@"(?:今天有什么|今日待办|有哪些待办|有什么待办|查看.*(?:待办|任务|提醒|逾期|错过|计时)|^(?:帮我|请)?(?:搜索|找一下|查一下)\s*.+)")]
     private static partial Regex QueryIntentRegex();
 
-    [GeneratedRegex(@"(?:搜索|找一下)\s*(?<kw>.+)$")]
+    [GeneratedRegex(@"^(?:帮我|请)?(?:搜索|找一下|查一下)\s*(?<kw>.+)$")]
     private static partial Regex SearchQueryRegex();
 
     [GeneratedRegex(@"^(?:请|帮我)?(?:删除|删掉|移除)\s*")]
@@ -2114,7 +2128,7 @@ public static partial class OfflineNaturalLanguageParser
     [GeneratedRegex(@"(?:每个?|法定)工作日")]
     private static partial Regex WorkdayRegex();
 
-    [GeneratedRegex(@"农历(?<leap>闰)?(?<month>正|冬|腊|十一|十二|[一二三四五六七八九十]|\d{1,2})月(?<day>初[一二三四五六七八九十]|十[一二三四五六七八九]?|二十|廿[一二三四五六七八九]|三十|\d{1,2})[号日]?")]
+    [GeneratedRegex(@"农历(?<leap>闰)?(?<month>正|冬|腊|十一|十二|[一二三四五六七八九十]|\d{1,2})月(?<day>初[一二三四五六七八九十]|十[一二三四五六七八九]?|二十[一二三四五六七八九]?|廿[一二三四五六七八九]|三十|\d{1,2})[号日]?")]
     private static partial Regex LunarRegex();
 
     [GeneratedRegex(@"完成后\s*每?隔?\s*(?<days>\d+|[一二两三四五六七八九十]+)\s*天")]
@@ -2138,7 +2152,7 @@ public static partial class OfflineNaturalLanguageParser
     [GeneratedRegex(@"截止(?:日期|时间)?")]
     private static partial Regex DeadlineKeywordRegex();
 
-    [GeneratedRegex(@"(?<qty>\d+|半|[一二两三四五六七八九十]+)\s*(?<unit>分钟|个小时|小时|天)后")]
+    [GeneratedRegex(@"(?<qty>\d+|半|[一二两三四五六七八九十]+)\s*(?<unit>分钟|分|个小时|小时|天)后")]
     private static partial Regex RelativeOffsetRegex();
 
     [GeneratedRegex(@"(?<qty>\d+|半|[一二两三四五六七八九十]+)\s*(?<unit>分钟|分|个小时|小时|天)")]
@@ -2156,7 +2170,7 @@ public static partial class OfflineNaturalLanguageParser
     [GeneratedRegex(@"(?<period>凌晨|半夜|清晨|早晨|早上|上午|中午|下午|午后|傍晚|晚上|晚间|夜里|夜间)?\s*(?<hour>\d{1,2})[:：](?<min>\d{2})")]
     private static partial Regex ColonTimeRegex();
 
-    [GeneratedRegex(@"(?<period>凌晨|半夜|清晨|早晨|早上|上午|中午|下午|午后|傍晚|晚上|晚间|夜里|夜间)?\s*(?<hour>\d{1,2}|[一二两三四五六七八九十]{1,3})[点时](?:(?<half>半)|(?<quarter>一刻|三刻)|(?:(?<min>\d{1,2}|[一二三四五六七八九十]{1,3})分?))?")]
+    [GeneratedRegex(@"(?<period>凌晨|半夜|清晨|早晨|早上|上午|中午|下午|午后|傍晚|晚上|晚间|夜里|夜间)?\s*(?<hour>\d{1,2}|[一二两三四五六七八九十]{1,3})[点时](?:(?<half>半)|(?<quarter>一刻|三刻)|(?:(?<min>[零〇]?\d{1,2}|[零〇一二三四五六七八九十]{1,3})分?))?")]
     private static partial Regex ChineseClockTimeRegex();
 
     [GeneratedRegex(@"^(?:提醒我|帮我|记得|请|添加待办|新建待办|加个待办|建一个待办|提醒|的)")]

@@ -27,28 +27,43 @@ public sealed partial class MainWindow : Window
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
     private readonly ReminderOrchestratorService _orchestrator;
+    private readonly DialogService _dialogService;
 
     private readonly DispatcherTimer _bannerAutoDismissTimer;
+    private readonly DispatcherTimer _trayMemoryTrimTimer;
     private Func<Task>? _pendingBannerAction;
+    private string _currentPageTag = "today";
     private bool _hasActivated;
     private bool _forceClosing;
     private bool _suppressNavSelection;
-    private bool _isNewTaskDialogOpen;
+    private bool _isUserVisible;
+    private bool _pageUnloadedForTray;
 
     public IntPtr WindowHandle => _hwnd;
+
+    /// <summary>
+    /// S-13 / N-43: True when the main window is visible to the user; false when hidden to system tray.
+    /// </summary>
+    public bool IsUserVisible => _isUserVisible;
+
+    public event EventHandler<bool>? UserVisibilityChanged;
 
     /// <summary>
     /// Returns true if the application is genuinely exiting; false means hide to tray.
     /// </summary>
     public event Func<bool>? ClosingToTrayRequested;
 
-    public MainWindow(DiagnosticsState diagnostics, PowerMonitorService powerMonitor)
+    public MainWindow(
+        DiagnosticsState diagnostics,
+        PowerMonitorService powerMonitor,
+        bool deferInitialNavigation = false)
     {
         _diagnostics = diagnostics;
         _powerMonitor = powerMonitor;
         _repository = App.Services.GetRequiredService<TodoRepository>();
         _settings = App.Services.GetRequiredService<AppSettings>();
         _orchestrator = App.Services.GetRequiredService<ReminderOrchestratorService>();
+        _dialogService = App.Services.GetRequiredService<DialogService>();
 
         InitializeComponent();
 
@@ -84,6 +99,7 @@ public sealed partial class MainWindow : Window
         UpdateTitleBarInsets();
 
         _appWindow.Closing += OnAppWindowClosing;
+        _appWindow.Changed += OnAppWindowChanged;
         SizeChanged += (_, _) => UpdateTitleBarInsets();
         RootGrid.ActualThemeChanged += (_, _) =>
             ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
@@ -96,7 +112,19 @@ public sealed partial class MainWindow : Window
             ShellInfoBar.IsOpen = false;
         };
 
+        // S-17: After 5 minutes hidden in tray, release heavy page tree and trim working set.
+        _trayMemoryTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+        _trayMemoryTrimTimer.Tick += (_, _) =>
+        {
+            _trayMemoryTrimTimer.Stop();
+            if (!_isUserVisible)
+            {
+                TrimMemoryWhileHidden();
+            }
+        };
+
         _powerMonitor.Attach(_hwnd);
+        _powerMonitor.DpiChanged += OnMonitorDpiChanged;
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
 
         // Navigate to Today page by default without triggering duplicate selection navigation.
@@ -110,7 +138,16 @@ public sealed partial class MainWindow : Window
             _suppressNavSelection = false;
         }
 
-        NavigateTo("today", useTransition: false);
+        if (!deferInitialNavigation)
+        {
+            NavigateTo("today", useTransition: false);
+        }
+        else
+        {
+            _pageUnloadedForTray = true;
+            TrimProcessWorkingSet();
+        }
+
         _ = RefreshNavBadgesAsync();
     }
 
@@ -177,7 +214,7 @@ public sealed partial class MainWindow : Window
         ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
     }
 
-    private async void ShellInfoBarActionButton_Click(object sender, RoutedEventArgs e)
+    private void ShellInfoBarActionButton_Click(object sender, RoutedEventArgs e)
     {
         Func<Task>? callback = _pendingBannerAction;
         _pendingBannerAction = null;
@@ -186,19 +223,20 @@ public sealed partial class MainWindow : Window
 
         if (callback is not null)
         {
-            try
-            {
-                await callback();
-            }
-            catch (Exception ex)
-            {
-                ShowBanner($"操作失败：{ex.Message}", severity: InfoBarSeverity.Error);
-            }
+            UiSafe.Run(callback, "执行横幅操作");
         }
     }
 
     public void ShowAndActivate()
     {
+        _trayMemoryTrimTimer.Stop();
+
+        if (_pageUnloadedForTray || ContentFrame.Content is null)
+        {
+            _pageUnloadedForTray = false;
+            NavigateTo(_currentPageTag, useTransition: false);
+        }
+
         if (!_hasActivated)
         {
             // WinUI 3 requires Window.Activate() FIRST so DesktopWindowXamlSource attaches and paints cleanly.
@@ -229,10 +267,69 @@ public sealed partial class MainWindow : Window
             Activate();
         }
 
+        SetUserVisible(true);
+
         // Briefly toggle topmost to reliably surface above PowerShell/Explorer when launched or woken from tray.
         SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetWindowPos(_hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetForegroundWindow(_hwnd);
+    }
+
+    private void SetUserVisible(bool visible)
+    {
+        if (_isUserVisible == visible)
+        {
+            return;
+        }
+
+        _isUserVisible = visible;
+        UserVisibilityChanged?.Invoke(this, visible);
+    }
+
+    private void TrimMemoryWhileHidden()
+    {
+        try
+        {
+            ContentFrame.Content = null;
+            ContentFrame.BackStack.Clear();
+            _pageUnloadedForTray = true;
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: false);
+            TrimProcessWorkingSet();
+        }
+        catch
+        {
+            // Best-effort idle memory reclamation.
+        }
+    }
+
+    private static void TrimProcessWorkingSet()
+    {
+        try
+        {
+            SetProcessWorkingSetSizeEx(GetCurrentProcess(), (nint)(-1), (nint)(-1), 0);
+        }
+        catch
+        {
+            // Best-effort OS working set trim.
+        }
+    }
+
+    private void OnMonitorDpiChanged(object? sender, uint dpi)
+    {
+        // S-38: Recompute DPI-scaled minimum size & title bar insets when dragged across monitors.
+        _diagnostics.RunOnUi(() =>
+        {
+            ConfigureMinimumSize();
+            UpdateTitleBarInsets();
+        });
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (args.DidPositionChange || args.DidSizeChange)
+        {
+            ConfigureMinimumSize();
+        }
     }
 
     public string GetWindowDiagnosticSummary()
@@ -326,8 +423,10 @@ public sealed partial class MainWindow : Window
         {
             TodayViewData data = await _repository.GetTodayViewAsync().ConfigureAwait(false);
             int overdueCount = data.Overdue.Count;
-            int activeTimerCount = data.ActiveTimers.Count
-                + data.Overdue.Count(x => x.Task.TriggerType == TodoAssistant.Core.Models.TriggerType.Timer);
+            int overdueTimerCount = data.Overdue.Count(x => x.Task.TriggerType == TodoAssistant.Core.Models.TriggerType.Timer);
+            int activeTimerCount = data.ActiveTimers.Count + overdueTimerCount;
+            // N-57: Deduplicate overdue timers so tray tooltip doesn't count the same timer in both buckets.
+            int trayAttentionCount = Math.Max(0, overdueCount - overdueTimerCount);
 
             _diagnostics.RunOnUi(() =>
             {
@@ -339,7 +438,7 @@ public sealed partial class MainWindow : Window
             });
 
             TrayIconService trayIcon = App.Services.GetRequiredService<TrayIconService>();
-            trayIcon.UpdateAttentionCounts(overdueCount, activeTimerCount);
+            trayIcon.UpdateAttentionCounts(trayAttentionCount, activeTimerCount);
         }
         catch
         {
@@ -413,6 +512,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(string tag, bool useTransition)
     {
+        _currentPageTag = tag;
         Type pageType = tag switch
         {
             "today" => typeof(TodayPage),
@@ -438,9 +538,9 @@ public sealed partial class MainWindow : Window
         App.ShowQuickAddGlobal();
     }
 
-    private async void TitleBarNewTask_Click(object sender, RoutedEventArgs e)
+    private void TitleBarNewTask_Click(object sender, RoutedEventArgs e)
     {
-        await OpenNewTaskDialogAsync();
+        UiSafe.Run(OpenNewTaskDialogAsync, "新建待办");
     }
 
     private void ShortcutNav_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -463,10 +563,10 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void ShortcutNewTask_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private void ShortcutNewTask_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        await OpenNewTaskDialogAsync();
+        UiSafe.Run(OpenNewTaskDialogAsync, "新建待办");
     }
 
     private void ShortcutQuickAdd_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -475,41 +575,34 @@ public sealed partial class MainWindow : Window
         App.ShowQuickAddGlobal();
     }
 
-    private async void ShortcutRefresh_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private void ShortcutRefresh_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        await RefreshCurrentPageAsync();
+        UiSafe.Run(RefreshCurrentPageAsync, "刷新页面");
     }
 
     public async Task OpenNewTaskDialogAsync()
     {
-        if (_isNewTaskDialogOpen || RootGrid.XamlRoot is null)
+        if (RootGrid.XamlRoot is null)
         {
             return;
         }
 
-        _isNewTaskDialogOpen = true;
-        try
+        var dialog = new TaskEditorDialog(_repository, _settings);
+        ContentDialogResult? result = await _dialogService.ShowAsync(dialog, RootGrid);
+        if (result is null)
         {
-            var dialog = new TaskEditorDialog(_repository, _settings)
-            {
-                XamlRoot = RootGrid.XamlRoot,
-                RequestedTheme = RootGrid.ActualTheme
-            };
-            await dialog.ShowAsync();
-            if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
-            {
-                await RefreshCurrentPageAsync();
-                await RefreshNavBadgesAsync();
-                if (dialog.WasSaved)
-                {
-                    ShowBanner("已保存待办。", severity: InfoBarSeverity.Success);
-                }
-            }
+            return;
         }
-        finally
+
+        if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
-            _isNewTaskDialogOpen = false;
+            await RefreshCurrentPageAsync();
+            await RefreshNavBadgesAsync();
+            if (dialog.WasSaved)
+            {
+                ShowBanner("已保存待办。", severity: InfoBarSeverity.Success);
+            }
         }
     }
 
@@ -530,13 +623,20 @@ public sealed partial class MainWindow : Window
         {
             args.Cancel = true;
             _appWindow.Hide();
+            SetUserVisible(false);
+            _trayMemoryTrimTimer.Stop();
+            _trayMemoryTrimTimer.Start();
         }
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         _orchestrator.RemindersUpdated -= OnRemindersUpdated;
+        _powerMonitor.DpiChanged -= OnMonitorDpiChanged;
+        _appWindow.Changed -= OnAppWindowChanged;
         _bannerAutoDismissTimer.Stop();
+        _trayMemoryTrimTimer.Stop();
+        SetUserVisible(false);
     }
 
     private const int SwShow = 5;
@@ -576,4 +676,15 @@ public sealed partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessWorkingSetSizeEx(
+        IntPtr hProcess,
+        nint dwMinimumWorkingSetSize,
+        nint dwMaximumWorkingSetSize,
+        uint flags);
 }

@@ -299,6 +299,7 @@ public sealed class TaskListDisplayItem
     public bool HasNotes => !string.IsNullOrWhiteSpace(Task.Notes);
     public bool IsArchived => Task.Archived;
     public bool IsTimer => Task.TriggerType == TriggerType.Timer;
+    public bool CanStartTimer => IsTimer && !IsArchived;
     public bool IsRunningTimer { get; }
 
     public string ArchiveActionLabel => IsArchived ? "恢复" : "归档";

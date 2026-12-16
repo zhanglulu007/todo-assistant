@@ -32,7 +32,7 @@ public sealed class NlParserVectorTests
     public void VectorFile_ContainsAllExpectedCases()
     {
         NlVectorDocument doc = s_vectors.Value;
-        Assert.Equal(28, doc.OfflineParseCases.Count);
+        Assert.Equal(34, doc.OfflineParseCases.Count);
         Assert.Equal(3, doc.ToolCallNormalizationCases.Count);
     }
 

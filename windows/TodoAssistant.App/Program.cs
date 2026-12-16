@@ -1,14 +1,18 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using TodoAssistant.App.Services;
+using TodoAssistant.Core.Settings;
 
 namespace TodoAssistant.App;
 
 public static class Program
 {
-    private const string WakeEventName = @"Local\TodoAssistant.WakeMainWindow.v1";
+    private const string DefaultSingleInstanceKey = "TodoAssistant.MainInstance";
+    private const string DefaultWakeEventName = @"Local\TodoAssistant.WakeMainWindow.v1";
     private const uint AsfwAny = 0xFFFFFFFF;
 
     private static EventWaitHandle? s_wakeEvent;
@@ -16,28 +20,51 @@ public static class Program
 
     internal static bool StartInBackground { get; private set; }
     internal static bool StartedFromToast { get; private set; }
+    internal static bool DisableTray { get; private set; }
+    internal static string? DataDirectory { get; private set; }
+    internal static bool IsIsolatedDataDir => !string.IsNullOrWhiteSpace(DataDirectory);
+    internal static string EffectiveDataDirectory => DataDirectory ?? AppPaths.DefaultDataDirectory;
+    internal static string SingleInstanceKey { get; private set; } = DefaultSingleInstanceKey;
+    internal static string WakeEventName { get; private set; } = DefaultWakeEventName;
     internal static AppActivationArguments? InitialActivationArgs { get; private set; }
     internal static string[] CommandLineArgs { get; private set; } = [];
 
     [STAThread]
     private static int Main(string[] args)
     {
-        // Must be set before WinUI / taskbar / notification registration so Windows uses our short explicit AUMID.
-        ToastComActivator.SetProcessAppUserModelId();
-
         CommandLineArgs = args;
+        DataDirectory = ParseDataDirectory(args);
+        if (IsIsolatedDataDir)
+        {
+            string fullPath = Path.GetFullPath(DataDirectory!);
+            Directory.CreateDirectory(fullPath);
+            DataDirectory = fullPath;
+
+            string hash = ComputeInstanceHash(fullPath);
+            SingleInstanceKey = $"{DefaultSingleInstanceKey}.{hash}";
+            WakeEventName = $@"{DefaultWakeEventName}.{hash}";
+        }
+
+        // Must be set before WinUI / taskbar / notification registration so Windows uses our short explicit AUMID.
+        if (!IsIsolatedDataDir)
+        {
+            ToastComActivator.SetProcessAppUserModelId();
+        }
+
         StartInBackground = args.Any(a =>
             string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a, "/background", StringComparison.OrdinalIgnoreCase));
         StartedFromToast = args.Any(a =>
             string.Equals(a, ToastComActivator.ToastActivatedArg, StringComparison.OrdinalIgnoreCase));
+        DisableTray = args.Any(a =>
+            string.Equals(a, "--no-tray", StringComparison.OrdinalIgnoreCase));
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
 
         AppActivationArguments activatedArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
         InitialActivationArgs = activatedArgs;
 
-        AppInstance mainInstance = AppInstance.FindOrRegisterForKey("TodoAssistant.MainInstance");
+        AppInstance mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
         if (!mainInstance.IsCurrent)
         {
             // When launched via COM toast activation while the primary instance already exists,
@@ -163,6 +190,37 @@ public static class Program
     private static void OnMainInstanceActivated(object? sender, AppActivationArguments e)
     {
         App.HandleRedirectedActivation(e);
+    }
+
+    private static string? ParseDataDirectory(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (string.Equals(arg, "--data-dir", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    return args[i + 1].Trim().Trim('"');
+                }
+            }
+            else if (arg.StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+            {
+                string value = arg["--data-dir=".Length..].Trim().Trim('"');
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string ComputeInstanceHash(string normalizedPath)
+    {
+        byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes(normalizedPath.TrimEnd('\\', '/').ToLowerInvariant()));
+        return Convert.ToHexString(bytes[..6]).ToLowerInvariant();
     }
 
     [DllImport("user32.dll")]

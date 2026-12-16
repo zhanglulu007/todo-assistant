@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "description": "Pixel verification rules for TodoAssistant Windows design tokens (U-01 / U-02 / N-09)",
+  "checks": [
+    {
+      "id": "light-canvas",
+      "description": "Light mode NavigationView content canvas (#F2F2F7)",
+      "image": "01-today-light.png",
+      "mode": "region_median",
+      "region": { "xPct": 0.50, "yPct": 0.13, "wPct": 0.15, "hPct": 0.04 },
+      "expectedHex": "#F2F2F7",
+      "tolerance": 6
+    },
+    {
+      "id": "light-card",
+      "description": "Light mode card surface (#FFFFFF)",
+      "image": "02-all-tasks-light.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.25, "yPct": 0.30, "wPct": 0.55, "hPct": 0.45 },
+      "expectedHex": "#FFFFFF",
+      "tolerance": 6,
+      "minMatchPct": 15.0
+    },
+    {
+      "id": "light-accent-button",
+      "description": "Light mode AccentButton fill (#007AFF iOS Blue, not Windows #0067C0)",
+      "image": "01-today-light.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.70, "yPct": 0.02, "wPct": 0.28, "hPct": 0.25 },
+      "expectedHex": "#007AFF",
+      "tolerance": 14,
+      "minMatchPct": 0.3
+    },
+    {
+      "id": "light-toggle-on",
+      "description": "Light mode ToggleSwitch On fill (#34C759 iOS Green)",
+      "image": "06-settings-light.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.22, "yPct": 0.15, "wPct": 0.75, "hPct": 0.75 },
+      "expectedHex": "#34C759",
+      "tolerance": 18,
+      "minMatchPct": 0.04
+    },
+    {
+      "id": "light-chip-checked",
+      "description": "Light mode checked ToggleButton chip (#007AFF iOS Blue)",
+      "image": "02-all-tasks-light.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.20, "yPct": 0.12, "wPct": 0.70, "hPct": 0.25 },
+      "expectedHex": "#007AFF",
+      "tolerance": 14,
+      "minMatchPct": 0.15
+    },
+    {
+      "id": "dark-canvas",
+      "description": "Dark mode content canvas (#111114, darker than #1C1C1E cards)",
+      "image": "10-today-dark.png",
+      "mode": "region_median",
+      "region": { "xPct": 0.50, "yPct": 0.13, "wPct": 0.15, "hPct": 0.04 },
+      "expectedHex": "#111114",
+      "tolerance": 6
+    },
+    {
+      "id": "dark-card",
+      "description": "Dark mode card surface (#1C1C1E, elevated above #111114 canvas)",
+      "image": "10b-all-tasks-dark.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.25, "yPct": 0.30, "wPct": 0.55, "hPct": 0.45 },
+      "expectedHex": "#1C1C1E",
+      "tolerance": 10,
+      "minMatchPct": 15.0
+    },
+    {
+      "id": "dark-accent-button",
+      "description": "Dark mode AccentButton fill (#0A84FF iOS Blue, not sky-blue #4CC2FF)",
+      "image": "10-today-dark.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.70, "yPct": 0.02, "wPct": 0.28, "hPct": 0.25 },
+      "expectedHex": "#0A84FF",
+      "tolerance": 16,
+      "minMatchPct": 0.3
+    },
+    {
+      "id": "dark-toggle-on",
+      "description": "Dark mode ToggleSwitch On fill (#30D158 iOS Green)",
+      "image": "09-settings-dark.png",
+      "mode": "region_contains_hex",
+      "region": { "xPct": 0.22, "yPct": 0.15, "wPct": 0.75, "hPct": 0.75 },
+      "expectedHex": "#30D158",
+      "tolerance": 18,
+      "minMatchPct": 0.04
+    },
+    {
+      "id": "dark-dialog-smoke",
+      "description": "Dark mode ContentDialog smoke overlay must be dark (R,G,B <= 36, never #A5A6A7 bright grey)",
+      "image": "13-task-editor-dialog-dark.png",
+      "mode": "region_max_luma",
+      "region": { "xPct": 0.04, "yPct": 0.45, "wPct": 0.10, "hPct": 0.15 },
+      "maxChannelValue": 40
+    }
+  ]
+}

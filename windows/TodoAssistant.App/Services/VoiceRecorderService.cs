@@ -144,6 +144,7 @@ public sealed class VoiceRecorderService : IDisposable
                 }
 
                 _stopwatch = Stopwatch.StartNew();
+                Interlocked.Exchange(ref _stopClaimed, 0);
                 _isRecording = true;
 
                 _captureThread = new Thread(CaptureLoop)
@@ -162,8 +163,15 @@ public sealed class VoiceRecorderService : IDisposable
         }
     }
 
+    private int _stopClaimed;
+
     public byte[] StopAndGetWav()
     {
+        if (Interlocked.CompareExchange(ref _stopClaimed, 1, 0) != 0)
+        {
+            return [];
+        }
+
         Thread? threadToJoin;
         lock (_sync)
         {
@@ -205,7 +213,39 @@ public sealed class VoiceRecorderService : IDisposable
 
     public void Cancel()
     {
-        _ = StopAndGetWav();
+        // S-12: Cancel cleans up native waveIn handles directly without allocating/building a 3.84 MB WAV buffer.
+        if (Interlocked.CompareExchange(ref _stopClaimed, 1, 0) != 0)
+        {
+            return;
+        }
+
+        Thread? threadToJoin;
+        lock (_sync)
+        {
+            _isRecording = false;
+            _bufferEvent?.Set();
+            if (_hWaveIn != IntPtr.Zero)
+            {
+                _ = waveInStop(_hWaveIn);
+                _ = waveInReset(_hWaveIn);
+            }
+
+            threadToJoin = _captureThread;
+            _captureThread = null;
+        }
+
+        if (threadToJoin is not null && threadToJoin != Thread.CurrentThread)
+        {
+            threadToJoin.Join(TimeSpan.FromSeconds(2));
+        }
+
+        lock (_sync)
+        {
+            _stopwatch?.Stop();
+            CleanupHandlesUnsafe();
+        }
+
+        AudioLevelChanged?.Invoke(this, 0.0);
     }
 
     private void CaptureLoop()
@@ -248,7 +288,7 @@ public sealed class VoiceRecorderService : IDisposable
             }
         }
 
-        if (hitLimit)
+        if (hitLimit && Interlocked.CompareExchange(ref _stopClaimed, 1, 0) == 0)
         {
             byte[] wav;
             lock (_sync)
@@ -330,6 +370,10 @@ public sealed class VoiceRecorderService : IDisposable
 
         if (_hWaveIn != IntPtr.Zero)
         {
+            // S-12: Always stop & reset waveIn before unpreparing/freeing buffers so the driver never writes to freed memory on partial init failure.
+            _ = waveInStop(_hWaveIn);
+            _ = waveInReset(_hWaveIn);
+
             for (int i = 0; i < _headerPtrs.Length; i++)
             {
                 if (_headerPtrs[i] != IntPtr.Zero)

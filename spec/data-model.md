@@ -152,3 +152,12 @@ done     --(reopen)--> pending
 ```
 
 For `deadline` tasks with `leadReminders`: firing a lead reminder BEFORE `scheduledAtMs` posts a notification and adds that lead offset to `firedLeadIndicesJson`, while keeping `state = pending` and advancing `nextFireAtMs` to the next lead reminder (or `scheduledAtMs` once all lead reminders have fired).
+
+---
+
+## 5. Local-Only Tables & Schema Versioning (v1.5.2 / E-03)
+
+Tables that store purely device-local state — `meta`, `sync_peers`, `spike_event_log`, `adhoc_timer_tasks`, and `timer_template_meta` — are **NOT** included in sync changesets or digest calculations.
+
+- Each platform's local SQLite schema version (`meta.schema_version` on Windows, Room DB version on Android) evolves **independently** of the LAN sync protocol version (`protocol_version = 1`).
+- Migrations adding local-only tables or columns (such as `sync_peers.shared_secret_enc`, `adhoc_timer_tasks`, or `timer_template_meta`) MUST NOT alter the canonical digest of synced entities (`tasks`, `occurrences`, `tags`, `task_tags`).

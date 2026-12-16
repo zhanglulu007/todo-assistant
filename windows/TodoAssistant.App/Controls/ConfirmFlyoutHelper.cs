@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using TodoAssistant.App.Services;
 
 namespace TodoAssistant.App.Controls;
 
@@ -20,7 +21,7 @@ public static class ConfirmFlyoutHelper
         string confirmText,
         Func<Task> onConfirmedAsync)
     {
-        ShowInternal(anchor, title, description, confirmText, () => _ = onConfirmedAsync());
+        ShowInternal(anchor, title, description, confirmText, () => UiSafe.Run(onConfirmedAsync, title));
     }
 
     public static void ShowDestructiveConfirm(

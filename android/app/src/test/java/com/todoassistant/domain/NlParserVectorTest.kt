@@ -76,7 +76,7 @@ class NlParserVectorTest {
     @Test
     fun offlineParseGoldenVectorsPass100Percent() {
         val vectors = loadVectors()
-        assertEquals("Expected all 28 golden offline parse cases", 28, vectors.offlineParseCases.size)
+        assertEquals("Expected all 34 golden offline parse cases", 34, vectors.offlineParseCases.size)
         val nowMs = OffsetDateTime.parse(vectors.referenceNowIso).toInstant().toEpochMilli()
 
         for (case in vectors.offlineParseCases) {

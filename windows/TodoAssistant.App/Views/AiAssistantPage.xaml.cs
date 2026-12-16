@@ -93,6 +93,10 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
         _aiService.AiConfigChanged += OnAiConfigChanged;
         _aiService.VoiceRecorder.AudioLevelChanged += OnAudioLevelChanged;
         _aiService.VoiceRecorder.AutoStopped += OnRecorderAutoStopped;
+        if (App.MainWindowInstance is MainWindow mainWin)
+        {
+            mainWin.UserVisibilityChanged += OnMainWindowVisibilityChanged;
+        }
 
         ViewModel.RefreshModeStatus();
         UpdateVoiceButtonVisualState();
@@ -105,6 +109,10 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
         _aiService.AiConfigChanged -= OnAiConfigChanged;
         _aiService.VoiceRecorder.AudioLevelChanged -= OnAudioLevelChanged;
         _aiService.VoiceRecorder.AutoStopped -= OnRecorderAutoStopped;
+        if (App.MainWindowInstance is MainWindow mainWin)
+        {
+            mainWin.UserVisibilityChanged -= OnMainWindowVisibilityChanged;
+        }
 
         if (_aiService.VoiceRecorder.IsRecording)
         {
@@ -112,6 +120,21 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
             _aiService.VoiceRecorder.Cancel();
             ViewModel.SetRecordingState(false);
             UpdateVoiceButtonVisualState();
+        }
+    }
+
+    private void OnMainWindowVisibilityChanged(object? sender, bool isVisible)
+    {
+        // N-43: Stop active recording immediately when main window is hidden to tray.
+        if (!isVisible && _aiService.VoiceRecorder.IsRecording)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_aiService.VoiceRecorder.IsRecording)
+                {
+                    CancelRecording(silent: true);
+                }
+            });
         }
     }
 
@@ -234,40 +257,72 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
         App.MainWindowInstance?.NavigateToTag("settings");
     }
 
-    private async void VoiceToggle_Click(object sender, RoutedEventArgs e)
+    private void VoiceToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_aiService.VoiceRecorder.IsRecording)
+        UiSafe.Run(async () =>
         {
-            byte[] wav = _aiService.VoiceRecorder.StopAndGetWav();
-            ViewModel.SetRecordingState(false);
-            StopWaveformVisuals();
-            await ViewModel.TranscribeAndParseAudioAsync(wav);
-            return;
-        }
+            if (_aiService.VoiceRecorder.IsRecording)
+            {
+                byte[] wav = _aiService.VoiceRecorder.StopAndGetWav();
+                ViewModel.SetRecordingState(false);
+                StopWaveformVisuals();
+                await ViewModel.TranscribeAndParseAudioAsync(wav);
+                return;
+            }
 
-        try
-        {
-            _latestLevel = 0;
-            _aiService.VoiceRecorder.Start();
-            ViewModel.SetRecordingState(true);
-            StartWaveformVisuals();
-        }
-        catch (Exception ex)
-        {
-            ViewModel.SetRecordingState(false);
-            StopWaveformVisuals();
-            MainWindow.ShowGlobalBanner(ex.Message, title: "无法启动录音", severity: InfoBarSeverity.Error);
-        }
+            // S-31: Pre-check ASR configuration BEFORE starting microphone recording.
+            AiRuntimeConfig cfg = _aiService.GetRuntimeConfig();
+            bool asrReady = cfg.AsrProvider switch
+            {
+                AsrProvider.DeepSeek => _aiService.HasAsrApiKey || _aiService.HasLlmApiKey,
+                AsrProvider.OpenAiCompatible => !string.IsNullOrWhiteSpace(cfg.AsrBaseUrl),
+                _ => false
+            };
+
+            if (!asrReady)
+            {
+                PromptInputBox.Focus(FocusState.Programmatic);
+                MainWindow.ShowGlobalBanner(
+                    "尚未配置在线语音识别接口。可点击「去配置」填写 API，或直接在输入框按 Win+H 使用 Windows 系统听写。",
+                    title: "语音识别未配置",
+                    severity: InfoBarSeverity.Warning,
+                    actionLabel: "去配置",
+                    actionCallback: () =>
+                    {
+                        App.MainWindowInstance?.NavigateToTag("settings");
+                        return Task.CompletedTask;
+                    },
+                    autoDismissMs: 8000);
+                return;
+            }
+
+            try
+            {
+                _latestLevel = 0;
+                _aiService.VoiceRecorder.Start();
+                ViewModel.SetRecordingState(true);
+                StartWaveformVisuals();
+            }
+            catch (Exception ex)
+            {
+                ViewModel.SetRecordingState(false);
+                StopWaveformVisuals();
+                MainWindow.ShowGlobalBanner(ex.Message, title: "无法启动录音", severity: InfoBarSeverity.Error);
+            }
+        }, "语音输入");
     }
 
-    private void CancelVoice_Click(object sender, RoutedEventArgs e) => CancelRecording();
+    private void CancelVoice_Click(object sender, RoutedEventArgs e) => CancelRecording(silent: false);
 
-    private void CancelRecording()
+    private void CancelRecording(bool silent = false)
     {
         _aiService.VoiceRecorder.Cancel();
         ViewModel.SetRecordingState(false);
         StopWaveformVisuals();
-        MainWindow.ShowGlobalBanner("已取消本次录音。");
+        if (!silent)
+        {
+            MainWindow.ShowGlobalBanner("已取消本次录音。");
+        }
     }
 
     private async void ExampleChip_Click(object sender, RoutedEventArgs e)
@@ -293,12 +348,12 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
             return;
         }
 
-        var dialog = new TaskEditorDialog(_repository, _settings, task)
+        DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+        var dialog = new TaskEditorDialog(_repository, _settings, task);
+        if (await dialogService.ShowAsync(dialog, this) is null)
         {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
-        };
-        await dialog.ShowAsync();
+            return;
+        }
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
             if (dialog.WasSaved)
@@ -356,12 +411,11 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage
                 Content = listPanel,
                 PrimaryButtonText = "确认删除并执行",
                 CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = XamlRoot,
-                RequestedTheme = ActualTheme
+                DefaultButton = ContentDialogButton.Close
             };
 
-            ContentDialogResult result = await dialog.ShowAsync();
+            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+            ContentDialogResult? result = await dialogService.ShowAsync(dialog, this);
             if (result != ContentDialogResult.Primary)
             {
                 return;

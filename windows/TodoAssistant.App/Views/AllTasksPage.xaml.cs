@@ -84,12 +84,13 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage
 
     private async void NewTaskButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new TaskEditorDialog(_repository, _settings, initialTriggerType: ViewModel.SelectedTriggerType)
+        DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+        var dialog = new TaskEditorDialog(_repository, _settings, initialTriggerType: ViewModel.SelectedTriggerType);
+        if (await dialogService.ShowAsync(dialog, this) is null)
         {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
-        };
-        await dialog.ShowAsync();
+            return;
+        }
+
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
             await ViewModel.LoadAsync();
@@ -98,12 +99,13 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage
 
     private async Task OpenEditTaskAsync(TaskListDisplayItem item)
     {
-        var dialog = new TaskEditorDialog(_repository, _settings, item.Task)
+        DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+        var dialog = new TaskEditorDialog(_repository, _settings, item.Task);
+        if (await dialogService.ShowAsync(dialog, this) is null)
         {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
-        };
-        await dialog.ShowAsync();
+            return;
+        }
+
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
             await ViewModel.LoadAsync();

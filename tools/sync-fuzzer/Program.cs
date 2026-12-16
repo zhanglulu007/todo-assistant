@@ -548,8 +548,20 @@ public static class Program
 
         if (op < 92)
         {
-            // Toggle subtask or archive/unarchive
+            // S-03 fuzzing: reschedule A -> B -> A tombstone resurrection, or toggle subtask / archive-unarchive
             TaskWithTags picked = allTasks[rng.Next(allTasks.Count)];
+            if (picked.Task.TriggerType is TriggerType.Once or TriggerType.Deadline &&
+                picked.Task.DueAtMs.HasValue && !picked.Task.Archived && rng.Next(2) == 0)
+            {
+                long originalDue = picked.Task.DueAtMs.Value;
+                long altDue = originalDue + 7_200_000L;
+                picked.Task.DueAtMs = altDue;
+                await repo.UpdateTaskAsync(picked.Task, nowMs: nowMs);
+                picked.Task.DueAtMs = originalDue;
+                await repo.UpdateTaskAsync(picked.Task, nowMs: nowMs + 100L);
+                return;
+            }
+
             IReadOnlyList<SubtaskItem> subtasks = picked.Task.GetSubtasks();
             if (subtasks.Count > 0)
             {

@@ -94,10 +94,8 @@ public sealed class AsrClient
             throw new InvalidOperationException("未配置 DeepSeek API Key，请先在设置中保存密钥后再使用语音识别。");
         }
 
-        string effectiveBase = string.IsNullOrWhiteSpace(config.AsrBaseUrl)
-            ? config.LlmBaseUrl
-            : config.AsrBaseUrl;
-        string url = BuildDeepSeekAsrUrl(effectiveBase);
+        // S-27: DeepSeek ASR always uses LlmBaseUrl (never stale AsrBaseUrl left over from OpenAI-compatible mode).
+        string url = BuildDeepSeekAsrUrl(config.LlmBaseUrl);
 
         using var form = new MultipartFormDataContent();
         var fileContent = new ByteArrayContent(wavAudioBytes);
@@ -120,10 +118,9 @@ public sealed class AsrClient
         string? asrApiKey,
         CancellationToken cancellationToken)
     {
+        // S-28: OpenAI-compatible ASR strictly uses asrApiKey and NEVER leaks llmApiKey (per spec/ai-assistant.md §2.1).
         string url = BuildOpenAiAsrUrl(config.AsrBaseUrl);
-        string key = !string.IsNullOrWhiteSpace(asrApiKey)
-            ? asrApiKey.Trim()
-            : llmApiKey?.Trim() ?? string.Empty;
+        string key = asrApiKey?.Trim() ?? string.Empty;
         string model = string.IsNullOrWhiteSpace(config.AsrModel)
             ? "whisper-1"
             : config.AsrModel.Trim();

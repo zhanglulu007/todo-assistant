@@ -897,8 +897,9 @@ private fun resolvePresetSchedule(
         }
 
         QuickAddPresetKind.TOMORROW_MORNING -> {
-            val target = ZonedDateTime.of(today.plusDays(1), LocalTime.of(9, 0), zone).toInstant().toEpochMilli()
-            Triple(TriggerType.ONCE, target, "明天 09:00")
+            val target = ReminderStateMachine.computeSnoozeTomorrowMorningMs(nowMs, zone.id)
+            val label = if (nowZdt.hour < 5) "今天 09:00" else "明天 09:00"
+            Triple(TriggerType.ONCE, target, label)
         }
 
         QuickAddPresetKind.WEEKEND -> {

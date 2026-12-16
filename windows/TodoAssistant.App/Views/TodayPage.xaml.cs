@@ -19,6 +19,8 @@ public sealed partial class TodayPage : Page, IRefreshablePage
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
     private readonly DispatcherTimer _tickTimer;
+    private readonly DispatcherTimer _reloadDebounceTimer;
+    private bool _isActivePage;
 
     public TodayViewModel ViewModel { get; }
 
@@ -32,7 +34,18 @@ public sealed partial class TodayPage : Page, IRefreshablePage
         InitializeComponent();
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _tickTimer.Tick += (_, _) => ViewModel.TickTimers();
+        _tickTimer.Tick += OnSmartTick;
+
+        // S-10: Coalesce rapid RemindersUpdated bursts into a single reload (150ms).
+        _reloadDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _reloadDebounceTimer.Tick += (_, _) =>
+        {
+            _reloadDebounceTimer.Stop();
+            if (_isActivePage)
+            {
+                UiSafe.Run(() => ViewModel.LoadAsync(), "刷新今日待办");
+            }
+        };
     }
 
     public static Visibility BoolToVis(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
@@ -41,24 +54,137 @@ public sealed partial class TodayPage : Page, IRefreshablePage
 
     public Task RefreshAsync() => ViewModel.LoadAsync();
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _isActivePage = true;
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
-        _tickTimer.Start();
-        await ViewModel.LoadAsync();
+        _orchestrator.DayChanged += OnDayChanged;
+        ViewModel.LoadedStateChanged += OnViewModelLoadedStateChanged;
+        if (App.MainWindowInstance is MainWindow mainWin)
+        {
+            mainWin.UserVisibilityChanged += OnWindowVisibilityChanged;
+        }
+
+        UpdateTickTimerCadence();
+        UiSafe.Run(() => ViewModel.LoadAsync(), "加载今日待办");
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        _isActivePage = false;
         _orchestrator.RemindersUpdated -= OnRemindersUpdated;
+        _orchestrator.DayChanged -= OnDayChanged;
+        ViewModel.LoadedStateChanged -= OnViewModelLoadedStateChanged;
+        if (App.MainWindowInstance is MainWindow mainWin)
+        {
+            mainWin.UserVisibilityChanged -= OnWindowVisibilityChanged;
+        }
+
         _tickTimer.Stop();
+        _reloadDebounceTimer.Stop();
+    }
+
+    private void OnSmartTick(object? sender, object e)
+    {
+        if (!_isActivePage || App.MainWindowInstance?.IsUserVisible == false)
+        {
+            _tickTimer.Stop();
+            return;
+        }
+
+        if (ViewModel.HasActiveTimers)
+        {
+            ViewModel.TickTimers();
+        }
+        else
+        {
+            ViewModel.RefreshTimeLabels();
+            UpdateTickTimerCadence();
+        }
+    }
+
+    /// <summary>
+    /// S-13 / N-14: Zero-idle tray policy:
+    /// - Hidden to tray or inactive page -> STOP timer completely (0 ticks/hr);
+    /// - Visible + active timers -> 1s countdown cadence;
+    /// - Visible + no active timers -> align to minute boundary (60s) to refresh labels without busy-ticking.
+    /// </summary>
+    private void UpdateTickTimerCadence()
+    {
+        bool windowVisible = App.MainWindowInstance?.IsUserVisible ?? true;
+        if (!_isActivePage || !windowVisible)
+        {
+            _tickTimer.Stop();
+            return;
+        }
+
+        if (ViewModel.HasActiveTimers)
+        {
+            TimeSpan oneSec = TimeSpan.FromSeconds(1);
+            if (_tickTimer.Interval != oneSec || !_tickTimer.IsEnabled)
+            {
+                _tickTimer.Stop();
+                _tickTimer.Interval = oneSec;
+                _tickTimer.Start();
+            }
+        }
+        else
+        {
+            int secsToNextMin = Math.Max(1, 60 - DateTimeOffset.Now.Second);
+            _tickTimer.Stop();
+            _tickTimer.Interval = TimeSpan.FromSeconds(secsToNextMin);
+            _tickTimer.Start();
+        }
+    }
+
+    private void OnViewModelLoadedStateChanged(object? sender, EventArgs e)
+    {
+        UpdateTickTimerCadence();
+    }
+
+    private void OnWindowVisibilityChanged(object? sender, bool isVisible)
+    {
+        UpdateTickTimerCadence();
+        if (isVisible && _isActivePage)
+        {
+            UiSafe.Run(() => ViewModel.LoadAsync(), "恢复前台刷新");
+        }
     }
 
     private void OnRemindersUpdated(object? sender, EventArgs e)
     {
-        _ = ViewModel.LoadAsync();
+        if (!_isActivePage || ViewModel.ShouldSuppressExternalReload)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isActivePage && !ViewModel.ShouldSuppressExternalReload)
+            {
+                _reloadDebounceTimer.Stop();
+                _reloadDebounceTimer.Start();
+            }
+        });
+    }
+
+    private void OnDayChanged(object? sender, EventArgs e)
+    {
+        // N-08: Midnight rollover immediately reloads Today view & updates lunar/solar header.
+        if (!_isActivePage)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isActivePage)
+            {
+                UiSafe.Run(() => ViewModel.LoadAsync(), "跨日刷新");
+            }
+        });
     }
 
     private void QuickAddInput_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -66,32 +192,37 @@ public sealed partial class TodayPage : Page, IRefreshablePage
         if (e.Key == VirtualKey.Enter && ViewModel.CanQuickAdd)
         {
             e.Handled = true;
-            _ = ViewModel.QuickAddAsync();
+            UiSafe.Run(() => ViewModel.QuickAddAsync(), "快速添加待办");
         }
     }
 
-    private async void NewTaskButton_Click(object sender, RoutedEventArgs e)
+    private void NewTaskButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new TaskEditorDialog(_repository, _settings)
+        UiSafe.Run(async () =>
         {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
-        };
-        await dialog.ShowAsync();
-        if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
-        {
-            await ViewModel.LoadAsync();
-        }
+            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+            var dialog = new TaskEditorDialog(_repository, _settings);
+            if (await dialogService.ShowAsync(dialog, this) is null)
+            {
+                return;
+            }
+
+            if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
+            {
+                await ViewModel.LoadAsync();
+            }
+        }, "新建待办");
     }
 
     private async Task OpenEditDialogAsync(OccurrenceDisplayItem item)
     {
-        var dialog = new TaskEditorDialog(_repository, _settings, item.Task)
+        DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+        var dialog = new TaskEditorDialog(_repository, _settings, item.Task);
+        if (await dialogService.ShowAsync(dialog, this) is null)
         {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
-        };
-        await dialog.ShowAsync();
+            return;
+        }
+
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
             await ViewModel.LoadAsync();
@@ -102,19 +233,19 @@ public sealed partial class TodayPage : Page, IRefreshablePage
         }
     }
 
-    private async void OccurrenceBody_Tapped(object sender, TappedRoutedEventArgs e)
+    private void OccurrenceBody_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
         {
-            await OpenEditDialogAsync(item);
+            UiSafe.Run(() => OpenEditDialogAsync(item), "编辑任务");
         }
     }
 
-    private async void OccurrenceCompleteCheck_Click(object sender, RoutedEventArgs e)
+    private void OccurrenceCompleteCheck_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
         {
-            await ViewModel.MarkDoneAsync(item.OccurrenceId, item.Title);
+            UiSafe.Run(() => UiSafe.RunOnceAsync($"done:{item.OccurrenceId}", () => ViewModel.MarkDoneAsync(item.OccurrenceId, item.Title), "完成任务"), "完成任务");
         }
     }
 
@@ -125,26 +256,28 @@ public sealed partial class TodayPage : Page, IRefreshablePage
             return;
         }
 
-        string tonightLabel = TodayViewModel.ComputeTonightPresetLabel(DateTimeOffset.Now);
+        DateTimeOffset nowLocal = DateTimeOffset.Now;
+        string tonightLabel = TodayViewModel.ComputeTonightPresetLabel(nowLocal);
+        string tomorrowLabel = TodayViewModel.ComputeTomorrowPresetLabel(nowLocal);
 
         var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
 
         var m10 = new MenuFlyoutItem { Text = "10 分钟后", Icon = new FontIcon { Glyph = "\uE823" } };
-        m10.Click += async (_, _) => await ViewModel.SnoozeMinutesAsync(item.OccurrenceId, 10);
+        m10.Click += (_, _) => UiSafe.Run(() => ViewModel.SnoozeMinutesAsync(item.OccurrenceId, 10), "推迟提醒");
         menu.Items.Add(m10);
 
         var m60 = new MenuFlyoutItem { Text = "1 小时后", Icon = new FontIcon { Glyph = "\uE823" } };
-        m60.Click += async (_, _) => await ViewModel.SnoozeMinutesAsync(item.OccurrenceId, 60);
+        m60.Click += (_, _) => UiSafe.Run(() => ViewModel.SnoozeMinutesAsync(item.OccurrenceId, 60), "推迟提醒");
         menu.Items.Add(m60);
 
         var mTonight = new MenuFlyoutItem { Text = tonightLabel, Icon = new FontIcon { Glyph = "\uE708" } };
-        mTonight.Click += async (_, _) => await ViewModel.SnoozeTonightAsync(item.OccurrenceId);
+        mTonight.Click += (_, _) => UiSafe.Run(() => ViewModel.SnoozeTonightAsync(item.OccurrenceId), "推迟提醒");
         menu.Items.Add(mTonight);
 
-        if (tonightLabel.StartsWith("今晚", StringComparison.Ordinal))
+        if (!tonightLabel.StartsWith("明早", StringComparison.Ordinal))
         {
-            var mTomorrow = new MenuFlyoutItem { Text = "明早 09:00", Icon = new FontIcon { Glyph = "\uE706" } };
-            mTomorrow.Click += async (_, _) => await ViewModel.SnoozeTomorrowMorningAsync(item.OccurrenceId);
+            var mTomorrow = new MenuFlyoutItem { Text = tomorrowLabel, Icon = new FontIcon { Glyph = "\uE706" } };
+            mTomorrow.Click += (_, _) => UiSafe.Run(() => ViewModel.SnoozeTomorrowMorningAsync(item.OccurrenceId), "推迟提醒");
             menu.Items.Add(mTomorrow);
         }
 
@@ -161,13 +294,13 @@ public sealed partial class TodayPage : Page, IRefreshablePage
         var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
 
         var editItem = new MenuFlyoutItem { Text = "编辑任务", Icon = new FontIcon { Glyph = "\uE70F" } };
-        editItem.Click += async (_, _) => await OpenEditDialogAsync(item);
+        editItem.Click += (_, _) => UiSafe.Run(() => OpenEditDialogAsync(item), "编辑任务");
         menu.Items.Add(editItem);
 
         if (!item.IsInbox)
         {
             var skipItem = new MenuFlyoutItem { Text = "跳过本次", Icon = new FontIcon { Glyph = "\uE893" } };
-            skipItem.Click += async (_, _) => await ViewModel.MarkSkippedAsync(item.OccurrenceId, item.Title);
+            skipItem.Click += (_, _) => UiSafe.Run(() => ViewModel.MarkSkippedAsync(item.OccurrenceId, item.Title), "跳过任务");
             menu.Items.Add(skipItem);
         }
 
@@ -193,35 +326,35 @@ public sealed partial class TodayPage : Page, IRefreshablePage
         menu.ShowAt(anchor);
     }
 
-    private async void OccurrenceReopen_Click(object sender, RoutedEventArgs e)
+    private void OccurrenceReopen_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
         {
-            await ViewModel.ReopenAsync(item.OccurrenceId);
+            UiSafe.Run(() => ViewModel.ReopenAsync(item.OccurrenceId), "恢复待办");
         }
     }
 
-    private async void SubtaskCheck_Click(object sender, RoutedEventArgs e)
+    private void SubtaskCheck_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: SubtaskRowItem sub })
         {
-            await ViewModel.ToggleSubtaskAsync(sub.TaskId, sub.SubtaskId);
+            UiSafe.Run(() => ViewModel.ToggleSubtaskAsync(sub.TaskId, sub.SubtaskId), "更新子任务");
         }
     }
 
-    private async void TimerDone_Click(object sender, RoutedEventArgs e)
+    private void TimerDone_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: ActiveTimerDisplayItem item })
         {
-            await ViewModel.MarkDoneAsync(item.OccurrenceId, item.Title);
+            UiSafe.Run(() => UiSafe.RunOnceAsync($"done:{item.OccurrenceId}", () => ViewModel.MarkDoneAsync(item.OccurrenceId, item.Title), "完成计时"), "完成计时");
         }
     }
 
-    private async void TimerExtend10_Click(object sender, RoutedEventArgs e)
+    private void TimerExtend10_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: ActiveTimerDisplayItem item })
         {
-            await ViewModel.ExtendTimerTenMinutesAsync(item.OccurrenceId);
+            UiSafe.Run(() => ViewModel.ExtendTimerTenMinutesAsync(item.OccurrenceId), "延长计时");
         }
     }
 }

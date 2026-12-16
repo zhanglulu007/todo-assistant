@@ -44,7 +44,7 @@ object OfflineNaturalLanguageParser {
     )
 
     private val QUERY_TRIGGER_REGEX = Regex(
-        "(?:今天有什么|今日有什么|今日待办|今天待办|有哪些待办|有什么待办|有什么提醒|查看.*(?:待办|任务|提醒|逾期|错过|计时)|^搜索\\s*.+|^找一下\\s*.+|^查一下\\s*.+)",
+        "(?:今天有什么|今日有什么|今日待办|今天待办|有哪些待办|有什么待办|有什么提醒|查看.*(?:待办|任务|提醒|逾期|错过|计时)|^(?:帮我|请)?(?:搜索|找一下|查一下)\\s*.+)",
     )
     private val DELETE_PREFIX_REGEX = Regex("^(?:帮我|请)?(?:删除|删掉|移除)\\s*")
     private val COMPLETE_DONE_PREFIX_REGEX = Regex("^(?:帮我|请)?(?:已完成|已经完成|完成|做完了|做完|搞定了|搞定)\\s*")
@@ -57,7 +57,7 @@ object OfflineNaturalLanguageParser {
 
     private val WORKDAY_REGEX = Regex("(?:每个?|法定)工作日")
     private val LUNAR_REGEX = Regex(
-        "农历(闰)?(正|冬|腊|十二|十一|十|九|八|七|六|五|四|三|二|一|\\d{1,2})月(初[一二三四五六七八九十]|三十|二十|廿[一二三四五六七八九]|十[一二三四五六七八九]?|\\d{1,2})[号日]?",
+        "农历(闰)?(正|冬|腊|十二|十一|十|九|八|七|六|五|四|三|二|一|\\d{1,2})月(初[一二三四五六七八九十]|三十|二十[一二三四五六七八九]?|廿[一二三四五六七八九]|十[一二三四五六七八九]?|\\d{1,2})[号日]?",
     )
     private val INTERVAL_REGEX = Regex(
         "完成后\\s*每?隔?\\s*(\\d+|[一二两三四五六七八九十]{1,3})\\s*天",
@@ -83,7 +83,7 @@ object OfflineNaturalLanguageParser {
         "(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)?\\s*(\\d{1,2})[:：](\\d{2})",
     )
     private val CLOCK_CHINESE_REGEX = Regex(
-        "(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)?\\s*(\\d{1,2}|[零一二两三四五六七八九十]{1,3})\\s*[点时](?:\\s*(半|一刻|三刻|(?:\\d{1,2}|[零一二三四五六七八九十]{1,3})\\s*分?))?",
+        "(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)?\\s*(\\d{1,2}|[零一二两三四五六七八九十]{1,3})\\s*[点时](?:\\s*(半|一刻|三刻|(?:[零〇]?\\d{1,2}|[零〇一二三四五六七八九十]{1,3})\\s*分?))?",
     )
 
     private val ACK_ALARM_REGEX = Regex("(?:强提醒|闹钟提醒|闹钟|全屏提醒|全屏|响铃提醒|响铃)")
@@ -658,6 +658,18 @@ object OfflineNaturalLanguageParser {
 
         // Presets without explicit clock time
         return when {
+            rightRaw.contains("明晚") || rightRaw.contains("明天晚上") -> {
+                val targetZdt = ZonedDateTime.of(nowZdt.toLocalDate().plusDays(1), LocalTime.of(20, 0, 0), zoneId)
+                val iso = formatIso(targetZdt)
+                AiOperation(
+                    kind = AiOperationKind.SNOOZE_OCCURRENCE,
+                    risk = AiActionRisk.NORMAL,
+                    summary = "推迟「$targetHint」至 $iso",
+                    taskTitleHint = targetHint,
+                    snoozeUntilIso = iso,
+                )
+            }
+
             rightRaw.contains("今晚") || rightRaw.contains("晚上") -> AiOperation(
                 kind = AiOperationKind.SNOOZE_OCCURRENCE,
                 risk = AiActionRisk.NORMAL,
@@ -675,7 +687,8 @@ object OfflineNaturalLanguageParser {
             )
 
             dateExtraction != null -> {
-                val targetZdt = ZonedDateTime.of(dateExtraction.date, LocalTime.of(9, 0, 0), zoneId)
+                val defaultHour = if (dateExtraction.impliedPeriod == "evening") 20 else 9
+                val targetZdt = ZonedDateTime.of(dateExtraction.date, LocalTime.of(defaultHour, 0, 0), zoneId)
                 val iso = formatIso(targetZdt)
                 AiOperation(
                     kind = AiOperationKind.SNOOZE_OCCURRENCE,
@@ -1390,8 +1403,11 @@ object OfflineNaturalLanguageParser {
     }
 
     internal fun parseChineseOrArabicInt(raw: String): Int? {
-        val s = raw.trim()
+        var s = raw.trim()
         if (s.isEmpty()) return null
+        while (s.length > 1 && (s[0] == '零' || s[0] == '〇')) {
+            s = s.substring(1)
+        }
         s.toIntOrNull()?.let { return it }
 
         val digits = mapOf(

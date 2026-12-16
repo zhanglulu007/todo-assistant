@@ -4,21 +4,27 @@ using H.NotifyIcon;
 using H.NotifyIcon.Core;
 using Microsoft.UI.Xaml.Controls;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 
 namespace TodoAssistant.App.Services;
 
 /// <summary>
-/// Manages the Windows system tray icon via H.NotifyIcon.WinUI using a native Win32 popup menu
-/// so context actions work reliably even when the main window is hidden or started with --background.
-/// Supports M3 quick actions: dynamic timer templates submenu and Quiet Hours (DND) toggle.
+/// S-35 / N-56 / N-57: System tray icon host with:
+/// - Automatic retry backoff (5s / 15s / 60s) if Explorer taskbar wasn't ready at login;
+/// - TaskbarCreated recreation preserving cached attention/timer counts &amp; quiet hours policy (N-56);
+/// - Accurate tooltip showing "静默中（至 HH:mm）" ONLY when currently inside quiet hours window (N-57).
 /// </summary>
 public sealed class TrayIconService : IDisposable
 {
+    private static readonly int[] RetryDelaysMs = [5_000, 15_000, 60_000];
+
     private readonly DiagnosticsState _diagnostics;
 
     private TaskbarIcon? _taskbarIcon;
     private MenuFlyoutSubItem? _timersSubMenu;
     private ToggleMenuFlyoutItem? _quietHoursMenuItem;
+    private Timer? _retryTimer;
+    private int _retryAttempt;
 
     private Action? _onOpenWindow;
     private Action? _onQuickAdd;
@@ -27,7 +33,9 @@ public sealed class TrayIconService : IDisposable
     private Action? _onExit;
 
     private IReadOnlyList<TaskItem> _cachedTimerTemplates = [];
-    private bool _isQuietHoursEnabled;
+    private QuietHoursPolicy _quietHoursPolicy = new();
+    private int _needsAttentionCount;
+    private int _activeTimerCount;
     private bool _disposed;
 
     public bool IsCreated => _taskbarIcon is not null && _taskbarIcon.IsCreated;
@@ -44,22 +52,63 @@ public sealed class TrayIconService : IDisposable
         Action<TaskItem> onStartTimer,
         Action onToggleQuietHours,
         Action onExit,
-        bool quietHoursEnabled = false)
+        bool quietHoursEnabled = false,
+        QuietHoursPolicy? quietHoursPolicy = null)
     {
         _onOpenWindow = onOpenWindow;
         _onQuickAdd = onQuickAdd;
         _onStartTimer = onStartTimer;
         _onToggleQuietHours = onToggleQuietHours;
         _onExit = onExit;
-        _isQuietHoursEnabled = quietHoursEnabled;
+        _quietHoursPolicy = quietHoursPolicy ?? new QuietHoursPolicy(Enabled: quietHoursEnabled);
 
-        EnsureCreated();
+        if (!EnsureCreated())
+        {
+            ScheduleCreationRetry();
+        }
     }
 
     /// <summary>
-    /// Attempts to create the tray icon if it has not been created yet (e.g. if Explorer
-    /// taskbar was still starting during Windows login autostart).
+    /// S-35 + N-56: Recreates the tray icon when Windows Explorer restarts (TaskbarCreated),
+    /// restoring cached attention counts, active timers, timer templates, and quiet-hours toggle.
     /// </summary>
+    public void RecreateAfterTaskbarReset()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _diagnostics.RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                _taskbarIcon?.Dispose();
+            }
+            catch
+            {
+                // Ignore stale handle cleanup errors after explorer crash.
+            }
+            finally
+            {
+                _taskbarIcon = null;
+                _timersSubMenu = null;
+                _quietHoursMenuItem = null;
+            }
+
+            _retryAttempt = 0;
+            if (!EnsureCreated())
+            {
+                ScheduleCreationRetry();
+            }
+        });
+    }
+
     public bool EnsureCreated()
     {
         if (_disposed || _onOpenWindow is null || _onQuickAdd is null || _onExit is null)
@@ -77,13 +126,14 @@ public sealed class TrayIconService : IDisposable
         if (TryCreateTaskbarIcon(deterministicId, _onOpenWindow, _onQuickAdd, _onExit, out string? error))
         {
             StatusText = "已创建 (H.NotifyIcon.WinUI)";
+            StopRetryTimer();
             return true;
         }
 
-        // If Windows Shell holds a stale registration for the deterministic GUID, retry once with a fresh GUID.
         if (TryCreateTaskbarIcon(Guid.NewGuid(), _onOpenWindow, _onQuickAdd, _onExit, out string? retryError))
         {
             StatusText = "已创建 (H.NotifyIcon.WinUI, fresh GUID)";
+            StopRetryTimer();
             return true;
         }
 
@@ -92,9 +142,40 @@ public sealed class TrayIconService : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// Updates the dynamic "一键开始计时" submenu items safely on the UI thread.
-    /// </summary>
+    private void ScheduleCreationRetry()
+    {
+        if (_disposed || _retryAttempt >= RetryDelaysMs.Length)
+        {
+            return;
+        }
+
+        int delay = RetryDelaysMs[_retryAttempt++];
+        _retryTimer?.Dispose();
+        _retryTimer = new Timer(_ =>
+        {
+            _diagnostics.RunOnUi(() =>
+            {
+                if (_disposed || IsCreated)
+                {
+                    StopRetryTimer();
+                    return;
+                }
+
+                if (!EnsureCreated())
+                {
+                    ScheduleCreationRetry();
+                }
+            });
+        }, null, delay, Timeout.Infinite);
+    }
+
+    private void StopRetryTimer()
+    {
+        _retryTimer?.Dispose();
+        _retryTimer = null;
+        _retryAttempt = 0;
+    }
+
     public void UpdateTimerTemplates(IReadOnlyList<TaskItem> templates)
     {
         if (_disposed)
@@ -118,10 +199,10 @@ public sealed class TrayIconService : IDisposable
         });
     }
 
-    /// <summary>
-    /// Syncs the "夜间静默时段" menu toggle and tray tooltip text safely on the UI thread.
-    /// </summary>
-    public void UpdateQuietHoursState(bool enabled)
+    public void UpdateQuietHoursState(bool enabled) =>
+        UpdateQuietHoursPolicy(_quietHoursPolicy with { Enabled = enabled });
+
+    public void UpdateQuietHoursPolicy(QuietHoursPolicy policy)
     {
         if (_disposed)
         {
@@ -135,25 +216,16 @@ public sealed class TrayIconService : IDisposable
                 return;
             }
 
-            _isQuietHoursEnabled = enabled;
+            _quietHoursPolicy = policy;
             if (_quietHoursMenuItem is not null)
             {
-                _quietHoursMenuItem.IsChecked = enabled;
+                _quietHoursMenuItem.IsChecked = policy.Enabled;
             }
 
-            if (_taskbarIcon is not null)
-            {
-                _taskbarIcon.ToolTipText = BuildToolTipText(_isQuietHoursEnabled, _needsAttentionCount, _activeTimerCount);
-            }
+            RefreshToolTipUnsafe();
         });
     }
 
-    private int _needsAttentionCount;
-    private int _activeTimerCount;
-
-    /// <summary>
-    /// D11: Syncs unified AttentionRules counts into the system tray tooltip.
-    /// </summary>
     public void UpdateAttentionCounts(int needsAttentionCount, int activeTimerCount)
     {
         if (_disposed)
@@ -170,11 +242,16 @@ public sealed class TrayIconService : IDisposable
 
             _needsAttentionCount = Math.Max(0, needsAttentionCount);
             _activeTimerCount = Math.Max(0, activeTimerCount);
-            if (_taskbarIcon is not null)
-            {
-                _taskbarIcon.ToolTipText = BuildToolTipText(_isQuietHoursEnabled, _needsAttentionCount, _activeTimerCount);
-            }
+            RefreshToolTipUnsafe();
         });
+    }
+
+    private void RefreshToolTipUnsafe()
+    {
+        if (_taskbarIcon is not null)
+        {
+            _taskbarIcon.ToolTipText = BuildToolTipText(_quietHoursPolicy, _needsAttentionCount, _activeTimerCount);
+        }
     }
 
     private bool TryCreateTaskbarIcon(
@@ -202,7 +279,7 @@ public sealed class TrayIconService : IDisposable
             var quietHoursItem = new ToggleMenuFlyoutItem
             {
                 Text = "夜间静默时段",
-                IsChecked = _isQuietHoursEnabled,
+                IsChecked = _quietHoursPolicy.Enabled,
                 Command = toggleQuietHoursCommand
             };
 
@@ -236,7 +313,8 @@ public sealed class TrayIconService : IDisposable
             tray = new TaskbarIcon
             {
                 Id = id,
-                ToolTipText = BuildToolTipText(_isQuietHoursEnabled),
+                // N-56: Restore cached attention & active timer counts on creation/recreation!
+                ToolTipText = BuildToolTipText(_quietHoursPolicy, _needsAttentionCount, _activeTimerCount),
                 NoLeftClickDelay = true,
                 ContextMenuMode = ContextMenuMode.PopupMenu,
                 ContextFlyout = menu,
@@ -245,7 +323,6 @@ public sealed class TrayIconService : IDisposable
 
             if (icon is not null)
             {
-                // TaskbarIcon takes ownership of the Icon and disposes it when disposed.
                 tray.Icon = icon;
                 icon = null;
             }
@@ -301,21 +378,37 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    private static string BuildToolTipText(bool quietHoursEnabled, int needsAttentionCount = 0, int activeTimerCount = 0)
+    /// <summary>
+    /// N-57: Shows "静默中（至 HH:mm）" ONLY when the current local time is actively inside the quiet-hours window.
+    /// </summary>
+    public static string BuildToolTipText(
+        QuietHoursPolicy quietHoursPolicy,
+        int needsAttentionCount = 0,
+        int activeTimerCount = 0,
+        long? nowMs = null,
+        string? timezone = null)
     {
         var parts = new List<string>();
         if (needsAttentionCount > 0)
         {
             parts.Add($"待处理 {needsAttentionCount} 项");
         }
+
         if (activeTimerCount > 0)
         {
             parts.Add($"计时中 {activeTimerCount}");
         }
-        if (quietHoursEnabled)
+
+        long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string tz = string.IsNullOrWhiteSpace(timezone)
+            ? TimeZoneHelper.GetDefaultIanaTimeZoneId()
+            : timezone;
+        if (quietHoursPolicy.Enabled && QuietHoursEngine.IsInQuietHours(now, tz, quietHoursPolicy))
         {
-            parts.Add("夜间静默已开启");
+            int endMin = Math.Clamp(quietHoursPolicy.EndMinutes, 0, 1439);
+            parts.Add($"静默中（至 {endMin / 60:D2}:{endMin % 60:D2}）");
         }
+
         return parts.Count == 0 ? "待办助手" : $"待办助手 ({string.Join(" · ", parts)})";
     }
 
@@ -327,6 +420,7 @@ public sealed class TrayIconService : IDisposable
         }
 
         _disposed = true;
+        StopRetryTimer();
 
         try
         {

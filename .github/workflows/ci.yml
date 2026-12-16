@@ -25,6 +25,12 @@ jobs:
       - name: Run Windows Unit & Golden-Vector Tests
         run: dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
 
+      - name: Run Windows Presentation Tests
+        run: dotnet test windows/TodoAssistant.Presentation.Tests/TodoAssistant.Presentation.Tests.csproj -c Release
+
+      - name: Build Windows Solution (Release x64)
+        run: dotnet build windows/TodoAssistant.sln -c Release -p:Platform=x64
+
       - name: Run Cross-Peer SyncFuzzer
         run: dotnet run --project tools/sync-fuzzer/SyncFuzzer.csproj -c Release -- --seed 20261128 --rounds 250 --clients 2
 

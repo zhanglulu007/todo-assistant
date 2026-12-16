@@ -160,8 +160,13 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
-            <!-- Grouped Canvas Content Host (Seamless with NavigationViewContentBackground) -->
-            <Grid Background="Transparent">
+            <!-- Grouped Canvas Content Host (Explicit AppCanvasBrush + top-left rounded hairline against Mica sidebar) -->
+            <Grid
+                x:Name="ContentHostGrid"
+                Background="{ThemeResource AppCanvasBrush}"
+                CornerRadius="8,0,0,0"
+                BorderBrush="{ThemeResource NavigationViewContentGridBorderBrush}"
+                BorderThickness="1,1,0,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />

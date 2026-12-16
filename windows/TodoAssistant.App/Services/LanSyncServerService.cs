@@ -29,6 +29,9 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
     private const int MaxSyncBodyBytes = 32 * 1024 * 1024;
     private const int MaxPairBodyBytes = 64 * 1024;
     private const int MaxWsMessageBytes = 64 * 1024;
+    private const int BroadcastDebounceMs = 300;
+    private const int LogFlushIntervalMs = 30_000;
+    private const int MaxBufferedHttpLogs = 512;
 
     private sealed class ConnectedWsClient(Guid connectionId, string deviceId, string deviceName, WebSocket socket)
     {
@@ -54,13 +57,26 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 #endif
     private readonly ILogger<LanSyncServerService> _logger;
 
-    private readonly ConcurrentDictionary<Guid, ConnectedWsClient> _wsClients = new();
+    // S-23: Keyed by DeviceId with atomic AddOrUpdate so each peer cleanly owns at most one live socket.
+    private readonly ConcurrentDictionary<string, ConnectedWsClient> _wsClients = new(StringComparer.Ordinal);
+    // S-15: Bounded in-memory buffer flushed in batches every 30s; quick-check /sync/pull counted in memory.
+    private readonly ConcurrentQueue<PendingSpikeEvent> _pendingLogBuffer = new();
+    private readonly Lock _broadcastLock = new();
+    private Timer? _broadcastDebounceTimer;
+    private Timer? _logFlushTimer;
+    private bool _hasPendingBroadcast;
+    private string? _pendingBroadcastOrigin;
+    private volatile bool _closing;
+    private long _quickPullCounter;
     private WebApplication? _webApp;
     private int _boundPort;
     private long _lastChangeTimestampMs;
     private bool _eventsHooked;
 
     public int BoundPort => _boundPort;
+    public int PreferredPort { get; private set; }
+    public bool UsedFallbackPort { get; private set; }
+    public long QuickPullCount => Interlocked.Read(ref _quickPullCounter);
     public bool IsRunning => _webApp is not null;
     public int ConnectedWsClientCount => _wsClients.Count;
 
@@ -103,9 +119,12 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
         _diagnostics.RefreshLanAddresses();
         await RefreshPairedPeerCountAsync(cancellationToken).ConfigureAwait(false);
 
-        int preferredPort = _settings.SyncPort > 0
-            ? _settings.SyncPort
-            : ProtocolConstants.DefaultHttpPort;
+        bool isolatedMode = Program.IsIsolatedDataDir;
+        int preferredPort = isolatedMode
+            ? 0
+            : (_settings.SyncPort > 0
+                ? _settings.SyncPort
+                : ProtocolConstants.DefaultHttpPort);
 
         WebApplication? app = null;
         bool usedFallbackPort = false;
@@ -130,12 +149,22 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 
         _webApp = app;
         _boundPort = ExtractBoundPort(app, preferredPort);
+        PreferredPort = preferredPort;
+        UsedFallbackPort = usedFallbackPort;
+        _closing = false;
+
+        _broadcastDebounceTimer?.Dispose();
+        _broadcastDebounceTimer = new Timer(OnBroadcastDebounceElapsed, null, Timeout.Infinite, Timeout.Infinite);
+        _logFlushTimer?.Dispose();
+        _logFlushTimer = new Timer(_ => _ = FlushPendingLogBufferAsync(), null, LogFlushIntervalMs, LogFlushIntervalMs);
 
         HookSyncEvents();
 
-        string statusText = usedFallbackPort
-            ? $"运行中（端口 {preferredPort} 被占用，已回退到 {_boundPort}）"
-            : $"运行中（0.0.0.0:{_boundPort}）";
+        string statusText = isolatedMode
+            ? $"运行中（隔离模式 0.0.0.0:{_boundPort}）"
+            : usedFallbackPort
+                ? $"运行中（端口 {preferredPort} 被占用，已回退到 {_boundPort}）"
+                : $"运行中（0.0.0.0:{_boundPort}）";
 
         _diagnostics.RunOnUi(() =>
         {
@@ -159,20 +188,42 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
             // Ignore logging error.
         }
 
-        // Advertise actual bound port via mDNS and start UDP discovery + online announcement.
-        await _mdns.StartAdvertisingAsync(
-            _settings.DeviceId,
-            _settings.DeviceName,
-            _boundPort,
-            forceFallback: false,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!isolatedMode)
+        {
+            // Advertise actual bound port via mDNS and start UDP discovery + online announcement.
+            await _mdns.StartAdvertisingAsync(
+                _settings.DeviceId,
+                _settings.DeviceName,
+                _boundPort,
+                forceFallback: false,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        _udpDiscovery.Start(_boundPort);
+            _udpDiscovery.Start(_boundPort);
+        }
+        else
+        {
+            _diagnostics.RunOnUi(() =>
+            {
+                _diagnostics.MdnsStatusText = "隔离模式（已跳过 mDNS 广播）";
+                _diagnostics.UdpDiscoveryStatusText = "隔离模式（已跳过 UDP 52818）";
+            });
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        // S-25: Mark closing BEFORE cancelling debounce & closing sockets so no stale broadcasts fire during shutdown.
+        _closing = true;
         UnhookSyncEvents();
+
+        _broadcastDebounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _broadcastDebounceTimer?.Dispose();
+        _broadcastDebounceTimer = null;
+
+        _logFlushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _logFlushTimer?.Dispose();
+        _logFlushTimer = null;
+        await FlushPendingLogBufferAsync().ConfigureAwait(false);
 
         // Broadcast a final data_changed notification if recent changes occurred and clients are connected,
         // then wait briefly (up to 1s total) for WebSocket sends / close handshakes before stopping Kestrel.
@@ -187,7 +238,7 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
                 long lastChange = Interlocked.Read(ref _lastChangeTimestampMs);
                 if (lastChange > 0 && (nowMs - lastChange) <= 30_000L)
                 {
-                    await BroadcastDataChangedAsync(_settings.DeviceId, wsStopCts.Token).ConfigureAwait(false);
+                    await BroadcastDataChangedAsync(_settings.DeviceId, wsStopCts.Token, allowWhileClosing: true).ConfigureAwait(false);
                     await Task.Delay(150, wsStopCts.Token).ConfigureAwait(false);
                 }
 
@@ -232,12 +283,9 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
             return;
         }
 
-        List<ConnectedWsClient> targets = _wsClients.Values
-            .Where(c => string.Equals(c.DeviceId, deviceId, StringComparison.Ordinal))
-            .ToList();
-
-        foreach (ConnectedWsClient client in targets)
+        if (_wsClients.TryRemove(deviceId, out ConnectedWsClient? client))
         {
+            UpdateWsClientCountUi();
             await CloseSingleWebSocketAsync(client, "Peer unpaired", CancellationToken.None).ConfigureAwait(false);
         }
     }
@@ -285,24 +333,29 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 
             _diagnostics.AddHttpRequest(logEntry);
 
-            // Persist non-debug requests to SQLite spike_event_log
+            // S-15: Quick-check /sync/pull and /ping 200 responses only increment in-memory counters;
+            // all other non-debug HTTP events enter an in-memory ring buffer flushed in batches every 30s.
             if (!path.StartsWith("/api/v1/debug/", StringComparison.OrdinalIgnoreCase))
             {
-                _ = Task.Run(async () =>
+                bool isQuickCheck = statusCode == StatusCodes.Status200OK &&
+                    (path.Equals("/api/v1/sync/pull", StringComparison.OrdinalIgnoreCase) ||
+                     path.Equals("/api/v1/ping", StringComparison.OrdinalIgnoreCase));
+
+                if (isQuickCheck)
                 {
-                    try
+                    if (path.Equals("/api/v1/sync/pull", StringComparison.OrdinalIgnoreCase))
                     {
-                        SpikeEventRecord rec = await _database.InsertSpikeEventAsync(
-                            category: "http",
-                            action: $"{method} {statusCode}",
-                            summary: $"{remoteIp} -> {method} {path} ({statusCode}, {sw.ElapsedMilliseconds}ms)").ConfigureAwait(false);
-                        _diagnostics.AddSpikeEvent(rec);
+                        Interlocked.Increment(ref _quickPullCounter);
                     }
-                    catch
-                    {
-                        // Ignore DB logging failures in middleware background task.
-                    }
-                });
+                }
+                else
+                {
+                    EnqueueBufferedLog(new PendingSpikeEvent(
+                        CreatedAtMs: requestTime.ToUnixTimeMilliseconds(),
+                        Category: "http",
+                        Action: $"{method} {statusCode}",
+                        Summary: $"{remoteIp} -> {method} {path} ({statusCode}, {sw.ElapsedMilliseconds}ms)"));
+                }
             }
         });
 
@@ -511,22 +564,10 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
         using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
         var client = new ConnectedWsClient(Guid.NewGuid(), auth.Peer.DeviceId, auth.Peer.DeviceName, socket);
 
-        // Supersede any stale connection from the same peer device so each device keeps a single live socket.
-        foreach (ConnectedWsClient existing in _wsClients.Values)
-        {
-            if (string.Equals(existing.DeviceId, client.DeviceId, StringComparison.Ordinal) &&
-                existing.ConnectionId != client.ConnectionId &&
-                _wsClients.TryRemove(existing.ConnectionId, out _))
-            {
-                _ = CloseSingleWebSocketAsync(existing, "Superseded by newer connection", CancellationToken.None);
-            }
-        }
-
-        _wsClients[client.ConnectionId] = client;
-        UpdateWsClientCountUi();
-
+        bool registered = false;
         try
         {
+            // S-24: Send hello BEFORE registering in _wsClients so data_changed can NEVER race ahead of hello.
             long currentSeq = await _database.GetCurrentLocalSeqAsync(context.RequestAborted).ConfigureAwait(false);
             var hello = new WsServerMessage
             {
@@ -536,6 +577,30 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
                 ServerTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
             await SendWsMessageAsync(client, hello, context.RequestAborted).ConfigureAwait(false);
+
+            if (_closing)
+            {
+                await CloseSingleWebSocketAsync(client, "Server shutting down", CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            // S-23: Atomic per-device AddOrUpdate replacement; superseded old socket is closed asynchronously.
+            ConnectedWsClient? superseded = null;
+            _wsClients.AddOrUpdate(
+                client.DeviceId,
+                client,
+                (_, existing) =>
+                {
+                    superseded = existing;
+                    return client;
+                });
+            registered = true;
+            UpdateWsClientCountUi();
+
+            if (superseded is not null && !ReferenceEquals(superseded, client))
+            {
+                _ = CloseSingleWebSocketAsync(superseded, "Superseded by newer connection", CancellationToken.None);
+            }
 
             await ReceiveWsLoopAsync(client, context.RequestAborted).ConfigureAwait(false);
         }
@@ -549,9 +614,14 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
         }
         finally
         {
-            _wsClients.TryRemove(client.ConnectionId, out _);
+            if (registered)
+            {
+                // Remove only if this exact instance is still the active entry for client.DeviceId.
+                _wsClients.TryRemove(new KeyValuePair<string, ConnectedWsClient>(client.DeviceId, client));
+                UpdateWsClientCountUi();
+            }
+
             client.SendGate.Dispose();
-            UpdateWsClientCountUi();
         }
     }
 
@@ -618,9 +688,12 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
         }
     }
 
-    private async Task BroadcastDataChangedAsync(string? originDeviceId, CancellationToken cancellationToken = default)
+    private async Task BroadcastDataChangedAsync(
+        string? originDeviceId,
+        CancellationToken cancellationToken = default,
+        bool allowWhileClosing = false)
     {
-        if (_wsClients.IsEmpty)
+        if ((!allowWhileClosing && _closing) || _wsClients.IsEmpty)
         {
             return;
         }
@@ -635,22 +708,33 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
             return;
         }
 
+        string effectiveOrigin = string.IsNullOrWhiteSpace(originDeviceId) ? _settings.DeviceId : originDeviceId;
         var message = new WsServerMessage
         {
             Type = "data_changed",
             ServerSeq = serverSeq,
             ServerTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            OriginDeviceId = string.IsNullOrWhiteSpace(originDeviceId) ? _settings.DeviceId : originDeviceId
+            OriginDeviceId = effectiveOrigin
         };
 
         byte[] utf8Bytes = JsonSerializer.SerializeToUtf8Bytes(message, SyncJsonContext.Default.WsServerMessage);
         List<Task> tasks = [];
         foreach (ConnectedWsClient client in _wsClients.Values)
         {
+            // S-25: Do not echo data_changed back to the originating peer device.
+            if (!string.IsNullOrWhiteSpace(originDeviceId) &&
+                string.Equals(client.DeviceId, originDeviceId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             tasks.Add(SendRawWsBytesAsync(client, utf8Bytes, cancellationToken));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        if (tasks.Count > 0)
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
     }
 
     private static async Task SendWsMessageAsync(
@@ -770,8 +854,89 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 
     private void OnRepositorySyncDataChanged(object? sender, DataChangedEventArgs e)
     {
+        if (_closing)
+        {
+            return;
+        }
+
         Interlocked.Exchange(ref _lastChangeTimestampMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        _ = Task.Run(() => BroadcastDataChangedAsync(e.OriginDeviceId));
+
+        // S-25: 300ms trailing-edge debounce coalescing bursts into a single WS data_changed frame.
+        lock (_broadcastLock)
+        {
+            if (!_hasPendingBroadcast)
+            {
+                _hasPendingBroadcast = true;
+                _pendingBroadcastOrigin = e.OriginDeviceId;
+            }
+            else if (!string.Equals(_pendingBroadcastOrigin, e.OriginDeviceId, StringComparison.Ordinal))
+            {
+                // Multiple distinct origins within one burst -> broadcast to everyone.
+                _pendingBroadcastOrigin = null;
+            }
+
+            _broadcastDebounceTimer?.Change(BroadcastDebounceMs, Timeout.Infinite);
+        }
+    }
+
+    private void OnBroadcastDebounceElapsed(object? state)
+    {
+        if (_closing)
+        {
+            return;
+        }
+
+        string? origin;
+        lock (_broadcastLock)
+        {
+            if (!_hasPendingBroadcast)
+            {
+                return;
+            }
+
+            _hasPendingBroadcast = false;
+            origin = _pendingBroadcastOrigin;
+            _pendingBroadcastOrigin = null;
+        }
+
+        _ = Task.Run(() => BroadcastDataChangedAsync(origin));
+    }
+
+    private void EnqueueBufferedLog(PendingSpikeEvent ev)
+    {
+        _pendingLogBuffer.Enqueue(ev);
+        while (_pendingLogBuffer.Count > MaxBufferedHttpLogs)
+        {
+            _pendingLogBuffer.TryDequeue(out _);
+        }
+    }
+
+    private async Task FlushPendingLogBufferAsync()
+    {
+        if (_pendingLogBuffer.IsEmpty)
+        {
+            return;
+        }
+
+        var batch = new List<PendingSpikeEvent>(64);
+        while (_pendingLogBuffer.TryDequeue(out PendingSpikeEvent? item))
+        {
+            batch.Add(item);
+        }
+
+        if (batch.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _database.InsertSpikeEventsBatchAsync(batch).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore transient DB flush errors.
+        }
     }
 
     private void OnPeerPaired(object? sender, PeerPairedEventArgs e)

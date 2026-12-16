@@ -27,6 +27,21 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <ToggleSwitch
+                        MinWidth="0"
+                        VerticalAlignment="Center"
+                        OnContent="Debug 日志"
+                        OffContent="Info 日志"
+                        IsOn="{x:Bind ViewModel.IsDebugLoggingEnabled, Mode=TwoWay}" />
+                    <Button
+                        CornerRadius="8"
+                        IsEnabled="{x:Bind views:DiagnosticsPage.NotBool(ViewModel.IsExportingBundle), Mode=OneWay}"
+                        Command="{x:Bind ViewModel.ExportDiagnosticBundleCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE7B8;" FontSize="13" VerticalAlignment="Center" />
+                            <TextBlock Text="导出诊断包" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <Button
                         CornerRadius="8"
                         Command="{x:Bind ViewModel.CopyDiagnosticSummaryCommand}">

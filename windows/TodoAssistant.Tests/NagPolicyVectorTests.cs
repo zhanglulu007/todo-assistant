@@ -11,6 +11,7 @@ public sealed class NagPolicyVectorTests
         int Version,
         List<StateTransitionCase> StateTransitionCases,
         List<SnoozeTonightCase> SnoozeTonightCases,
+        List<SnoozeTonightCase>? SnoozeTomorrowMorningCases = null,
         List<DeadlineSnoozeCase>? DeadlinePreDueSnoozeCases = null,
         List<StateTransitionCase>? TimerAutoDoneCases = null);
 
@@ -42,7 +43,8 @@ public sealed class NagPolicyVectorTests
         string Name,
         string NowIso,
         string Timezone,
-        string ExpectedIso);
+        string ExpectedIso,
+        string? ExpectedLabel = null);
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -142,6 +144,25 @@ public sealed class NagPolicyVectorTests
 
         long actualMs = ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, c.Timezone);
         Assert.Equal(expectedMs, actualMs);
+        if (!string.IsNullOrEmpty(c.ExpectedLabel))
+        {
+            Assert.Equal(c.ExpectedLabel, ReminderStateMachine.GetSnoozeTonightLabel(nowMs, c.Timezone));
+        }
+    }
+
+    [Fact]
+    public void SnoozeTomorrowMorningVectors_MatchExpected()
+    {
+        List<SnoozeTonightCase>? cases = LoadDoc().SnoozeTomorrowMorningCases;
+        Assert.NotNull(cases);
+        Assert.NotEmpty(cases!);
+        foreach (SnoozeTonightCase c in cases!)
+        {
+            long nowMs = TestVectorPaths.ParseIsoToUtcMs(c.NowIso);
+            long expectedMs = TestVectorPaths.ParseIsoToUtcMs(c.ExpectedIso);
+            long actualMs = ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, c.Timezone);
+            Assert.Equal(expectedMs, actualMs);
+        }
     }
 
     [Fact]

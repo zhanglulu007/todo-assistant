@@ -13,7 +13,8 @@ param(
     [int]$TcpPort = 52817,
     [int]$UdpPort = 52818,
     [ValidateSet('Private', 'Private,Public', 'Any')]
-    [string]$Profile = 'Private'
+    [string]$Profile = 'Private',
+    [string]$Program = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,16 +45,22 @@ function Set-TodoAssistantRule {
         Write-Host "Creating firewall rule: $DisplayName ($Protocol/$Port, Profile=$Profile)"
     }
 
-    New-NetFirewallRule `
-        -DisplayName $DisplayName `
-        -Name $DisplayName `
-        -Direction Inbound `
-        -Action Allow `
-        -Protocol $Protocol `
-        -LocalPort $Port `
-        -Profile $profiles `
-        -Enabled True `
-        -Description $Description | Out-Null
+    $ruleParams = @{
+        DisplayName = $DisplayName
+        Name        = $DisplayName
+        Direction   = 'Inbound'
+        Action      = 'Allow'
+        Protocol    = $Protocol
+        LocalPort   = $Port
+        Profile     = $profiles
+        Enabled     = 'True'
+        Description = $Description
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Program) -and (Test-Path $Program)) {
+        $ruleParams['Program'] = $Program
+    }
+
+    New-NetFirewallRule @ruleParams | Out-Null
 }
 
 Set-TodoAssistantRule `

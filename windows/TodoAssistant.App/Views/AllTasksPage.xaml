@@ -173,7 +173,7 @@
                                         Content="开始计时"
                                         CornerRadius="8"
                                         Style="{StaticResource AccentButtonStyle}"
-                                        Visibility="{x:Bind views:AllTasksPage.BoolToVis(IsTimer)}"
+                                        Visibility="{x:Bind views:AllTasksPage.BoolToVis(CanStartTimer)}"
                                         Tag="{x:Bind}"
                                         Click="StartTimer_Click" />
                                     <Button

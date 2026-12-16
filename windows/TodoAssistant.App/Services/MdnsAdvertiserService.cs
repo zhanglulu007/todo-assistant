@@ -143,6 +143,11 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
             }
 
             var tcs = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            GCHandle callbackPin = default;
+            int callbackInvoked = 0;
+            IntPtr capturedInstancePtr = instancePtr;
+            bool deferFreeUntilCallback = false;
+
             NativeMdnsInterop.DnsServiceRegisterCompleteCallback callback = (status, _, callbackInstance) =>
             {
                 if (callbackInstance != IntPtr.Zero)
@@ -151,8 +156,29 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                     NativeMdnsInterop.DnsServiceFreeInstance(callbackInstance);
                 }
 
+                Interlocked.Exchange(ref callbackInvoked, 1);
                 tcs.TrySetResult(status);
+
+                // S-11: If the registration timed out earlier, safely release the deferred instance & pinned handle now that native callback completed.
+                lock (_sync)
+                {
+                    if (deferFreeUntilCallback)
+                    {
+                        if (capturedInstancePtr != IntPtr.Zero)
+                        {
+                            NativeMdnsInterop.DnsServiceFreeInstance(capturedInstancePtr);
+                            capturedInstancePtr = IntPtr.Zero;
+                        }
+
+                        if (callbackPin.IsAllocated)
+                        {
+                            callbackPin.Free();
+                        }
+                    }
+                }
             };
+
+            callbackPin = GCHandle.Alloc(callback);
 
             lock (_sync)
             {
@@ -175,6 +201,11 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
             uint rc = NativeMdnsInterop.DnsServiceRegister(ref _nativeRequest, ref _nativeCancel);
             if (rc != NativeMdnsInterop.DnsRequestPending && rc != NativeMdnsInterop.ErrorSuccess)
             {
+                if (callbackPin.IsAllocated)
+                {
+                    callbackPin.Free();
+                }
+
                 CleanupNativeInstanceOnly();
                 return (false, $"DnsServiceRegister 返回错误码 {rc}");
             }
@@ -189,8 +220,45 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
-                CleanupNativeInstanceOnly();
+                // S-11: Cancel pending native registration and wait up to 2s for callback drain.
+                try
+                {
+                    _ = NativeMdnsInterop.DnsServiceRegisterCancel(ref _nativeCancel);
+                    await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Callback still pending.
+                }
+
+                lock (_sync)
+                {
+                    if (Volatile.Read(ref callbackInvoked) == 1)
+                    {
+                        if (callbackPin.IsAllocated)
+                        {
+                            callbackPin.Free();
+                        }
+
+                        CleanupNativeInstanceOnly();
+                    }
+                    else
+                    {
+                        // Leave callback pinned and instance pointer intact until late callback arrives (or process exit)
+                        // so native dnsapi worker thread can never jump to freed delegate/memory.
+                        deferFreeUntilCallback = true;
+                        _nativeInstancePtr = IntPtr.Zero;
+                        _registerCallback = null;
+                        _registerTcs = null;
+                    }
+                }
+
                 return (false, "DnsServiceRegister 回调超时 (5s)");
+            }
+
+            if (callbackPin.IsAllocated)
+            {
+                callbackPin.Free();
             }
 
             if (callbackStatus != NativeMdnsInterop.ErrorSuccess)
@@ -266,6 +334,11 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
             try
             {
                 var deregTcs = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int deregDone = 0;
+                GCHandle deregPin = default;
+                IntPtr capturedPtr = _nativeInstancePtr;
+                bool deferDeregFree = false;
+
                 NativeMdnsInterop.DnsServiceRegisterCompleteCallback deregCallback = (status, _, callbackInstance) =>
                 {
                     if (callbackInstance != IntPtr.Zero)
@@ -273,9 +346,28 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                         NativeMdnsInterop.DnsServiceFreeInstance(callbackInstance);
                     }
 
+                    Interlocked.Exchange(ref deregDone, 1);
                     deregTcs.TrySetResult(status);
+
+                    lock (_sync)
+                    {
+                        if (deferDeregFree)
+                        {
+                            if (capturedPtr != IntPtr.Zero)
+                            {
+                                NativeMdnsInterop.DnsServiceFreeInstance(capturedPtr);
+                                capturedPtr = IntPtr.Zero;
+                            }
+
+                            if (deregPin.IsAllocated)
+                            {
+                                deregPin.Free();
+                            }
+                        }
+                    }
                 };
 
+                deregPin = GCHandle.Alloc(deregCallback);
                 _deregisterCallback = deregCallback;
                 _deregisterTcs = deregTcs;
 
@@ -291,16 +383,33 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                     }
                     catch (TimeoutException)
                     {
-                        // Ignore timeout during shutdown.
+                        // Leave callback pinned safely until late completion or process exit.
+                    }
+                }
+
+                lock (_sync)
+                {
+                    if (rc != NativeMdnsInterop.DnsRequestPending || Volatile.Read(ref deregDone) == 1)
+                    {
+                        if (deregPin.IsAllocated)
+                        {
+                            deregPin.Free();
+                        }
+
+                        CleanupNativeInstanceOnly();
+                    }
+                    else
+                    {
+                        deferDeregFree = true;
+                        _nativeInstancePtr = IntPtr.Zero;
+                        _deregisterCallback = null;
+                        _deregisterTcs = null;
                     }
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Error during native mDNS deregistration.");
-            }
-            finally
-            {
                 CleanupNativeInstanceOnly();
             }
         }

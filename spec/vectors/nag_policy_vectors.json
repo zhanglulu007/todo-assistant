@@ -133,14 +133,49 @@
   ],
   "snoozeTonightCases": [
     {
+      "name": "early_morning_00_30_snoozes_to_today_20_00",
+      "nowIso": "2026-12-01T00:30:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-01T20:00:00+08:00",
+      "expectedLabel": "今天 20:00"
+    },
+    {
       "name": "afternoon_snoozes_to_tonight_20_00",
       "nowIso": "2026-12-01T15:00:00+08:00",
       "timezone": "Asia/Shanghai",
-      "expectedIso": "2026-12-01T20:00:00+08:00"
+      "expectedIso": "2026-12-01T20:00:00+08:00",
+      "expectedLabel": "今晚 20:00"
     },
     {
       "name": "after_19_30_snoozes_to_tomorrow_09_00",
       "nowIso": "2026-12-01T19:30:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-02T09:00:00+08:00",
+      "expectedLabel": "明早 9:00"
+    }
+  ],
+  "snoozeTomorrowMorningCases": [
+    {
+      "name": "early_morning_00_30_resolves_to_today_09_00",
+      "nowIso": "2026-12-01T00:30:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-01T09:00:00+08:00"
+    },
+    {
+      "name": "early_morning_04_59_resolves_to_today_09_00",
+      "nowIso": "2026-12-01T04:59:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-01T09:00:00+08:00"
+    },
+    {
+      "name": "at_05_00_resolves_to_tomorrow_09_00",
+      "nowIso": "2026-12-01T05:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "expectedIso": "2026-12-02T09:00:00+08:00"
+    },
+    {
+      "name": "afternoon_15_00_resolves_to_tomorrow_09_00",
+      "nowIso": "2026-12-01T15:00:00+08:00",
       "timezone": "Asia/Shanghai",
       "expectedIso": "2026-12-02T09:00:00+08:00"
     }

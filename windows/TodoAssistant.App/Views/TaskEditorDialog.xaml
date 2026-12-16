@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:TodoAssistant.App.Controls"
     Title="新建待办"
+    Style="{StaticResource DefaultContentDialogStyle}"
     PrimaryButtonText="保存"
     CloseButtonText="取消"
     DefaultButton="Primary"
@@ -65,6 +66,11 @@
             <!-- Dynamic Trigger Config Container -->
             <Border Style="{StaticResource IosElevatedCardStyle}" Padding="16,14">
                 <StackPanel Spacing="10">
+                    <TextBlock
+                        x:Name="TimezoneHintText"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextSecondaryBrush}"
+                        Visibility="Collapsed" />
                     <!-- 1. ONCE -->
                     <StackPanel x:Name="OncePanel" Spacing="10">
                         <Grid ColumnSpacing="12">

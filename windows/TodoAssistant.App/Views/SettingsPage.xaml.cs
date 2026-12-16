@@ -68,6 +68,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        ViewModel.FlushPendingDebouncedSave();
         _syncProcessor.PeerPaired -= OnPeerPaired;
         _syncProcessor.RemoteSyncMerged -= OnSyncActivity;
         _syncProcessor.SyncPullServed -= OnSyncActivity;
@@ -110,9 +111,61 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (ViewModel.HasPendingLocalSave)
+            {
+                return;
+            }
+
             ViewModel.SyncFromState();
             UpdateThemeSegmentVisuals();
         });
+    }
+
+    private void CleanupLegacyQuickTimers_Click(object sender, RoutedEventArgs e)
+    {
+        // F-23 / R11: Preview exact legacy "N分钟快速倒计时" templates before soft-deleting.
+        UiSafe.Run(async () =>
+        {
+            TodoAssistant.Core.Data.TodoRepository repo = App.Services.GetRequiredService<TodoAssistant.Core.Data.TodoRepository>();
+            IReadOnlyList<TodoAssistant.Core.Models.TaskItem> legacy = await repo.GetLegacyQuickTimerTemplatesAsync();
+            if (legacy.Count == 0)
+            {
+                MainWindow.ShowGlobalBanner("未发现可清理的旧版「快速倒计时」永久模板。", severity: InfoBarSeverity.Informational);
+                return;
+            }
+
+            var listPanel = new StackPanel { Spacing = 6 };
+            listPanel.Children.Add(new TextBlock
+            {
+                Text = $"检测到 {legacy.Count} 个旧版快速倒计时模板（不包含运行中的计时和自定义模板）。清理后将软删除并同步到配对设备：",
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var previewList = new ListView
+            {
+                MaxHeight = 200,
+                SelectionMode = ListViewSelectionMode.None,
+                ItemsSource = legacy.Select(t => $"• {t.Title}（{t.TimerMinutes ?? 1} 分钟）").ToList()
+            };
+            listPanel.Children.Add(previewList);
+
+            var dialog = new ContentDialog
+            {
+                Title = "清理旧版快速计时模板",
+                Content = listPanel,
+                PrimaryButtonText = $"确认清理 ({legacy.Count})",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+
+            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+            ContentDialogResult? res = await dialogService.ShowAsync(dialog, this);
+            if (res == ContentDialogResult.Primary)
+            {
+                int cleaned = await repo.CleanupLegacyQuickTimerTemplatesAsync(legacy.Select(t => t.Id).ToList());
+                MainWindow.ShowGlobalBanner($"已清理 {cleaned} 个旧版快速计时模板。", severity: InfoBarSeverity.Success);
+            }
+        }, "清理旧快速计时模板");
     }
 
     private void OnPeerPaired(object? sender, PeerPairedEventArgs e)
@@ -231,9 +284,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         var copyBtn = new Button { Content = "复制配对链接", CornerRadius = new CornerRadius(8) };
         copyBtn.Click += (_, _) =>
         {
-            var dp = new DataPackage();
-            dp.SetText(currentSession.Uri);
-            Clipboard.SetContent(dp);
+            ClipboardHelper.TrySetText(currentSession.Uri);
             inlineFeedbackText.Text = "已复制配对链接到剪贴板，可在手机端粘贴配对";
             inlineFeedbackText.Visibility = Visibility.Visible;
         };
@@ -272,9 +323,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
             Title = "局域网配对二维码",
             Content = contentPanel,
             CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme
+            DefaultButton = ContentDialogButton.Close
         };
 
         var countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -284,7 +333,8 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         countdownTimer.Start();
         try
         {
-            await dialog.ShowAsync();
+            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
+            await dialogService.ShowAsync(dialog, this);
         }
         finally
         {

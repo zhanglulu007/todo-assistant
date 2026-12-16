@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.Data.Sqlite;
 using TodoAssistant.Core.Data;
 
 namespace TodoAssistant.Core.Sync;
@@ -71,6 +72,8 @@ public sealed class SyncProtocolProcessor
 {
     private static readonly IReadOnlyDictionary<string, string> EmptyHeaders =
         new Dictionary<string, string>(StringComparer.Ordinal);
+    private const long WsReplayWindowMs = 10L * 60 * 1000;
+    private const int WsReplayCacheMaxEntries = 4096;
 
     private readonly AppDatabase _database;
     private readonly TodoRepository _repository;
@@ -78,6 +81,9 @@ public sealed class SyncProtocolProcessor
     private readonly Func<string> _getServerDeviceId;
     private readonly Func<string> _getServerDeviceName;
     private readonly TimeProvider _timeProvider;
+    private readonly Lock _wsReplayLock = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, long SeenAtMs)>> _wsReplayIndex = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, long SeenAtMs)> _wsReplayOrder = new();
 
     public event EventHandler<PeerPairedEventArgs>? PeerPaired;
     public event EventHandler<RemoteSyncMergedEventArgs>? RemoteSyncMerged;
@@ -288,6 +294,13 @@ public sealed class SyncProtocolProcessor
         {
             return Error(400, "invalid_payload", message: ex.Message);
         }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 787 ||
+                                         (ex.SqliteErrorCode == 19 &&
+                                          ex.Message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)))
+        {
+            // S-20: Orphan FK reference in push payload returns HTTP 400 orphan_reference (not 500).
+            return Error(400, "orphan_reference", message: ex.Message);
+        }
 
         long respTs = NowMs();
         await _database.UpdateSyncPeerLastSyncAsync(
@@ -374,7 +387,44 @@ public sealed class SyncProtocolProcessor
             return new WsAuthResult(false, 401, SerializeError("invalid_signature"), null);
         }
 
+        // S-26: Reject replayed WebSocket upgrade signatures within the 10-minute sliding LRU window.
+        if (!TryRecordWsUpgradeNonce(deviceId, reqTs, signature, nowMs))
+        {
+            return new WsAuthResult(false, 401, SerializeError("replay_detected"), null);
+        }
+
         return new WsAuthResult(true, 200, null, peer);
+    }
+
+    private bool TryRecordWsUpgradeNonce(string deviceId, long reqTs, string signature, long nowMs)
+    {
+        string replayKey = $"{deviceId}|{reqTs.ToString(CultureInfo.InvariantCulture)}|{signature}";
+        lock (_wsReplayLock)
+        {
+            // Lazily evict expired entries from the tail (oldest first).
+            while (_wsReplayOrder.Last is LinkedListNode<(string Key, long SeenAtMs)> tail &&
+                   nowMs - tail.Value.SeenAtMs > WsReplayWindowMs)
+            {
+                _wsReplayOrder.RemoveLast();
+                _wsReplayIndex.Remove(tail.Value.Key);
+            }
+
+            if (_wsReplayIndex.ContainsKey(replayKey))
+            {
+                return false;
+            }
+
+            while (_wsReplayOrder.Count >= WsReplayCacheMaxEntries &&
+                   _wsReplayOrder.Last is LinkedListNode<(string Key, long SeenAtMs)> oldest)
+            {
+                _wsReplayOrder.RemoveLast();
+                _wsReplayIndex.Remove(oldest.Value.Key);
+            }
+
+            LinkedListNode<(string Key, long SeenAtMs)> node = _wsReplayOrder.AddFirst((replayKey, nowMs));
+            _wsReplayIndex[replayKey] = node;
+            return true;
+        }
     }
 
     private async Task<(SyncHttpResponse? ErrorResponse, SyncPeerRecord? Peer, byte[]? HmacKey, byte[]? EncKey, long ReqTs)>

@@ -61,7 +61,7 @@ public sealed partial class AllTasksViewModel : ObservableObject
 
     public async Task LoadDebouncedAsync(int delayMs = 250)
     {
-        CancellationTokenSource cts = ResetLoadCts();
+        using CancellationTokenSource cts = ResetLoadCts();
         try
         {
             await Task.Delay(delayMs, cts.Token).ConfigureAwait(false);
@@ -71,11 +71,15 @@ public sealed partial class AllTasksViewModel : ObservableObject
         {
             // Superseded by newer search/filter input.
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _loadCts, null, cts);
+        }
     }
 
     public async Task LoadAsync()
     {
-        CancellationTokenSource cts = ResetLoadCts();
+        using CancellationTokenSource cts = ResetLoadCts();
         try
         {
             await LoadCoreAsync(cts.Token).ConfigureAwait(false);
@@ -84,15 +88,19 @@ public sealed partial class AllTasksViewModel : ObservableObject
         {
             // Superseded by newer load.
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _loadCts, null, cts);
+        }
     }
 
     public void CancelPendingLoads()
     {
+        // S-10: Cancel only; never dispose an in-flight CTS while LoadCoreAsync still reads its Token!
         CancellationTokenSource? prev = Interlocked.Exchange(ref _loadCts, null);
         if (prev is not null)
         {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
+            try { prev.Cancel(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -102,8 +110,7 @@ public sealed partial class AllTasksViewModel : ObservableObject
         CancellationTokenSource? prev = Interlocked.Exchange(ref _loadCts, next);
         if (prev is not null)
         {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
+            try { prev.Cancel(); } catch (ObjectDisposedException) { }
         }
 
         return next;

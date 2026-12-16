@@ -10,6 +10,7 @@ import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.CalendarMode
 import com.todoassistant.domain.OccurrenceWithTask
 import com.todoassistant.domain.RecurrenceEngine
+import com.todoassistant.domain.ReminderStateMachine
 import com.todoassistant.domain.SubtaskItem
 import com.todoassistant.domain.Task
 import com.todoassistant.domain.TaskWithDetails
@@ -462,9 +463,7 @@ class AiOperationExecutor @Inject constructor(
                 todoRepository.snoozeTonightWithUndo(target.occurrence.id, nowMs, zoneId.id)
             }
             op.preset.equals("tomorrow_morning", ignoreCase = true) -> {
-                val tomorrowDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate().plusDays(1)
-                val tomorrow9Ms = ZonedDateTime.of(tomorrowDate, LocalTime.of(9, 0), zoneId)
-                    .toInstant().toEpochMilli()
+                val tomorrow9Ms = ReminderStateMachine.computeSnoozeTomorrowMorningMs(nowMs, zoneId.id)
                 todoRepository.snoozeWithUndo(target.occurrence.id, tomorrow9Ms, nowMs)
             }
             else -> todoRepository.snoozeMinutesWithUndo(target.occurrence.id, 10, nowMs)

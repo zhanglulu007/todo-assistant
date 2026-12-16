@@ -36,6 +36,13 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly AiAssistantService _aiService;
 
     private bool _suppressChanges;
+    private Timer? _debounceSaveTimer;
+    private readonly Lock _debounceLock = new();
+    private string? _pendingDebounceMessage;
+    private bool _pendingRefreshDigest;
+    private bool _hasPendingDebouncedSave;
+
+    public bool HasPendingLocalSave => _hasPendingDebouncedSave;
 
     public DiagnosticsState Diagnostics { get; }
     public ObservableCollection<PairedDeviceDisplayItem> PairedDevices { get; } = [];
@@ -46,6 +53,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool StartWithWindows { get; set; }
+
+    [ObservableProperty]
+    public partial bool AutostartDisabledBySystem { get; set; }
 
     [ObservableProperty]
     public partial string AutostartCommandPreview { get; set; }
@@ -213,8 +223,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         try
         {
             ThemeMode = string.IsNullOrWhiteSpace(_settings.ThemeMode) ? "system" : _settings.ThemeMode;
-            StartWithWindows = _autostart.IsEnabled();
-            AutostartCommandPreview = _autostart.GetCurrentCommand() ?? "未注册开机自启项";
+            AutostartState autostartState = _autostart.GetState();
+            StartWithWindows = autostartState == AutostartState.Enabled;
+            AutostartDisabledBySystem = autostartState == AutostartState.DisabledBySystem;
+            AutostartCommandPreview = autostartState == AutostartState.DisabledBySystem
+                ? $"已被 Windows 系统禁用（当前注册项：{_autostart.GetCurrentCommand()}）"
+                : (_autostart.GetCurrentCommand() ?? "未注册开机自启项");
 
             QuickAddHotkeyEnabled = _settings.QuickAddHotkeyEnabled;
             HotkeyStatusText = _hotkeyService.StatusText;
@@ -450,14 +464,78 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowStatus($"已保存默认提醒方式：{mode.ToDisplayName()}。");
     }
 
+    [RelayCommand]
+    private void OpenWindowsStartupSettings()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:startupapps") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"无法打开系统启动应用设置：{ex.Message}", InfoBarSeverity.Error);
+        }
+    }
+
+    /// <summary>
+    /// N-35 / I-22: Coalesces rapid NumberBox &amp; TimePicker edits into a single settings.json write (600ms debounce).
+    /// </summary>
+    private void ScheduleDebouncedSave(string statusMessage, bool refreshDigest = false)
+    {
+        lock (_debounceLock)
+        {
+            _hasPendingDebouncedSave = true;
+            _pendingDebounceMessage = statusMessage;
+            _pendingRefreshDigest |= refreshDigest;
+
+            _debounceSaveTimer ??= new Timer(OnDebouncedSaveElapsed, null, Timeout.Infinite, Timeout.Infinite);
+            _debounceSaveTimer.Change(600, Timeout.Infinite);
+        }
+    }
+
+    public void FlushPendingDebouncedSave()
+    {
+        string? message;
+        bool refreshDigest;
+        lock (_debounceLock)
+        {
+            if (!_hasPendingDebouncedSave)
+            {
+                return;
+            }
+
+            _hasPendingDebouncedSave = false;
+            message = _pendingDebounceMessage;
+            refreshDigest = _pendingRefreshDigest;
+            _pendingDebounceMessage = null;
+            _pendingRefreshDigest = false;
+            _debounceSaveTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        _settingsStore.Save(_settings);
+        if (refreshDigest)
+        {
+            _orchestrator.RefreshDigestSchedule();
+        }
+
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            ShowStatus(message);
+        }
+    }
+
+    private void OnDebouncedSaveElapsed(object? state)
+    {
+        Diagnostics.RunOnUi(FlushPendingDebouncedSave);
+    }
+
     partial void OnDefaultNagIntervalMinutesChanged(double value)
     {
         if (_suppressChanges || double.IsNaN(value)) return;
         int minutes = Math.Clamp((int)Math.Round(value), 1, 240);
         if (_settings.DefaultNagIntervalMinutes == minutes) return;
         _settings.DefaultNagIntervalMinutes = minutes;
-        _settingsStore.Save(_settings);
-        ShowStatus($"已保存默认重复提醒间隔：{minutes} 分钟。");
+        ScheduleDebouncedSave($"已保存默认重复提醒间隔：{minutes} 分钟。");
     }
 
     partial void OnDefaultNagMaxCountChanged(double value)
@@ -466,8 +544,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         int count = Math.Clamp((int)Math.Round(value), 0, 100);
         if (_settings.DefaultNagMaxCount == count) return;
         _settings.DefaultNagMaxCount = count;
-        _settingsStore.Save(_settings);
-        ShowStatus(count == 0
+        ScheduleDebouncedSave(count == 0
             ? "已保存默认最大重复次数：不限次数。"
             : $"已保存默认最大重复次数：{count} 次。");
     }
@@ -504,9 +581,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         int minutes = TimeSpanToMinutes(value);
         if (_settings.QuietHoursStartMinutes == minutes) return;
         _settings.QuietHoursStartMinutes = minutes;
-        _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
-        ShowStatus($"已保存夜间静默开始时间：{FormatMinutes(minutes)}。");
+        ScheduleDebouncedSave($"已保存夜间静默开始时间：{FormatMinutes(minutes)}。");
     }
 
     partial void OnQuietHoursEndTimeChanged(TimeSpan value)
@@ -515,9 +591,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         int minutes = TimeSpanToMinutes(value);
         if (_settings.QuietHoursEndMinutes == minutes) return;
         _settings.QuietHoursEndMinutes = minutes;
-        _settingsStore.Save(_settings);
         UpdateQuietHoursWindowSummary();
-        ShowStatus($"已保存夜间静默结束时间：{FormatMinutes(minutes)}。");
+        ScheduleDebouncedSave($"已保存夜间静默结束时间：{FormatMinutes(minutes)}。");
     }
 
     partial void OnQuietHoursAllowAlarmBypassChanged(bool value)
@@ -549,9 +624,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         int minutes = TimeSpanToMinutes(value);
         if (_settings.MissedSummaryTimeMinutes == minutes) return;
         _settings.MissedSummaryTimeMinutes = minutes;
-        _settingsStore.Save(_settings);
-        _orchestrator.RefreshDigestSchedule();
-        ShowStatus($"已保存每日汇总推送时间：{FormatMinutes(minutes)}。");
+        ScheduleDebouncedSave($"已保存每日汇总推送时间：{FormatMinutes(minutes)}。", refreshDigest: true);
     }
 
     partial void OnLlmModelPresetIndexChanged(int value)
@@ -790,8 +863,16 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     public async Task RefreshSyncStatusAsync()
     {
-        Diagnostics.RefreshLanAddresses();
-        FirewallStatusSnapshot fw = await Task.Run(() => _firewall.CheckStatus()).ConfigureAwait(false);
+        FirewallStatusSnapshot fw = await Task.Run(() =>
+        {
+            Diagnostics.RefreshLanAddresses();
+            int expectedTcp = _lanServer.BoundPort > 0 ? _lanServer.BoundPort : _settings.SyncPort;
+            return _firewall.CheckStatus(
+                expectedTcpPort: expectedTcp,
+                expectedUdpPort: _settings.UdpDiscoveryPort,
+                usedFallbackPort: _lanServer.UsedFallbackPort,
+                preferredPort: _lanServer.PreferredPort);
+        }).ConfigureAwait(false);
         Diagnostics.RunOnUi(() =>
         {
             Diagnostics.FirewallTcpRuleExists = fw.TcpRuleExists;
@@ -809,7 +890,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         int tcpPort = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
         var (_, _, message) = await _firewall.RunAddFirewallRulesElevatedAsync(tcpPort, _settings.UdpDiscoveryPort, "Private");
 
-        FirewallStatusSnapshot fw = await Task.Run(() => _firewall.CheckStatus()).ConfigureAwait(false);
+        FirewallStatusSnapshot fw = await Task.Run(() => _firewall.CheckStatus(
+            expectedTcpPort: tcpPort,
+            expectedUdpPort: _settings.UdpDiscoveryPort,
+            usedFallbackPort: _lanServer.UsedFallbackPort,
+            preferredPort: _lanServer.PreferredPort)).ConfigureAwait(false);
         Diagnostics.RunOnUi(() =>
         {
             Diagnostics.FirewallTcpRuleExists = fw.TcpRuleExists;

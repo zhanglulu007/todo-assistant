@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using TodoAssistant.Core.Clock;
 using TodoAssistant.Core.Identity;
@@ -163,8 +164,12 @@ public sealed class TodoRepository
         NormalizeTaskForSave(task, title);
         task.UpdatedAtMs = now;
 
+        var cancelledIds = new List<string>();
         await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
+            TaskItem? previous = await GetTaskByIdInTxAsync(conn, tx, task.Id, includeDeleted: true, cancellationToken).ConfigureAwait(false);
+            bool scheduleChanged = previous is null || HasScheduleDefinitionChanged(previous, task);
+
             task.Hlc = _hlc.Tick(now);
             task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
 
@@ -175,17 +180,29 @@ public sealed class TodoRepository
                 await ReconcileTaskTagsInTxAsync(conn, tx, task.Id, tagIds, now, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!task.Deleted && !task.Archived)
+            if (task.Archived)
             {
-                await ReconcileOccurrencesAfterTaskEditInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+                List<string> cleared = await ClearFutureFiresForTaskInTxAsync(conn, tx, task.Id, now, cancellationToken).ConfigureAwait(false);
+                cancelledIds.AddRange(cleared);
             }
-            else if (task.Archived)
+            else if (!task.Deleted)
             {
-                await ClearFutureFiresForTaskInTxAsync(conn, tx, task.Id, now, cancellationToken).ConfigureAwait(false);
+                if (previous is not null && previous.Archived)
+                {
+                    await RestoreOccurrencesOnUnarchiveInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (scheduleChanged)
+                {
+                    await ReconcileOccurrencesAfterTaskEditInTxAsync(conn, tx, task, now, cancelledIds, cancellationToken).ConfigureAwait(false);
+                }
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        RaiseDataChanged(new DataChangedEventArgs(
+            isRemoteMerge: false,
+            originDeviceId: _hlc.DeviceId,
+            cancelledOccurrenceIds: cancelledIds));
         return task;
     }
 
@@ -197,6 +214,7 @@ public sealed class TodoRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         long now = NowMs(nowMs);
 
+        var cancelledIds = new List<string>();
         await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             string hlc = _hlc.Tick(now);
@@ -219,6 +237,7 @@ public sealed class TodoRepository
 
             // Soft-delete non-deleted occurrences of this task individually so each row receives unique monotonic seq/hlc.
             List<string> occIds = await GetActiveOccurrenceIdsForTaskInTxAsync(conn, tx, taskId, cancellationToken).ConfigureAwait(false);
+            cancelledIds.AddRange(occIds);
             foreach (string occId in occIds)
             {
                 string occHlc = _hlc.Tick(now);
@@ -241,7 +260,10 @@ public sealed class TodoRepository
             await ReconcileTaskTagsInTxAsync(conn, tx, taskId, [], now, cancellationToken).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        RaiseDataChanged(new DataChangedEventArgs(
+            isRemoteMerge: false,
+            originDeviceId: _hlc.DeviceId,
+            cancelledOccurrenceIds: cancelledIds));
     }
 
     public async Task SetTaskArchivedAsync(
@@ -253,6 +275,7 @@ public sealed class TodoRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         long now = NowMs(nowMs);
 
+        var cancelledIds = new List<string>();
         await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             TaskItem? task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: false, cancellationToken).ConfigureAwait(false);
@@ -270,15 +293,21 @@ public sealed class TodoRepository
 
             if (archived)
             {
-                await ClearFutureFiresForTaskInTxAsync(conn, tx, taskId, now, cancellationToken).ConfigureAwait(false);
+                List<string> cleared = await ClearFutureFiresForTaskInTxAsync(conn, tx, taskId, now, cancellationToken).ConfigureAwait(false);
+                cancelledIds.AddRange(cleared);
             }
             else
             {
+                // S-03 (1): Restore NextFireAtMs on existing non-terminal occurrences before ensuring initial ones.
+                await RestoreOccurrencesOnUnarchiveInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
                 await EnsureInitialOccurrencesInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
             }
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        RaiseDataChanged(new DataChangedEventArgs(
+            isRemoteMerge: false,
+            originDeviceId: _hlc.DeviceId,
+            cancelledOccurrenceIds: cancelledIds));
     }
 
     public async Task<TaskItem?> GetTaskByIdAsync(
@@ -639,9 +668,20 @@ public sealed class TodoRepository
         return insertedCount;
     }
 
+    private static readonly Regex LegacyQuickTimerTitleRegex = new(
+        @"^(\d+分钟快速倒计时|快速倒计时.*)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public async Task<Occurrence> StartTimerAsync(
         string taskId,
         long? nowMs = null,
+        CancellationToken cancellationToken = default) =>
+        await StartTimerAsync(taskId, nowMs, overrideMinutes: null, cancellationToken).ConfigureAwait(false);
+
+    public async Task<Occurrence> StartTimerAsync(
+        string taskId,
+        long? nowMs,
+        int? overrideMinutes,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
@@ -657,7 +697,14 @@ public sealed class TodoRepository
                 throw new InvalidOperationException($"Task '{taskId}' is not a timer template.");
             }
 
-            int minutes = Math.Max(1, task.TimerMinutes ?? 1);
+            // S-22: Archived timer templates cannot be started directly.
+            if (task.Archived)
+            {
+                throw new InvalidOperationException("已归档的计时模板不能直接开始计时，请先取消归档。");
+            }
+
+            // S-33: Explicit duration override uses requested minutes for this run without mutating the template.
+            int minutes = Math.Max(1, overrideMinutes is > 0 ? overrideMinutes.Value : (task.TimerMinutes ?? 1));
             long scheduledAtMs = RecurrenceEngine.ComputeTimerDueMs(now, minutes);
 
             // Guard against rapid double-click within the same second producing an identical deterministic ID.
@@ -702,6 +749,225 @@ public sealed class TodoRepository
         return created;
     }
 
+    /// <summary>
+    /// F-23 / N-28: Starts a one-off ad-hoc timer recorded in the local-only <c>adhoc_timer_tasks</c> table.
+    /// Excluded from templates &amp; All Tasks, and automatically soft-deleted upon completion/skip/miss (matching Android).
+    /// </summary>
+    public async Task<(TaskItem Task, Occurrence Occurrence)> StartAdhocTimerAsync(
+        int minutes,
+        string? title = null,
+        AckMode ackMode = AckMode.Confirm,
+        NagPolicy? nagPolicy = null,
+        string? timezone = null,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (minutes < 1 || minutes > 1440)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minutes), "倒计时分钟数应在 1 到 1440 之间。");
+        }
+
+        long now = NowMs(nowMs);
+        string resolvedTitle = string.IsNullOrWhiteSpace(title)
+            ? $"{minutes}分钟计时"
+            : title.Trim();
+        string resolvedTz = string.IsNullOrWhiteSpace(timezone)
+            ? TimeZoneHelper.GetDefaultIanaTimeZoneId()
+            : timezone.Trim();
+
+        (TaskItem Task, Occurrence Occurrence) result = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            string taskId = _uuid.NextString();
+            var task = new TaskItem
+            {
+                Id = taskId,
+                Title = resolvedTitle,
+                Notes = string.Empty,
+                TriggerType = TriggerType.Timer,
+                TimerMinutes = minutes,
+                Timezone = resolvedTz,
+                AckMode = ackMode,
+                NagPolicyJson = (nagPolicy ?? NagPolicy.Default).ToJson(),
+                CalendarMode = CalendarMode.Off,
+                SubtasksJson = "[]",
+                Archived = false,
+                CreatedAtMs = now,
+                UpdatedAtMs = now,
+                Hlc = _hlc.Tick(now),
+                Deleted = false,
+                LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false)
+            };
+
+            await UpsertTaskVerbatimInTxAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+
+            await using (var adhocCmd = conn.CreateCommand())
+            {
+                adhocCmd.Transaction = tx;
+                adhocCmd.CommandText = """
+                    INSERT OR REPLACE INTO adhoc_timer_tasks (task_id, created_at_ms)
+                    VALUES ($task_id, $created_at_ms);
+                    """;
+                adhocCmd.Parameters.AddWithValue("$task_id", task.Id);
+                adhocCmd.Parameters.AddWithValue("$created_at_ms", now);
+                await adhocCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            long scheduledAtMs = RecurrenceEngine.ComputeTimerDueMs(now, minutes);
+            string occId = RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Timer, scheduledAtMs);
+
+            var occ = new Occurrence
+            {
+                Id = occId,
+                TaskId = task.Id,
+                ScheduledAtMs = scheduledAtMs,
+                State = OccurrenceState.Pending,
+                SnoozeUntilMs = null,
+                NagCount = 0,
+                FiredLeadIndicesJson = "[]",
+                NextFireAtMs = scheduledAtMs,
+                LastFiredAtMs = null,
+                CompletedAtMs = null,
+                UpdatedAtMs = now,
+                Hlc = _hlc.Tick(now),
+                Deleted = false,
+                LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false)
+            };
+
+            await InsertOccurrenceRowAsync(conn, tx, occ, cancellationToken).ConfigureAwait(false);
+
+            string payload = JsonSerializer.Serialize(
+                new ActionLogPayload(TimerMinutes: minutes),
+                DomainJsonContext.Default.ActionLogPayload);
+            await InsertActionLogInTxAsync(
+                conn, tx, occ.Id, task.Id, ActionLogType.StartTimer, now, payload, cancellationToken).ConfigureAwait(false);
+
+            return (task, occ);
+        }, cancellationToken).ConfigureAwait(false);
+
+        RaiseDataChanged();
+        return result;
+    }
+
+    /// <summary>
+    /// F-23 / R11: Finds legacy permanent "N分钟快速倒计时" templates that have no running timer occurrence.
+    /// </summary>
+    public async Task<IReadOnlyList<TaskItem>> GetLegacyQuickTimerTemplatesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var matches = new List<TaskItem>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT t.*
+                FROM tasks t
+                WHERE t.deleted = 0
+                  AND t.trigger_type = 'timer'
+                  AND NOT EXISTS (SELECT 1 FROM adhoc_timer_tasks a WHERE a.task_id = t.id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM occurrences o
+                      WHERE o.task_id = t.id
+                        AND o.deleted = 0
+                        AND o.state IN ('pending', 'fired', 'snoozed')
+                  )
+                ORDER BY t.created_at_ms DESC;
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                TaskItem item = ReadTask(reader);
+                if (LegacyQuickTimerTitleRegex.IsMatch(item.Title.Trim()))
+                {
+                    matches.Add(item);
+                }
+            }
+
+            return (IReadOnlyList<TaskItem>)matches;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// F-23 / R11: Soft-deletes user-confirmed legacy quick-timer templates with fresh HLCs.
+    /// </summary>
+    public async Task<int> CleanupLegacyQuickTimerTemplatesAsync(
+        IReadOnlyList<string> taskIds,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(taskIds);
+        if (taskIds.Count == 0)
+        {
+            return 0;
+        }
+
+        long now = NowMs(nowMs);
+        int deletedCount = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            int count = 0;
+            foreach (string id in taskIds.Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    continue;
+                }
+
+                TaskItem? task = await GetTaskByIdInTxAsync(conn, tx, id, includeDeleted: false, cancellationToken).ConfigureAwait(false);
+                if (task is null || task.TriggerType != TriggerType.Timer)
+                {
+                    continue;
+                }
+
+                task.Deleted = true;
+                task.UpdatedAtMs = now;
+                task.Hlc = _hlc.Tick(now);
+                task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await UpsertTaskVerbatimInTxAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+                count++;
+            }
+
+            return count;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (deletedCount > 0)
+        {
+            RaiseDataChanged();
+        }
+
+        return deletedCount;
+    }
+
+    private async Task<bool> IsAdhocTimerTaskInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string taskId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM adhoc_timer_tasks WHERE task_id = $task_id LIMIT 1;";
+        cmd.Parameters.AddWithValue("$task_id", taskId);
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null;
+    }
+
+    private async Task MaybeSoftDeleteAdhocTaskInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long now,
+        CancellationToken cancellationToken)
+    {
+        if (task.Deleted || !await IsAdhocTimerTaskInTxAsync(conn, tx, task.Id, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        task.Deleted = true;
+        task.UpdatedAtMs = now;
+        task.Hlc = _hlc.Tick(now);
+        task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        await UpsertTaskVerbatimInTxAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+    }
+
     // =========================================================================
     // Occurrence State Machine Actions
     // =========================================================================
@@ -714,17 +980,25 @@ public sealed class TodoRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(nowMs);
 
+        bool changed = false;
         OccurrenceActionResult result = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
 
             OccurrenceTransitionResult transition = ReminderStateMachine.OnDone(occ, now);
+            if (transition.LogAction is null)
+            {
+                // N-18 idempotent no-op: do not stamp HLC, log, or duplicate next interval.
+                return new OccurrenceActionResult(occ, null);
+            }
+
+            changed = true;
             Occurrence updated = transition.Updated;
             updated.Hlc = _hlc.Tick(now);
             updated.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
 
             await UpdateOccurrenceRowAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false);
-            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction.Value, now, null, cancellationToken).ConfigureAwait(false);
 
             Occurrence? nextIntervalOcc = null;
             if (task.TriggerType == TriggerType.Interval && !task.Deleted && !task.Archived)
@@ -732,10 +1006,19 @@ public sealed class TodoRepository
                 nextIntervalOcc = await ScheduleNextIntervalOccurrenceInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
             }
 
+            // F-23 / N-28: Auto soft-delete ad-hoc timer task upon completion.
+            await MaybeSoftDeleteAdhocTaskInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+
             return new OccurrenceActionResult(updated, nextIntervalOcc);
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        if (changed)
+        {
+            RaiseDataChanged(new DataChangedEventArgs(
+                isRemoteMerge: false,
+                originDeviceId: _hlc.DeviceId,
+                cancelledOccurrenceIds: [occurrenceId]));
+        }
         return result;
     }
 
@@ -747,17 +1030,24 @@ public sealed class TodoRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(nowMs);
 
+        bool changed = false;
         OccurrenceActionResult result = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
 
             OccurrenceTransitionResult transition = ReminderStateMachine.OnSkip(occ, now);
+            if (transition.LogAction is null)
+            {
+                return new OccurrenceActionResult(occ, null);
+            }
+
+            changed = true;
             Occurrence updated = transition.Updated;
             updated.Hlc = _hlc.Tick(now);
             updated.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
 
             await UpdateOccurrenceRowAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false);
-            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, updated.Id, task.Id, transition.LogAction.Value, now, null, cancellationToken).ConfigureAwait(false);
 
             Occurrence? nextIntervalOcc = null;
             if (task.TriggerType == TriggerType.Interval && !task.Deleted && !task.Archived)
@@ -765,10 +1055,19 @@ public sealed class TodoRepository
                 nextIntervalOcc = await ScheduleNextIntervalOccurrenceInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
             }
 
+            // F-23 / N-28: Auto soft-delete ad-hoc timer task when skipped/cancelled.
+            await MaybeSoftDeleteAdhocTaskInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+
             return new OccurrenceActionResult(updated, nextIntervalOcc);
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        if (changed)
+        {
+            RaiseDataChanged(new DataChangedEventArgs(
+                isRemoteMerge: false,
+                originDeviceId: _hlc.DeviceId,
+                cancelledOccurrenceIds: [occurrenceId]));
+        }
         return result;
     }
 
@@ -823,12 +1122,20 @@ public sealed class TodoRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(nowMs);
 
+        bool changed = false;
         Occurrence updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
 
             long snoozeUntilMs = computeTargetMs(occ);
             OccurrenceTransitionResult transition = ReminderStateMachine.OnSnooze(occ, task, snoozeUntilMs, now);
+            if (transition.LogAction is null)
+            {
+                // N-17 / R-02 terminal guard: do not mutate DB or logs.
+                return occ;
+            }
+
+            changed = true;
             Occurrence next = transition.Updated;
             next.Hlc = _hlc.Tick(now);
             next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
@@ -838,12 +1145,18 @@ public sealed class TodoRepository
             string payload = JsonSerializer.Serialize(
                 new ActionLogPayload(SnoozeMinutes: snoozeMinutes, SnoozeUntilMs: snoozeUntilMs),
                 DomainJsonContext.Default.ActionLogPayload);
-            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction, now, payload, cancellationToken).ConfigureAwait(false);
+            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, payload, cancellationToken).ConfigureAwait(false);
 
             return next;
         }, cancellationToken).ConfigureAwait(false);
 
-        RaiseDataChanged();
+        if (changed)
+        {
+            RaiseDataChanged(new DataChangedEventArgs(
+                isRemoteMerge: false,
+                originDeviceId: _hlc.DeviceId,
+                cancelledOccurrenceIds: [occurrenceId]));
+        }
         return updated;
     }
 
@@ -865,7 +1178,20 @@ public sealed class TodoRepository
             next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
 
             await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
-            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction, now, null, cancellationToken).ConfigureAwait(false);
+            if (transition.LogAction.HasValue)
+            {
+                await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, null, cancellationToken).ConfigureAwait(false);
+            }
+
+            // F-23: Revive auto-deleted ad-hoc timer task if reopened (e.g., via Undo).
+            if (task.Deleted && await IsAdhocTimerTaskInTxAsync(conn, tx, task.Id, cancellationToken).ConfigureAwait(false))
+            {
+                task.Deleted = false;
+                task.UpdatedAtMs = now;
+                task.Hlc = _hlc.Tick(now);
+                task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await UpsertTaskVerbatimInTxAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+            }
 
             return next;
         }, cancellationToken).ConfigureAwait(false);
@@ -874,14 +1200,26 @@ public sealed class TodoRepository
         return updated;
     }
 
-    public async Task<FireTransitionResult?> ProcessFireAsync(
+    public Task<FireTransitionResult?> ProcessFireAsync(
         string occurrenceId,
         long? firedAtMs = null,
+        CancellationToken cancellationToken = default) =>
+        ProcessFireAsync(occurrenceId, firedAtMs, quietHours: null, localTimezone: null, cancellationToken);
+
+    public async Task<FireTransitionResult?> ProcessFireAsync(
+        string occurrenceId,
+        long? firedAtMs,
+        QuietHoursPolicy? quietHours,
+        string? localTimezone = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(firedAtMs);
+        string tz = string.IsNullOrWhiteSpace(localTimezone)
+            ? TimeZoneHelper.GetDefaultIanaTimeZoneId()
+            : localTimezone;
 
+        bool persisted = false;
         FireTransitionResult? result = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             Occurrence? occ = await GetOccurrenceByIdInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
@@ -899,10 +1237,44 @@ public sealed class TodoRepository
             FireTransitionResult transition = ReminderStateMachine.OnFire(occ, task, now);
             if (transition.LogAction is null)
             {
+                // S-06: Spurious early deadline wake may recalculate NextFireAtMs without writing an ActionLog.
+                if (transition.Updated.NextFireAtMs != occ.NextFireAtMs)
+                {
+                    Occurrence fixedOcc = transition.Updated;
+                    fixedOcc.Hlc = _hlc.Tick(now);
+                    fixedOcc.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                    await UpdateOccurrenceRowAsync(conn, tx, fixedOcc, cancellationToken).ConfigureAwait(false);
+                    persisted = true;
+                }
+
                 return transition;
             }
 
             Occurrence next = transition.Updated;
+
+            // S-02 (spec/recurrence.md v1.1 D5): When suppressed by Quiet Hours, still execute onFire,
+            // defer any subsequent nag NextFireAtMs to Quiet Hours end, and return SuppressedByQuietHours=true
+            // so caller delivers a silent non-popup notification.
+            bool suppressed = quietHours is not null &&
+                transition.ShouldNotify &&
+                QuietHoursEngine.ShouldSuppressNotification(
+                    now,
+                    tz,
+                    task.AckMode,
+                    transition.IsLeadReminder,
+                    quietHours);
+
+            if (suppressed && next.NextFireAtMs.HasValue)
+            {
+                next.NextFireAtMs = QuietHoursEngine.ComputeDeferredNextFireMs(
+                    now,
+                    next.NextFireAtMs,
+                    tz,
+                    task.AckMode,
+                    transition.IsLeadReminder,
+                    quietHours!);
+            }
+
             next.Hlc = _hlc.Tick(now);
             next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
 
@@ -915,10 +1287,18 @@ public sealed class TodoRepository
                 DomainJsonContext.Default.ActionLogPayload);
 
             await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, payload, cancellationToken).ConfigureAwait(false);
-            return transition;
+
+            // F-23 / D3+D6: If an ad-hoc timer auto-completed or transitioned to terminal state, soft-delete its task.
+            if (next.State is OccurrenceState.Done or OccurrenceState.Skipped or OccurrenceState.Missed)
+            {
+                await MaybeSoftDeleteAdhocTaskInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            persisted = true;
+            return transition with { Updated = next, SuppressedByQuietHours = suppressed };
         }, cancellationToken).ConfigureAwait(false);
 
-        if (result?.LogAction is not null)
+        if (persisted)
         {
             RaiseDataChanged();
         }
@@ -1065,7 +1445,12 @@ public sealed class TodoRepository
             var tasks = new List<TaskItem>();
             await using (var cmd = conn.CreateCommand())
             {
-                var conditions = new List<string> { "t.deleted = 0" };
+                var conditions = new List<string>
+                {
+                    "t.deleted = 0",
+                    // F-23 / N-28: Exclude ephemeral ad-hoc timer tasks from templates & All Tasks lists.
+                    "NOT EXISTS (SELECT 1 FROM adhoc_timer_tasks a WHERE a.task_id = t.id)"
+                };
                 if (!includeArchived)
                 {
                     conditions.Add("t.archived = 0");
@@ -1090,8 +1475,13 @@ public sealed class TodoRepository
 
                 if (!string.IsNullOrWhiteSpace(searchQuery))
                 {
-                    conditions.Add("(t.title LIKE $search OR t.notes LIKE $search)");
-                    cmd.Parameters.AddWithValue("$search", $"%{searchQuery.Trim()}%");
+                    // S-21: Escape SQL LIKE wildcards (\, %, _) with explicit ESCAPE '\'.
+                    string escaped = searchQuery.Trim()
+                        .Replace("\\", "\\\\", StringComparison.Ordinal)
+                        .Replace("%", "\\%", StringComparison.Ordinal)
+                        .Replace("_", "\\_", StringComparison.Ordinal);
+                    conditions.Add("(t.title LIKE $search ESCAPE '\\' OR t.notes LIKE $search ESCAPE '\\')");
+                    cmd.Parameters.AddWithValue("$search", $"%{escaped}%");
                 }
 
                 cmd.CommandText = $"""
@@ -1599,6 +1989,7 @@ public sealed class TodoRepository
     {
         ArgumentNullException.ThrowIfNull(changes);
         long now = NowMs(nowMs);
+        var receivedHlcs = new List<string>();
 
         MergeRemoteResult result = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
@@ -1619,7 +2010,7 @@ public sealed class TodoRepository
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Id);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Hlc);
-                _hlc.Receive(remote.Hlc, now);
+                receivedHlcs.Add(remote.Hlc);
 
                 string? localHlc = null;
                 await using (var sel = conn.CreateCommand())
@@ -1684,7 +2075,7 @@ public sealed class TodoRepository
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Id);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Hlc);
-                _hlc.Receive(remote.Hlc, now);
+                receivedHlcs.Add(remote.Hlc);
 
                 string? localHlc = null;
                 await using (var sel = conn.CreateCommand())
@@ -1730,7 +2121,7 @@ public sealed class TodoRepository
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Id);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.TaskId);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Hlc);
-                _hlc.Receive(remote.Hlc, now);
+                receivedHlcs.Add(remote.Hlc);
 
                 string? localHlc = null;
                 await using (var sel = conn.CreateCommand())
@@ -1797,7 +2188,7 @@ public sealed class TodoRepository
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.TaskId);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.TagId);
                 ArgumentException.ThrowIfNullOrWhiteSpace(remote.Hlc);
-                _hlc.Receive(remote.Hlc, now);
+                receivedHlcs.Add(remote.Hlc);
 
                 string? localHlc = null;
                 await using (var sel = conn.CreateCommand())
@@ -1890,6 +2281,12 @@ public sealed class TodoRepository
                 AppliedCount: appliedCount,
                 CancelledOccurrenceIds: cancelledOccurrenceIds.ToArray());
         }, cancellationToken).ConfigureAwait(false);
+
+        // S-20: Advance HLC strictly AFTER transaction commits so rolled-back/orphan payloads never pollute local HLC.
+        foreach (string remoteHlc in receivedHlcs)
+        {
+            _hlc.Receive(remoteHlc, now);
+        }
 
         if (result.AppliedCount > 0)
         {
@@ -2144,27 +2541,108 @@ public sealed class TodoRepository
         return windowStartMs;
     }
 
-    private async Task ReconcileOccurrencesAfterTaskEditInTxAsync(
+    private static bool HasScheduleDefinitionChanged(TaskItem previous, TaskItem updated) =>
+        previous.TriggerType != updated.TriggerType ||
+        previous.DueAtMs != updated.DueAtMs ||
+        !string.Equals(previous.RRule, updated.RRule, StringComparison.Ordinal) ||
+        previous.IntervalDays != updated.IntervalDays ||
+        previous.TimeOfDayMinutes != updated.TimeOfDayMinutes ||
+        !string.Equals(previous.Timezone, updated.Timezone, StringComparison.Ordinal) ||
+        !string.Equals(previous.LeadRemindersJson, updated.LeadRemindersJson, StringComparison.Ordinal) ||
+        previous.LunarMonth != updated.LunarMonth ||
+        previous.LunarDay != updated.LunarDay ||
+        previous.LunarIsLeap != updated.LunarIsLeap;
+
+    private async Task RestoreOccurrencesOnUnarchiveInTxAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         TaskItem task,
         long now,
         CancellationToken ct)
     {
-        // Load existing non-deleted pending occurrences for this task.
-        var existingPending = new List<Occurrence>();
+        if (task.TriggerType == TriggerType.Inbox)
+        {
+            return;
+        }
+
+        var active = new List<Occurrence>();
         await using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
                 SELECT * FROM occurrences
-                WHERE task_id = $taskId AND deleted = 0 AND state = 'pending';
+                WHERE task_id = $taskId AND deleted = 0 AND state IN ('pending', 'fired', 'snoozed');
                 """;
             cmd.Parameters.AddWithValue("$taskId", task.Id);
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                existingPending.Add(ReadOccurrence(reader));
+                active.Add(ReadOccurrence(reader));
+            }
+        }
+
+        foreach (Occurrence occ in active)
+        {
+            long? restoredNextFire = occ.State switch
+            {
+                OccurrenceState.Pending => ComputePendingNextFirePreservingSnooze(task, occ, now),
+                OccurrenceState.Snoozed => occ.SnoozeUntilMs ?? occ.ScheduledAtMs,
+                OccurrenceState.Fired when task.AckMode != AckMode.Notify =>
+                    now + task.GetNagPolicy().IntervalMinutes * 60_000L,
+                _ => null
+            };
+
+            if (occ.NextFireAtMs != restoredNextFire)
+            {
+                occ.NextFireAtMs = restoredNextFire;
+                occ.UpdatedAtMs = now;
+                occ.Hlc = _hlc.Tick(now);
+                occ.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false);
+                await UpdateOccurrenceRowAsync(conn, tx, occ, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static long? ComputePendingNextFirePreservingSnooze(TaskItem task, Occurrence occ, long now)
+    {
+        long? computed = ReminderStateMachine.ComputeInitialNextFireAt(
+            task,
+            occ.ScheduledAtMs,
+            now,
+            occ.GetFiredLeadIndices());
+
+        if (occ.SnoozeUntilMs.HasValue && occ.SnoozeUntilMs.Value > now)
+        {
+            return computed.HasValue
+                ? Math.Min(computed.Value, occ.SnoozeUntilMs.Value)
+                : occ.SnoozeUntilMs.Value;
+        }
+
+        return computed;
+    }
+
+    private async Task ReconcileOccurrencesAfterTaskEditInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long now,
+        List<string> cancelledIds,
+        CancellationToken ct)
+    {
+        // S-03 (3): Load ALL non-deleted active occurrences (pending, fired, snoozed), not only pending.
+        var existingActive = new List<Occurrence>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT * FROM occurrences
+                WHERE task_id = $taskId AND deleted = 0 AND state IN ('pending', 'fired', 'snoozed');
+                """;
+            cmd.Parameters.AddWithValue("$taskId", task.Id);
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                existingActive.Add(ReadOccurrence(reader));
             }
         }
 
@@ -2174,17 +2652,17 @@ public sealed class TodoRepository
                 ? RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, task.DueAtMs.Value)
                 : null;
 
-            foreach (Occurrence occ in existingPending)
+            foreach (Occurrence occ in existingActive)
             {
                 if (!string.Equals(occ.Id, targetId, StringComparison.Ordinal))
                 {
                     await SoftDeleteOccurrenceInTxAsync(conn, tx, occ.Id, now, ct).ConfigureAwait(false);
+                    cancelledIds.Add(occ.Id);
                 }
-                else if (task.DueAtMs.HasValue)
+                else if (task.DueAtMs.HasValue && occ.State == OccurrenceState.Pending)
                 {
-                    // Refresh nextFireAtMs in case lead reminders changed.
-                    long? newNextFire = ReminderStateMachine.ComputeInitialNextFireAt(
-                        task, task.DueAtMs.Value, now, occ.GetFiredLeadIndices());
+                    // S-03 (4): Recompute NextFireAtMs while preserving any active future SnoozeUntilMs.
+                    long? newNextFire = ComputePendingNextFirePreservingSnooze(task, occ, now);
                     if (occ.NextFireAtMs != newNextFire)
                     {
                         occ.NextFireAtMs = newNextFire;
@@ -2198,7 +2676,8 @@ public sealed class TodoRepository
 
             if (task.DueAtMs.HasValue)
             {
-                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, task.DueAtMs.Value, now, ct).ConfigureAwait(false);
+                // S-03 (2): Resurrect tombstoned occurrence if task was rescheduled back (A -> B -> A).
+                await InsertOrResurrectOccurrenceInTxAsync(conn, tx, task, task.DueAtMs.Value, now, ct).ConfigureAwait(false);
             }
 
             return;
@@ -2215,18 +2694,19 @@ public sealed class TodoRepository
                 .Select(ts => RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, ts))
                 .ToHashSet(StringComparer.Ordinal);
 
-            // Soft-delete obsolete future pending occurrences.
-            foreach (Occurrence occ in existingPending)
+            // Soft-delete obsolete future active occurrences.
+            foreach (Occurrence occ in existingActive)
             {
                 if (occ.ScheduledAtMs.HasValue && occ.ScheduledAtMs.Value > now && !desiredIds.Contains(occ.Id))
                 {
                     await SoftDeleteOccurrenceInTxAsync(conn, tx, occ.Id, now, ct).ConfigureAwait(false);
+                    cancelledIds.Add(occ.Id);
                 }
             }
 
             foreach (long ts in desired)
             {
-                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, ts, now, ct).ConfigureAwait(false);
+                await InsertOrResurrectOccurrenceInTxAsync(conn, tx, task, ts, now, ct).ConfigureAwait(false);
             }
 
             return;
@@ -2234,17 +2714,26 @@ public sealed class TodoRepository
 
         if (task.TriggerType == TriggerType.Interval)
         {
-            if (existingPending.Count == 0 && !await TaskHasActiveOccurrenceInTxAsync(conn, tx, task.Id, ct).ConfigureAwait(false))
+            if (existingActive.Count == 0 && !await TaskHasActiveOccurrenceInTxAsync(conn, tx, task.Id, ct).ConfigureAwait(false))
             {
                 long nextMs = task.DueAtMs ?? RecurrenceEngine.ComputeNextIntervalMs(task, now);
-                await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, nextMs, now, ct).ConfigureAwait(false);
+                await InsertOrResurrectOccurrenceInTxAsync(conn, tx, task, nextMs, now, ct).ConfigureAwait(false);
             }
             return;
         }
 
         if (task.TriggerType == TriggerType.Inbox)
         {
-            await InsertOccurrenceIfMissingInTxAsync(conn, tx, task, null, now, ct).ConfigureAwait(false);
+            foreach (Occurrence occ in existingActive)
+            {
+                if (!string.Equals(occ.Id, RecurrenceEngine.MakeOccurrenceId(task.Id, TriggerType.Inbox, null), StringComparison.Ordinal))
+                {
+                    await SoftDeleteOccurrenceInTxAsync(conn, tx, occ.Id, now, ct).ConfigureAwait(false);
+                    cancelledIds.Add(occ.Id);
+                }
+            }
+
+            await InsertOrResurrectOccurrenceInTxAsync(conn, tx, task, null, now, ct).ConfigureAwait(false);
         }
     }
 
@@ -2322,7 +2811,53 @@ public sealed class TodoRepository
         return true;
     }
 
-    private async Task ClearFutureFiresForTaskInTxAsync(
+    private async Task<bool> InsertOrResurrectOccurrenceInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        TaskItem task,
+        long? scheduledAtMs,
+        long now,
+        CancellationToken ct)
+    {
+        string occId = RecurrenceEngine.MakeOccurrenceId(task.Id, task.TriggerType, scheduledAtMs);
+        Occurrence? existing = await GetOccurrenceByIdInTxAsync(conn, tx, occId, ct).ConfigureAwait(false);
+        if (existing is not null && !existing.Deleted)
+        {
+            return false;
+        }
+
+        long? nextFire = ReminderStateMachine.ComputeInitialNextFireAt(task, scheduledAtMs, now);
+        var occ = new Occurrence
+        {
+            Id = occId,
+            TaskId = task.Id,
+            ScheduledAtMs = scheduledAtMs,
+            State = OccurrenceState.Pending,
+            SnoozeUntilMs = null,
+            NagCount = 0,
+            FiredLeadIndicesJson = "[]",
+            NextFireAtMs = nextFire,
+            LastFiredAtMs = null,
+            CompletedAtMs = null,
+            UpdatedAtMs = now,
+            Hlc = _hlc.Tick(now),
+            Deleted = false,
+            LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, ct).ConfigureAwait(false)
+        };
+
+        if (existing is not null)
+        {
+            await UpdateOccurrenceRowAsync(conn, tx, occ, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await InsertOccurrenceRowAsync(conn, tx, occ, ct).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private async Task<List<string>> ClearFutureFiresForTaskInTxAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string taskId,
@@ -2362,6 +2897,8 @@ public sealed class TodoRepository
             upd.Parameters.AddWithValue("$id", id);
             await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
+
+        return ids;
     }
 
     private async Task SoftDeleteOccurrenceInTxAsync(

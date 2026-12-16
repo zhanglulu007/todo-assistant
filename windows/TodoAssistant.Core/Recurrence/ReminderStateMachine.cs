@@ -7,11 +7,12 @@ public sealed record FireTransitionResult(
     bool ShouldNotify,
     bool IsLeadReminder,
     int? LeadMinutesFired,
-    ActionLogType? LogAction);
+    ActionLogType? LogAction,
+    bool SuppressedByQuietHours = false);
 
 public sealed record OccurrenceTransitionResult(
     Occurrence Updated,
-    ActionLogType LogAction);
+    ActionLogType? LogAction);
 
 /// <summary>
 /// Deterministic occurrence state machine implementing spec/data-model.md §4 and spec/recurrence.md §3.
@@ -205,6 +206,12 @@ public static class ReminderStateMachine
     {
         ArgumentNullException.ThrowIfNull(occurrence);
 
+        // Spec v1.1 R-02 / N-17 Terminal Guard: never resurrect already done or skipped occurrences.
+        if (occurrence.State is OccurrenceState.Done or OccurrenceState.Skipped)
+        {
+            return new OccurrenceTransitionResult(occurrence.Clone(), null);
+        }
+
         Occurrence next = occurrence.Clone();
         if (task is not null &&
             task.TriggerType == TriggerType.Deadline &&
@@ -250,6 +257,12 @@ public static class ReminderStateMachine
     {
         ArgumentNullException.ThrowIfNull(occurrence);
 
+        // N-18 Idempotency Guard: already done -> strict no-op.
+        if (occurrence.State == OccurrenceState.Done)
+        {
+            return new OccurrenceTransitionResult(occurrence.Clone(), null);
+        }
+
         Occurrence next = occurrence.Clone();
         next.State = OccurrenceState.Done;
         next.CompletedAtMs = completedAtMs;
@@ -263,6 +276,12 @@ public static class ReminderStateMachine
     public static OccurrenceTransitionResult OnSkip(Occurrence occurrence, long skippedAtMs)
     {
         ArgumentNullException.ThrowIfNull(occurrence);
+
+        // N-18 Idempotency Guard: already skipped -> strict no-op.
+        if (occurrence.State == OccurrenceState.Skipped)
+        {
+            return new OccurrenceTransitionResult(occurrence.Clone(), null);
+        }
 
         Occurrence next = occurrence.Clone();
         next.State = OccurrenceState.Skipped;
@@ -294,9 +313,16 @@ public static class ReminderStateMachine
         {
             next.NextFireAtMs = ComputeInitialNextFireAt(task, next.ScheduledAtMs.Value, nowMs, next.GetFiredLeadIndices());
         }
+        else if (task.AckMode != AckMode.Notify)
+        {
+            // N-20: Reopening/undoing an overdue confirm/alarm task resumes nagging after one interval
+            // instead of silently clearing NextFireAtMs forever.
+            NagPolicy policy = task.GetNagPolicy();
+            next.NextFireAtMs = nowMs + Math.Max(1, policy.IntervalMinutes) * MinuteMs;
+        }
         else
         {
-            // Past scheduled time reopened manually: keep pending without immediately refiring a stale toast.
+            // Past notify-only occurrence reopened manually: keep pending without refiring stale toast.
             next.NextFireAtMs = null;
         }
 
@@ -369,5 +395,44 @@ public static class ReminderStateMachine
         }
 
         return TimeZoneHelper.LocalDateTimeToUtcMs(localDate.AddDays(1), 9 * 60, tz);
+    }
+
+    /// <summary>
+    /// N-21: Dynamic label matching <see cref="ComputeSnoozeTonightMs"/>:
+    /// 00:00-04:59 displays "今天 20:00"; 05:00-19:29 displays "今晚 20:00"; >= 19:30 displays "明早 9:00".
+    /// </summary>
+    public static string GetSnoozeTonightLabel(long nowMs, string timezone)
+    {
+        TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(timezone);
+        DateTimeOffset localNow = TimeZoneHelper.UtcMsToZoned(nowMs, tz);
+        TimeSpan tod = localNow.TimeOfDay;
+        if (tod < new TimeSpan(5, 0, 0))
+        {
+            return "今天 20:00";
+        }
+
+        return tod < new TimeSpan(19, 30, 0) ? "今晚 20:00" : "明早 9:00";
+    }
+
+    /// <summary>
+    /// N-21: Preset "明早 / 明天 09:00":
+    /// Before 05:00 local time (00:00-04:59), resolves to TODAY 09:00; otherwise TOMORROW 09:00.
+    /// </summary>
+    public static long ComputeSnoozeTomorrowMorningMs(long nowMs, string timezone)
+    {
+        TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(timezone);
+        DateTimeOffset localNow = TimeZoneHelper.UtcMsToZoned(nowMs, tz);
+        DateOnly localDate = DateOnly.FromDateTime(localNow.DateTime);
+        DateOnly targetDate = localNow.TimeOfDay < new TimeSpan(5, 0, 0)
+            ? localDate
+            : localDate.AddDays(1);
+        return TimeZoneHelper.LocalDateTimeToUtcMs(targetDate, 9 * 60, tz);
+    }
+
+    public static string GetTomorrowMorningLabel(long nowMs, string timezone)
+    {
+        TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(timezone);
+        DateTimeOffset localNow = TimeZoneHelper.UtcMsToZoned(nowMs, tz);
+        return localNow.TimeOfDay < new TimeSpan(5, 0, 0) ? "今天 09:00" : "明天 09:00";
     }
 }

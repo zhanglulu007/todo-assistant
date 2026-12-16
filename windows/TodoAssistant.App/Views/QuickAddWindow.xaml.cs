@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -202,12 +203,10 @@ public sealed partial class QuickAddWindow : Window
     {
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
-        TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(tzId);
-        DateTimeOffset localNow = TimeZoneHelper.UtcMsToZoned(nowMs, tz);
 
-        PresetTonightBtn.Content = localNow.TimeOfDay < new TimeSpan(19, 30, 0)
-            ? "今晚 20:00"
-            : "明早 09:00";
+        // N-21: Dynamic pre-05:00 labels ("今天 20:00" & "今天 09:00").
+        PresetTonightBtn.Content = ReminderStateMachine.GetSnoozeTonightLabel(nowMs, tzId);
+        PresetTomorrowBtn.Content = ReminderStateMachine.GetTomorrowMorningLabel(nowMs, tzId);
 
         (TriggerType trigger, long? dueMs) = ResolveSelectedSchedule(nowMs, tzId);
         TimePreviewText.Text = trigger == TriggerType.Inbox || !dueMs.HasValue
@@ -217,14 +216,12 @@ public sealed partial class QuickAddWindow : Window
 
     private (TriggerType Trigger, long? DueMs) ResolveSelectedSchedule(long nowMs, string tzId)
     {
-        TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(tzId);
-        DateOnly localToday = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(nowMs, tz).DateTime);
-
         return _selectedPreset switch
         {
             0 => (TriggerType.Once, nowMs + 60 * 60_000L),
             1 => (TriggerType.Once, ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tzId)),
-            2 => (TriggerType.Once, TimeZoneHelper.LocalDateTimeToUtcMs(localToday.AddDays(1), 9 * 60, tz)),
+            // N-21: Before 05:00 resolves to today 09:00; >= 05:00 resolves to tomorrow 09:00.
+            2 => (TriggerType.Once, ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tzId)),
             _ => (TriggerType.Inbox, null)
         };
     }
@@ -476,7 +473,9 @@ public sealed partial class QuickAddWindow : Window
             AiExecutionSummary summary = await _aiService.ExecuteOperationsAsync(writeOps);
             if (summary.AllSucceeded)
             {
-                MainWindow.ShowGlobalBanner($"已执行 {summary.SuccessCount} 项操作。", severity: InfoBarSeverity.Success);
+                string msg = $"已执行 {summary.SuccessCount} 项操作。";
+                MainWindow.ShowGlobalBanner(msg, severity: InfoBarSeverity.Success);
+                NotifyIfMainWindowHidden("速记已完成", msg);
                 Close();
                 return;
             }
@@ -544,9 +543,9 @@ public sealed partial class QuickAddWindow : Window
             };
 
             await _repository.CreateTaskAsync(task, nowMs: nowMs);
-            MainWindow.ShowGlobalBanner(
-                trigger == TriggerType.Inbox ? $"已添加到收件箱：{title}" : $"已创建待办：{title}",
-                severity: InfoBarSeverity.Success);
+            string savedMsg = trigger == TriggerType.Inbox ? $"已添加到收件箱：{title}" : $"已创建待办：{title}";
+            MainWindow.ShowGlobalBanner(savedMsg, severity: InfoBarSeverity.Success);
+            NotifyIfMainWindowHidden("速记已保存", savedMsg);
             Close();
         }
         catch (Exception ex)
@@ -556,6 +555,28 @@ public sealed partial class QuickAddWindow : Window
             _isSaving = false;
             SaveButton.IsEnabled = true;
         }
+    }
+
+    private static void NotifyIfMainWindowHidden(string title, string body)
+    {
+        // N-32: When main window is hidden in tray, send a lightweight Toast so quick-add has visible confirmation.
+        if (App.MainWindowInstance?.IsUserVisible == true)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                NotificationService notifications = App.Services.GetRequiredService<NotificationService>();
+                await notifications.SendActionConfirmationToastAsync(title, body).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort confirmation Toast.
+            }
+        });
     }
 
     [StructLayout(LayoutKind.Sequential)]

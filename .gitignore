@@ -22,8 +22,9 @@ android/app/release/
 *.keystore
 captures/
 
-# Release artifacts
+# Release artifacts & local audit captures
 releases/
+analysis/
 
 # .NET
 windows/**/bin/

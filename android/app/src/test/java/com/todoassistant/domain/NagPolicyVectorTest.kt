@@ -14,6 +14,7 @@ class NagPolicyVectorTest {
         val version: Int,
         val stateTransitionCases: List<StateTransitionCase>,
         val snoozeTonightCases: List<SnoozeTonightCase>,
+        val snoozeTomorrowMorningCases: List<SnoozeTonightCase> = emptyList(),
         val deadlinePreDueSnoozeCases: List<DeadlineSnoozeCase> = emptyList(),
         val timerAutoDoneCases: List<StateTransitionCase> = emptyList(),
     )
@@ -54,6 +55,7 @@ class NagPolicyVectorTest {
         val nowIso: String,
         val timezone: String,
         val expectedIso: String,
+        val expectedLabel: String? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -116,11 +118,32 @@ class NagPolicyVectorTest {
         val vectors = loadVectors()
         assertTrue(vectors.snoozeTonightCases.isNotEmpty())
         for (case in vectors.snoozeTonightCases) {
+            val nowMs = isoToMs(case.nowIso)
             val actual = ReminderStateMachine.computeSnoozeTonightMs(
-                nowMs = isoToMs(case.nowIso),
+                nowMs = nowMs,
                 timezone = case.timezone,
             )
             assertEquals("snoozeTonightCase=${case.name}", isoToMs(case.expectedIso), actual)
+            case.expectedLabel?.let { expectedLabel ->
+                assertEquals(
+                    "snoozeTonightLabel=${case.name}",
+                    expectedLabel,
+                    ReminderStateMachine.tonightSnoozeLabel(nowMs, case.timezone),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun snoozeTomorrowMorningGoldenVectors() {
+        val vectors = loadVectors()
+        assertTrue(vectors.snoozeTomorrowMorningCases.isNotEmpty())
+        for (case in vectors.snoozeTomorrowMorningCases) {
+            val actual = ReminderStateMachine.computeSnoozeTomorrowMorningMs(
+                nowMs = isoToMs(case.nowIso),
+                timezone = case.timezone,
+            )
+            assertEquals("snoozeTomorrowMorningCase=${case.name}", isoToMs(case.expectedIso), actual)
         }
     }
 

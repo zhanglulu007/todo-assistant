@@ -162,6 +162,60 @@ public sealed class DndSummaryVectorTests
     }
 
     [Fact]
+    public async Task ProcessFireAsync_IntegratesQuietNagDeferralVectors()
+    {
+        List<QuietNagDeferralCase>? cases = LoadDoc().QuietNagDeferralCases;
+        Assert.NotNull(cases);
+        Assert.NotEmpty(cases!);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"TodoAssistantS02_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var db = new AppDatabase(Path.Combine(tempDir, "s02.db"));
+            var repo = new TodoRepository(db, new HlcClock("0192f0c4-6f1e-7c3a-9b2d-4a5e6f708199"));
+            await repo.InitializeAsync();
+
+            foreach (QuietNagDeferralCase c in cases!)
+            {
+                if (c.IsLeadReminder)
+                {
+                    continue;
+                }
+
+                long firedAtMs = TestVectorPaths.ParseIsoToUtcMs(c.FiredAtIso);
+                long normalNextMs = TestVectorPaths.ParseIsoToUtcMs(c.NormalNextFireIso);
+                long expectedMs = TestVectorPaths.ParseIsoToUtcMs(c.ExpectDeferredNextFireIso);
+                int intervalMinutes = Math.Max(1, (int)((normalNextMs - firedAtMs) / 60_000L));
+
+                var task = new TaskItem
+                {
+                    Title = c.Name,
+                    TriggerType = TriggerType.Once,
+                    DueAtMs = firedAtMs,
+                    Timezone = c.Timezone,
+                    AckMode = EnumWireExtensions.ParseAckMode(c.AckMode)
+                };
+                task.SetNagPolicy(new NagPolicy(IntervalMinutes: intervalMinutes, MaxCount: 6, GraceMinutes: 120));
+                await repo.CreateTaskAsync(task, nowMs: firedAtMs - 60_000L);
+
+                string occId = $"{task.Id}@{firedAtMs}";
+                FireTransitionResult? res = await repo.ProcessFireAsync(occId, firedAtMs, c.Policy, c.Timezone);
+                Assert.NotNull(res);
+                Assert.Equal(expectedMs, res!.Updated.NextFireAtMs);
+
+                OccurrenceWithTask? persisted = await repo.GetOccurrenceWithTaskAsync(occId);
+                Assert.Equal(expectedMs, persisted!.Occurrence.NextFireAtMs);
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public void SettingsStore_PersistsClampsAndNotifiesM3QuietHoursAndDigestPreferences()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"TodoAssistantM3Settings_{Guid.NewGuid():N}");

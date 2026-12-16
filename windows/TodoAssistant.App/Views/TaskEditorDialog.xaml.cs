@@ -39,6 +39,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
     private readonly List<int> _customLeadReminders = [];
     private bool _isInitializing = true;
     private bool _userChangedAckMode;
+    private bool _isSaving;
 
     public bool WasSaved { get; private set; }
     public bool WasDeleted { get; private set; }
@@ -164,18 +165,29 @@ public sealed partial class TaskEditorDialog : ContentDialog
         NotesBox.Text = task.Notes;
         TriggerTypeCombo.SelectedIndex = TriggerTypeToIndex(task.TriggerType);
 
-        DateTimeOffset dueLocal = task.DueAtMs.HasValue
-            ? DateTimeOffset.FromUnixTimeMilliseconds(task.DueAtMs.Value).ToLocalTime()
-            : DateTimeOffset.Now.AddHours(1);
+        // N-19: Always display existing dates/times in the task's own IANA timezone so save round-trips never shift!
+        string taskTzId = string.IsNullOrWhiteSpace(task.Timezone)
+            ? TimeZoneHelper.GetDefaultIanaTimeZoneId()
+            : task.Timezone;
+        TimeZoneInfo taskTz = TimeZoneHelper.ResolveTimeZone(taskTzId);
+        DateTimeOffset dueZoned = task.DueAtMs.HasValue
+            ? TimeZoneHelper.UtcMsToZoned(task.DueAtMs.Value, taskTz)
+            : TimeZoneHelper.UtcMsToZoned(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds(), taskTz);
 
-        int todMin = Math.Clamp(task.TimeOfDayMinutes ?? (dueLocal.Hour * 60 + dueLocal.Minute), 0, 1439);
+        string localTzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        TimezoneHintText.Text = string.Equals(taskTzId, localTzId, StringComparison.OrdinalIgnoreCase)
+            ? $"任务时区：{taskTzId}"
+            : $"任务时区：{taskTzId}（与本机时区 {localTzId} 不同，时间按任务时区显示与保存）";
+        TimezoneHintText.Visibility = Visibility.Visible;
+
+        int todMin = Math.Clamp(task.TimeOfDayMinutes ?? (dueZoned.Hour * 60 + dueZoned.Minute), 0, 1439);
         var todSpan = new TimeSpan(todMin / 60, todMin % 60, 0);
 
-        OnceDatePicker.Date = dueLocal;
-        OnceTimePicker.Time = new TimeSpan(dueLocal.Hour, dueLocal.Minute, 0);
+        OnceDatePicker.Date = dueZoned;
+        OnceTimePicker.Time = new TimeSpan(dueZoned.Hour, dueZoned.Minute, 0);
 
-        RRuleStartDatePicker.Date = dueLocal;
-        RRuleTimePicker.Time = new TimeSpan(dueLocal.Hour, dueLocal.Minute, 0);
+        RRuleStartDatePicker.Date = dueZoned;
+        RRuleTimePicker.Time = new TimeSpan(dueZoned.Hour, dueZoned.Minute, 0);
         if (!string.IsNullOrWhiteSpace(task.RRule))
         {
             PopulateRRuleControls(task.RRule);
@@ -183,12 +195,12 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
         IntervalDaysBox.Value = Math.Max(1, task.IntervalDays ?? 7);
         IntervalTimePicker.Time = todSpan;
-        IntervalFirstDatePicker.Date = dueLocal;
+        IntervalFirstDatePicker.Date = dueZoned;
 
         TimerMinutesBox.Value = Math.Max(1, task.TimerMinutes ?? 30);
 
-        DeadlineDatePicker.Date = dueLocal;
-        DeadlineTimePicker.Time = new TimeSpan(dueLocal.Hour, dueLocal.Minute, 0);
+        DeadlineDatePicker.Date = dueZoned;
+        DeadlineTimePicker.Time = new TimeSpan(dueZoned.Hour, dueZoned.Minute, 0);
 
         // Preserve both preset lead reminders and custom non-preset lead reminders (zero data loss).
         IReadOnlyList<int> allLeads = task.GetLeadReminders();
@@ -732,6 +744,15 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
     private async void ContentDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        // N-29: Prevent double-submit during async save deferral by disabling PrimaryButton immediately.
+        if (_isSaving)
+        {
+            args.Cancel = true;
+            return;
+        }
+
+        _isSaving = true;
+        IsPrimaryButtonEnabled = false;
         ContentDialogButtonClickDeferral deferral = args.GetDeferral();
         try
         {
@@ -884,16 +905,25 @@ public sealed partial class TaskEditorDialog : ContentDialog
         }
         finally
         {
+            _isSaving = false;
+            if (args.Cancel)
+            {
+                IsPrimaryButtonEnabled = true;
+            }
+
             deferral.Complete();
         }
     }
 
-    private async void ArchiveButton_Click(object sender, RoutedEventArgs e)
+    private void ArchiveButton_Click(object sender, RoutedEventArgs e)
     {
         if (_existingTask is null) return;
-        await _repository.SetTaskArchivedAsync(_existingTask.Id, !_existingTask.Archived);
-        WasArchiveToggled = true;
-        Hide();
+        TodoAssistant.App.Services.UiSafe.Run(async () =>
+        {
+            await _repository.SetTaskArchivedAsync(_existingTask.Id, !_existingTask.Archived);
+            WasArchiveToggled = true;
+            Hide();
+        }, "切换归档状态");
     }
 
     private void DeleteButton_Click(object sender, RoutedEventArgs e)

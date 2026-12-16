@@ -387,11 +387,29 @@ object ReminderStateMachine {
 
     /**
      * Dynamic label matching [computeSnoozeTonightMs] so UI/Notification labels always agree with the target time.
+     * N-21: During 00:00-04:59 displays "今天 20:00" instead of "今晚 20:00".
      */
     fun tonightSnoozeLabel(nowMs: Long, timezone: String): String {
         val zoneId = RecurrenceEngine.safeZoneId(timezone)
         val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zoneId)
+        val earlyCutoff = ZonedDateTime.of(nowZdt.toLocalDate(), LocalTime.of(5, 0), zoneId)
+        if (nowZdt.isBefore(earlyCutoff)) {
+            return "今天 20:00"
+        }
         val cutoff = ZonedDateTime.of(nowZdt.toLocalDate(), LocalTime.of(19, 30), zoneId)
         return if (nowZdt.isBefore(cutoff)) "今晚 20:00" else "明早 9:00"
+    }
+
+    /**
+     * N-21: Preset "明早 / 明天 09:00" (`spec/recurrence.md` §3):
+     * Before 05:00 local time (00:00-04:59), resolves to today 09:00; otherwise tomorrow 09:00.
+     */
+    fun computeSnoozeTomorrowMorningMs(nowMs: Long, timezone: String): Long {
+        val zoneId = RecurrenceEngine.safeZoneId(timezone)
+        val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zoneId)
+        val today = nowZdt.toLocalDate()
+        val earlyCutoff = ZonedDateTime.of(today, LocalTime.of(5, 0), zoneId)
+        val targetDate = if (nowZdt.isBefore(earlyCutoff)) today else today.plusDays(1)
+        return ZonedDateTime.of(targetDate, LocalTime.of(9, 0), zoneId).toInstant().toEpochMilli()
     }
 }

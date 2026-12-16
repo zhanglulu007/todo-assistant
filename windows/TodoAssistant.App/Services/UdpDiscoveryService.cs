@@ -34,6 +34,7 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
     private CancellationTokenSource? _cts;
     private Task? _receiveTask;
     private Timer? _networkDebounceTimer;
+    private Timer? _resumeDebounceTimer;
     private int _boundHttpPort;
     private bool _eventsHooked;
 
@@ -293,8 +294,19 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
 
     private void OnSystemResumed(object? sender, EventArgs e)
     {
-        _diagnostics.RefreshLanAddresses();
-        TriggerOnlineAnnouncement("power_resume");
+        // S-16: 3s debounce on resume & move GetAllNetworkInterfaces() off UI thread via Task.Run.
+        lock (_sync)
+        {
+            _resumeDebounceTimer?.Dispose();
+            _resumeDebounceTimer = new Timer(_ =>
+            {
+                _ = Task.Run(() =>
+                {
+                    _diagnostics.RefreshLanAddresses();
+                    TriggerOnlineAnnouncement("power_resume");
+                });
+            }, null, dueTime: 3000, period: Timeout.Infinite);
+        }
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
@@ -304,8 +316,11 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
             _networkDebounceTimer?.Dispose();
             _networkDebounceTimer = new Timer(_ =>
             {
-                _diagnostics.RefreshLanAddresses();
-                TriggerOnlineAnnouncement("network_changed");
+                _ = Task.Run(() =>
+                {
+                    _diagnostics.RefreshLanAddresses();
+                    TriggerOnlineAnnouncement("network_changed");
+                });
             }, null, dueTime: 1200, period: Timeout.Infinite);
         }
     }
@@ -351,6 +366,7 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
         CancellationTokenSource? cts;
         Task? receiveTask;
         Timer? debounceTimer;
+        Timer? resumeTimer;
 
         lock (_sync)
         {
@@ -359,14 +375,18 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
             cts = _cts;
             receiveTask = _receiveTask;
             debounceTimer = _networkDebounceTimer;
+            resumeTimer = _resumeDebounceTimer;
             _listener = null;
             _cts = null;
             _receiveTask = null;
             _networkDebounceTimer = null;
+            _resumeDebounceTimer = null;
         }
 
         debounceTimer?.Dispose();
+        resumeTimer?.Dispose();
 
+        // S-16: Cancel first and give receiveTask a brief window to exit cleanly BEFORE disposing socket/CTS.
         try
         {
             cts?.Cancel();
@@ -374,6 +394,18 @@ public sealed class UdpDiscoveryService : IAsyncDisposable
         catch
         {
             // Ignore cancellation errors.
+        }
+
+        if (receiveTask is not null)
+        {
+            try
+            {
+                receiveTask.Wait(TimeSpan.FromMilliseconds(300));
+            }
+            catch
+            {
+                // Best-effort wait before closing socket.
+            }
         }
 
         try

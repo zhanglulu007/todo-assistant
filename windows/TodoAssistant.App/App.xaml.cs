@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -27,6 +29,8 @@ public partial class App : Application
     private QuickAddWindow? _quickAddWindow;
     private EventHandler? _repoDataChangedHandler;
     private EventHandler<AppSettings>? _settingsSavedHandler;
+    private EventHandler? _taskbarCreatedHandler;
+    private Timer? _dbMaintenanceTimer;
     private bool _isExiting;
 
     public static IServiceProvider Services =>
@@ -36,6 +40,16 @@ public partial class App : Application
     public static MainWindow? MainWindowInstance => s_current?._mainWindow;
 
     public static void ShowQuickAddGlobal() => s_current?.ShowQuickAddWindow();
+
+    internal static void WriteCrashLog(string name, Exception ex) =>
+        LogCrash(name, ex.ToString());
+
+    internal static void ShowGlobalBanner(
+        string message,
+        Microsoft.UI.Xaml.Controls.InfoBarSeverity severity = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational)
+    {
+        MainWindow.ShowGlobalBanner(message, severity: severity);
+    }
 
     public static ElementTheme ParseElementTheme(string? themeMode) =>
         (themeMode?.Trim().ToLowerInvariant()) switch
@@ -106,7 +120,7 @@ public partial class App : Application
             PowerMonitorService powerMonitor = Services.GetRequiredService<PowerMonitorService>();
             GlobalHotkeyService hotkeyService = Services.GetRequiredService<GlobalHotkeyService>();
 
-            if (autostartService.RefreshPathIfEnabled())
+            if (!Program.IsIsolatedDataDir && autostartService.RefreshPathIfEnabled())
             {
                 WriteStartupTrace($"Autostart path refreshed to {autostartService.GetCurrentCommand()}");
             }
@@ -129,10 +143,11 @@ public partial class App : Application
             // Register native WinRT Toast notifications + COM activator before showing UI.
             notificationService.SetShowMainWindowCallback(ShowMainWindow);
             notificationService.MarkColdStartFromToast(Program.StartedFromToast);
-            notificationService.Initialize();
+            notificationService.Initialize(skipComRegistration: Program.IsIsolatedDataDir);
 
             // Create main window immediately and activate FIRST before H.NotifyIcon / async background work.
-            _mainWindow = new MainWindow(diagnostics, powerMonitor);
+            bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
+            _mainWindow = new MainWindow(diagnostics, powerMonitor, deferInitialNavigation: !showWindow);
             _mainWindow.ApplyTheme(ParseElementTheme(settings.ThemeMode));
             _mainWindow.ClosingToTrayRequested += () =>
             {
@@ -152,13 +167,15 @@ public partial class App : Application
                 return false;
             };
 
-            // Attach global Alt+Shift+Space hotkey on main HWND (distinct subclass ID from PowerMonitorService).
-            hotkeyService.HotkeyPressed += (_, _) => ShowQuickAddWindow();
-            hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled);
+            // Attach global Alt+Shift+Space hotkey on main HWND (skip in isolated data-dir mode to avoid colliding with production instance).
+            if (!Program.IsIsolatedDataDir)
+            {
+                hotkeyService.HotkeyPressed += (_, _) => ShowQuickAddWindow();
+                hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled);
+            }
             WriteStartupTrace($"MainWindow created: {_mainWindow.GetWindowDiagnosticSummary()}");
 
             // Show and activate main window IMMEDIATELY (before TaskbarIcon.ForceCreate) so WinUI XAML paints reliably.
-            bool showWindow = !Program.StartInBackground && !Program.StartedFromToast;
             if (showWindow)
             {
                 ShowMainWindow();
@@ -172,32 +189,64 @@ public partial class App : Application
                     summary: Program.StartedFromToast ? "应用由 Toast 通知冷启动唤起" : "应用已在后台托盘模式启动");
             }
 
+            if (database.IsReadOnlyFallback)
+            {
+                _mainWindow.ShowBanner(
+                    $"数据库迁移未完成，当前以只读保护模式启动（{database.MigrationErrorMessage}）。原数据已自动备份。",
+                    title: "只读保护模式",
+                    severity: Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error,
+                    autoDismissMs: 0);
+            }
+
             // Initialize system tray icon AFTER MainWindow.Activate() so H.NotifyIcon never interferes with initial XAML island setup.
-            trayIcon.Initialize(
-                onOpenWindow: ShowMainWindow,
-                onQuickAdd: ShowQuickAddWindow,
-                onStartTimer: OnTrayStartTimer,
-                onToggleQuietHours: OnTrayToggleQuietHours,
-                onExit: () => _ = ExitApplicationAsync(),
-                quietHoursEnabled: settings.QuietHoursEnabled);
-            WriteStartupTrace($"TrayIcon initialized created={trayIcon.IsCreated} status={trayIcon.StatusText}");
+            if (!Program.DisableTray)
+            {
+                trayIcon.Initialize(
+                    onOpenWindow: ShowMainWindow,
+                    onQuickAdd: ShowQuickAddWindow,
+                    onStartTimer: OnTrayStartTimer,
+                    onToggleQuietHours: OnTrayToggleQuietHours,
+                    onExit: () => _ = ExitApplicationAsync(),
+                    quietHoursEnabled: settings.QuietHoursEnabled,
+                    quietHoursPolicy: settings.GetQuietHoursPolicy());
+
+                // S-35: Automatically recreate tray icon if Explorer restarts.
+                _taskbarCreatedHandler = (_, _) => trayIcon.RecreateAfterTaskbarReset();
+                powerMonitor.TaskbarCreated += _taskbarCreatedHandler;
+
+                WriteStartupTrace($"TrayIcon initialized created={trayIcon.IsCreated} status={trayIcon.StatusText}");
+            }
+            else
+            {
+                WriteStartupTrace("TrayIcon skipped (--no-tray)");
+            }
 
             _repoDataChangedHandler = (_, _) => _ = RefreshTrayTimerTemplatesAsync();
             repository.DataChanged += _repoDataChangedHandler;
 
             _settingsSavedHandler = (_, updated) =>
             {
-                trayIcon.UpdateQuietHoursState(updated.QuietHoursEnabled);
+                trayIcon.UpdateQuietHoursPolicy(updated.GetQuietHoursPolicy());
                 ApplyThemeToWindows(updated.ThemeMode);
             };
             settingsStore.SettingsSaved += _settingsSavedHandler;
 
             _ = RefreshTrayTimerTemplatesAsync();
 
-            // Refresh firewall status and LAN IPs without blocking initial window paint.
+            // Start M1 Reminder Orchestrator & embedded Kestrel + mDNS server asynchronously.
+            await orchestrator.StartAsync();
+            await _host.StartAsync();
+
+            // S-37: Refresh firewall status with actual bound port + fallback info and LAN IPs off UI thread.
+            LanSyncServerService syncServer = Services.GetRequiredService<LanSyncServerService>();
             _ = Task.Run(() =>
             {
-                FirewallStatusSnapshot fw = firewallService.CheckStatus();
+                int expectedTcp = syncServer.BoundPort > 0 ? syncServer.BoundPort : settings.SyncPort;
+                FirewallStatusSnapshot fw = firewallService.CheckStatus(
+                    expectedTcpPort: expectedTcp,
+                    expectedUdpPort: settings.UdpDiscoveryPort,
+                    usedFallbackPort: syncServer.UsedFallbackPort,
+                    preferredPort: syncServer.PreferredPort);
                 diagnostics.RunOnUi(() =>
                 {
                     diagnostics.FirewallTcpRuleExists = fw.TcpRuleExists;
@@ -208,15 +257,30 @@ public partial class App : Application
                 diagnostics.RefreshLanAddresses();
             });
 
-            // Start M1 Reminder Orchestrator & embedded Kestrel + mDNS server asynchronously.
-            await orchestrator.StartAsync();
-            await _host.StartAsync();
+            // S-14: Periodic database maintenance every 6 hours (first pass after 30s).
+            _dbMaintenanceTimer = new Timer(_ =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await database.MaintainDatabaseAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Non-fatal background maintenance.
+                    }
+                });
+            }, null, dueTime: TimeSpan.FromSeconds(30), period: TimeSpan.FromHours(6));
+
             WriteStartupTrace($"Host started cleanly. Window={_mainWindow.GetWindowDiagnosticSummary()}");
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Fatal error during App.OnLaunched: {ex}");
-            LogCrash("startup-error", ex.ToString());
+            string logPath = LogCrash("startup-error", ex.ToString());
+            // N-36: Never exit silently on startup error — display a native Win32 dialog with log path and option to open data dir.
+            ShowStartupErrorDialog(ex, logPath);
             Exit();
         }
     }
@@ -301,6 +365,18 @@ public partial class App : Application
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"Failed to start timer from tray: {ex}");
+                // N-58: Notify user via Toast instead of swallowing tray timer failure silently.
+                try
+                {
+                    NotificationService notifications = Services.GetRequiredService<NotificationService>();
+                    await notifications.SendActionConfirmationToastAsync(
+                        "启动计时失败",
+                        $"无法启动「{template.Title}」，请打开待办助手查看。").ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort failure notification.
+                }
             }
         });
     }
@@ -323,7 +399,7 @@ public partial class App : Application
             bool next = !settings.QuietHoursEnabled;
             settings.QuietHoursEnabled = next;
             settingsStore.Save(settings);
-            trayIcon.UpdateQuietHoursState(next);
+            trayIcon.UpdateQuietHoursPolicy(settings.GetQuietHoursPolicy());
 
             _ = Task.Run(async () =>
             {
@@ -361,6 +437,9 @@ public partial class App : Application
             _quickAddWindow?.Close();
             _quickAddWindow = null;
 
+            _dbMaintenanceTimer?.Dispose();
+            _dbMaintenanceTimer = null;
+
             if (_host is not null)
             {
                 if (_repoDataChangedHandler is not null)
@@ -373,6 +452,12 @@ public partial class App : Application
                 {
                     Services.GetRequiredService<SettingsStore>().SettingsSaved -= _settingsSavedHandler;
                     _settingsSavedHandler = null;
+                }
+
+                if (_taskbarCreatedHandler is not null)
+                {
+                    Services.GetRequiredService<PowerMonitorService>().TaskbarCreated -= _taskbarCreatedHandler;
+                    _taskbarCreatedHandler = null;
                 }
 
                 GlobalHotkeyService hotkey = Services.GetRequiredService<GlobalHotkeyService>();
@@ -437,9 +522,21 @@ public partial class App : Application
         builder.Logging.ClearProviders();
         builder.Logging.AddDebug();
 
-        builder.Services.AddSingleton(_ => new SettingsStore());
+        string? dataDir = Program.DataDirectory;
+
+        // E-08: Lightweight rolling file logger (<dataDir>/logs/app-YYYYMMDD.log, 5 MB × 5 files).
+        var fileLoggerProvider = new RollingFileLoggerProvider(AppPaths.GetLogsDirectory(dataDir));
+        builder.Logging.AddProvider(fileLoggerProvider);
+        builder.Services.AddSingleton(fileLoggerProvider);
+
+        // S-29: Register DPAPI secret protector before AppDatabase so sync_peers secrets are encrypted at rest.
+        builder.Services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
+
+        builder.Services.AddSingleton(_ => new SettingsStore(dataDir));
         builder.Services.AddSingleton(sp => sp.GetRequiredService<SettingsStore>().LoadOrCreate());
-        builder.Services.AddSingleton(_ => new AppDatabase());
+        builder.Services.AddSingleton(sp => new AppDatabase(
+            AppPaths.GetDatabasePath(dataDir),
+            sp.GetRequiredService<ISecretProtector>()));
         builder.Services.AddSingleton(sp => new HlcClock(sp.GetRequiredService<AppSettings>().DeviceId));
         builder.Services.AddSingleton<TodoRepository>();
         builder.Services.AddSingleton<PairingSessionManager>();
@@ -452,6 +549,7 @@ public partial class App : Application
         builder.Services.AddSingleton<IReminderScheduler>(_ => new InAppReminderScheduler());
 
         builder.Services.AddSingleton<DiagnosticsState>();
+        builder.Services.AddSingleton<DialogService>();
         builder.Services.AddSingleton<AutostartService>();
         builder.Services.AddSingleton<FirewallService>();
         builder.Services.AddSingleton<PowerMonitorService>();
@@ -463,8 +561,7 @@ public partial class App : Application
         builder.Services.AddSingleton<TrayIconService>();
 
         // M4 AI Natural Language & Voice services
-        builder.Services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
-        builder.Services.AddSingleton(sp => new AiSecretStore(sp.GetRequiredService<ISecretProtector>()));
+        builder.Services.AddSingleton(sp => new AiSecretStore(sp.GetRequiredService<ISecretProtector>(), dataDir));
         builder.Services.AddSingleton(_ => HolidayCalendar.Default);
         builder.Services.AddSingleton(_ => new HttpClient { Timeout = TimeSpan.FromSeconds(45) });
         builder.Services.AddSingleton<LlmTodoClient>();
@@ -489,14 +586,35 @@ public partial class App : Application
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         LogCrash("unhandled-error", e.Exception.ToString());
+
+        // N-37: Recover gracefully from non-fatal UI exceptions instead of hard-crashing the app.
+        if (e.Exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            e.Handled = true;
+            try
+            {
+                if (_mainWindow is not null)
+                {
+                    MainWindow.ShowGlobalBanner(
+                        "操作遇到意外错误，已记录到错误日志。如问题持续请打开系统诊断查看。",
+                        title: "发生异常",
+                        severity: Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+                }
+            }
+            catch
+            {
+                // Avoid recursive UI failure inside exception handler.
+            }
+        }
     }
 
     private static void ResetStartupTrace()
     {
         try
         {
-            string tracePath = Path.Combine(AppPaths.DefaultDataDirectory, "startup-trace.log");
-            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            string dir = Program.EffectiveDataDirectory;
+            string tracePath = Path.Combine(dir, "startup-trace.log");
+            Directory.CreateDirectory(dir);
             File.WriteAllText(tracePath, string.Empty);
         }
         catch
@@ -509,8 +627,9 @@ public partial class App : Application
     {
         try
         {
-            string tracePath = Path.Combine(AppPaths.DefaultDataDirectory, "startup-trace.log");
-            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            string dir = Program.EffectiveDataDirectory;
+            string tracePath = Path.Combine(dir, "startup-trace.log");
+            Directory.CreateDirectory(dir);
             File.AppendAllText(tracePath, $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
         }
         catch
@@ -519,17 +638,50 @@ public partial class App : Application
         }
     }
 
-    private static void LogCrash(string name, string message)
+    private static string LogCrash(string name, string message)
     {
+        string dir = Program.EffectiveDataDirectory;
+        string crashLog = Path.Combine(dir, $"{name}.log");
         try
         {
-            string crashLog = Path.Combine(AppPaths.DefaultDataDirectory, $"{name}.log");
-            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            Directory.CreateDirectory(dir);
             File.AppendAllText(crashLog, $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
         }
         catch
         {
             // Ignore secondary logging failure.
         }
+
+        return crashLog;
     }
+
+    private static void ShowStartupErrorDialog(Exception ex, string logPath)
+    {
+        try
+        {
+            const uint MbYesNo = 0x00000004;
+            const uint MbIconError = 0x00000010;
+            const int IdYes = 6;
+
+            string text =
+                $"待办助手启动失败：\n{ex.Message}\n\n" +
+                $"错误日志已保存至：\n{logPath}\n\n" +
+                "是否立即打开本地数据目录以便排查？";
+
+            int res = MessageBoxW(IntPtr.Zero, text, "待办助手 · 启动失败", MbYesNo | MbIconError);
+            if (res == IdYes)
+            {
+                string dir = Program.EffectiveDataDirectory;
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            }
+        }
+        catch
+        {
+            // Best effort.
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string lpText, string lpCaption, uint uType);
 }

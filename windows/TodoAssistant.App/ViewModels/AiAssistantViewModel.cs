@@ -8,6 +8,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.App.Views;
 using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
 
@@ -503,10 +504,24 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
             _diagnostics.RunOnUi(() =>
             {
+                // S-30: Remove ONLY items that were BOTH checked AND succeeded (preserve unchecked & failed items).
+                var succeededOps = new HashSet<AiOperation>(
+                    summary.Items.Where(i => i.Success).Select(i => i.Operation));
+
+                for (int i = PendingWriteOperations.Count - 1; i >= 0; i--)
+                {
+                    AiOperationPreviewItem preview = PendingWriteOperations[i];
+                    if (preview.IsSelected && succeededOps.Contains(preview.Operation))
+                    {
+                        preview.PropertyChanged -= OnPreviewItemPropertyChanged;
+                        PendingWriteOperations.RemoveAt(i);
+                    }
+                }
+
+                UpdateWriteSelectionSummary();
+
                 if (summary.AllSucceeded)
                 {
-                    ClearWriteItemsInternal();
-                    UpdateWriteSelectionSummary();
                     MainWindow.ShowGlobalBanner(
                         detailText,
                         title: $"执行完成（成功 {summary.SuccessCount} 项）",
@@ -514,17 +529,6 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 }
                 else
                 {
-                    var failedOps = new HashSet<AiOperation>(summary.Items.Where(i => !i.Success).Select(i => i.Operation));
-                    for (int i = PendingWriteOperations.Count - 1; i >= 0; i--)
-                    {
-                        if (!failedOps.Contains(PendingWriteOperations[i].Operation))
-                        {
-                            PendingWriteOperations[i].PropertyChanged -= OnPreviewItemPropertyChanged;
-                            PendingWriteOperations.RemoveAt(i);
-                        }
-                    }
-
-                    UpdateWriteSelectionSummary();
                     MainWindow.ShowGlobalBanner(
                         detailText,
                         title: $"部分执行失败（成功 {summary.SuccessCount} 项，失败 {summary.FailureCount} 项）",
@@ -563,6 +567,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     public async Task TranscribeAndParseAudioAsync(byte[] wavBytes)
     {
+        _diagnostics.AssertUiThread();
         if (wavBytes.Length <= 44)
         {
             MainWindow.ShowGlobalBanner("录音时间过短，未捕获到有效声音，请重试。", title: "语音识别", severity: InfoBarSeverity.Warning);
@@ -574,16 +579,23 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
         try
         {
-            AsrTranscriptionResult asr = await _aiService.TranscribeAudioAsync(wavBytes).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(asr.Text))
-            {
-                _diagnostics.RunOnUi(() =>
-                    MainWindow.ShowGlobalBanner("未识别出有效文字内容，请靠近麦克风重试。", title: "语音识别", severity: InfoBarSeverity.Warning));
-                return;
-            }
-
-            _diagnostics.RunOnUi(() => InputText = asr.Text);
-            await ParseInputAsync().ConfigureAwait(false);
+            var flow = new AiVoiceFlowCoordinator(_diagnostics);
+            await flow.TranscribeAndParseAsync(
+                wavBytes,
+                (bytes, ct) => _aiService.TranscribeAudioAsync(bytes, ct),
+                setInputTextOnUi: text =>
+                {
+                    _diagnostics.AssertUiThread();
+                    InputText = text;
+                },
+                parseInputOnUiAsync: async () =>
+                {
+                    _diagnostics.AssertUiThread();
+                    await ParseInputAsync();
+                },
+                showWarningOnUi: (title, msg) =>
+                    MainWindow.ShowGlobalBanner(msg, title: title, severity: InfoBarSeverity.Warning))
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -594,6 +606,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         {
             _diagnostics.RunOnUi(() =>
             {
+                _diagnostics.AssertUiThread();
                 IsBusy = false;
                 BusyStatusText = string.Empty;
             });

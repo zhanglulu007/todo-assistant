@@ -58,6 +58,10 @@ internal static class NativeMdnsInterop
         ref DnsServiceCancel pCancel);
 
     [DllImport("dnsapi.dll", CallingConvention = CallingConvention.Winapi)]
+    public static extern uint DnsServiceRegisterCancel(
+        ref DnsServiceCancel pCancel);
+
+    [DllImport("dnsapi.dll", CallingConvention = CallingConvention.Winapi)]
     public static extern uint DnsServiceDeRegister(
         ref DnsServiceRegisterRequest pRequest,
         IntPtr pCancel);

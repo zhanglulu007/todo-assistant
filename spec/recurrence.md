@@ -13,7 +13,14 @@ else:
     id = "{taskId}@{scheduledAtMs}"
 ```
 
-Expanding a recurring task over a window MUST upsert by `id`: if an `Occurrence` with that `id` already exists (even if `done`, `skipped`, `snoozed`, `missed`, or `deleted`), expansion MUST NOT overwrite or duplicate it.
+Expanding a recurring task over a rolling window MUST upsert by `id`: if an `Occurrence` with that `id` already exists (even if `done`, `skipped`, `snoozed`, `missed`, or `deleted`), rolling expansion MUST NOT overwrite or duplicate it.
+
+**Task-Edit Tombstone Resurrection Rule (v1.5.1 / S-03)**:
+- When a user explicitly edits a task's schedule (e.g. changing `dueAtMs` `A -> B -> A`, changing `rrule`/`lunar`/`workday`, or changing `triggerType`), reconciliation MUST evaluate the target occurrence IDs required by the updated task definition:
+  - Obsolete active occurrences (`pending`, `fired`, `snoozed` for `once`/`deadline`; future obsolete active occurrences for recurring tasks) MUST be retired (soft-deleted or marked skipped with `nextFireAtMs = null`) so stale reminders cannot keep firing.
+  - If a required target occurrence `id` already exists in local storage **as a soft-deleted tombstone (`deleted = true`)**, reconciliation MUST resurrect it in-place (`deleted = false`, `state = pending`, `snoozeUntilMs = null`, `nagCount = 0`, `firedLeadIndicesJson = "[]"`, `completedAtMs = null`, freshly computed `nextFireAtMs`, fresh monotonic `hlc` and `localSeq`). Because the new `hlc` strictly exceeds the old tombstone `hlc`, LWW sync converges deterministically across all peers to the user's latest edit intent.
+  - Non-deleted `done`, `skipped`, or `missed` occurrences are never overwritten by reconciliation.
+  - Non-schedule edits (title, notes, tags, subtasks only) MUST NOT reset `nextFireAtMs` or discard an active future `snoozeUntilMs > nowMs`.
 
 ---
 
@@ -148,10 +155,11 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
   - `nextFireAtMs = snoozeUntilMs`
   - `nagCount = 0` (fresh nag cycle after the snooze expires, so user gets full confirmation support after postponing).
 
-**Preset Snooze Targets** (computed in local timezone):
+**Preset Snooze Targets** (computed in local timezone, updated v1.5.2 / N-21):
 - `10分钟后`: `nowMs + 10 * 60_000L`
 - `1小时后`: `nowMs + 60 * 60_000L`
-- `今晚`: today `20:00` local time if `now < today 19:30`; otherwise tomorrow `09:00` local time!
+- `今晚`: today `20:00` local time if `now < today 19:30`; otherwise tomorrow `09:00` local time. During early morning (`00:00 <= localTime < 05:00`), UI labels MUST display `"今天 20:00"` instead of `"今晚 20:00"`.
+- `明早 / 明天 09:00` (`computeSnoozeTomorrowMorningMs`): if `localTime < 05:00` (`00:00–04:59`), resolves to **today `09:00`** local time (so late-night users aren't pushed ~32 hours ahead); otherwise (`>= 05:00`), resolves to **tomorrow `09:00`** local time.
 
 ### On Done (`onDone(occurrence, task, completedAtMs)`)
 - `state = done`, `completedAtMs = completedAtMs`, `nextFireAtMs = null`, `snoozeUntilMs = null`.

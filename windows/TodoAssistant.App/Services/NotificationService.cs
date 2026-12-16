@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,6 +6,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Scheduling;
+using TodoAssistant.Presentation;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
@@ -18,13 +18,14 @@ namespace TodoAssistant.App.Services;
 /// notifications and cold-start activations work reliably for unpackaged WinUI 3 apps (including
 /// elevated / EnableLUA=0). Supports both M0 diagnostic test toasts and M1 real occurrence toasts.
 /// </summary>
-public sealed class NotificationService : IDisposable
+public sealed class NotificationService : INotificationSink, IDisposable
 {
     private const string ReminderGroup = "todoassistant-reminders";
     private const string OccurrenceGroup = "todoassistant-occurrences";
     private const string CatchUpTag = "catchup-summary";
     private const string DailyDigestTag = "daily-digest";
     private const string QuickTimerTag = "quick-timer";
+    private const string ActionConfirmTag = "action-confirm";
     public const string OccurrenceSchedulerPrefix = "occ:";
 
     private readonly IReminderScheduler _scheduler;
@@ -32,11 +33,10 @@ public sealed class NotificationService : IDisposable
     private readonly DiagnosticsState _diagnostics;
     private readonly ILogger<NotificationService> _logger;
     private readonly ToastComActivator _comActivator = new();
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _recentActivations = new(StringComparer.Ordinal);
+    private readonly ToastActivationCoordinator _activationCoordinator = new();
 
     private ToastNotifier? _notifier;
     private Action? _showMainWindowCallback;
-    private Func<string, string, bool, Task<bool>>? _occurrenceActionHandler;
     private bool _initialized;
     private bool _pendingColdStartFromToast;
 
@@ -63,7 +63,26 @@ public sealed class NotificationService : IDisposable
 
     public void SetOccurrenceActionHandler(Func<string, string, bool, Task<bool>> handler)
     {
-        _occurrenceActionHandler = handler;
+        // S-01: Immediately drain and replay any cold-start toast activations that arrived before handler binding.
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<(PendingToastActivation Activation, bool ShouldShowMainWindow)> replayed =
+                await _activationCoordinator.BindHandlerAndReplayAsync(
+                    handler,
+                    onExpired: expired => LogEventAsync(
+                        "notification",
+                        "toast_activation_expired",
+                        $"冷启动 Toast 动作已超过 30 秒有效期，已忽略：{expired.Action}",
+                        expired.OccurrenceId)).ConfigureAwait(false);
+
+            foreach ((_, bool shouldShow) in replayed)
+            {
+                if (shouldShow)
+                {
+                    _diagnostics.RunOnUi(() => _showMainWindowCallback?.Invoke());
+                }
+            }
+        });
     }
 
     public void MarkColdStartFromToast(bool startedFromToast)
@@ -71,7 +90,7 @@ public sealed class NotificationService : IDisposable
         _pendingColdStartFromToast = startedFromToast;
     }
 
-    public void Initialize()
+    public void Initialize(bool skipComRegistration = false)
     {
         if (_initialized)
         {
@@ -79,6 +98,17 @@ public sealed class NotificationService : IDisposable
         }
 
         _initialized = true;
+
+        if (skipComRegistration)
+        {
+            IsRegistered = false;
+            _diagnostics.RunOnUi(() =>
+            {
+                _diagnostics.ToastRegistered = false;
+                _diagnostics.ToastStatusText = "隔离数据目录模式（已跳过系统 COM 注册）";
+            });
+            return;
+        }
 
         try
         {
@@ -128,7 +158,8 @@ public sealed class NotificationService : IDisposable
         Occurrence occurrence,
         TaskItem task,
         bool isLeadReminder,
-        int? leadMinutesFired)
+        int? leadMinutesFired,
+        bool silent = false)
     {
         if (!IsRegistered || _notifier is null)
         {
@@ -147,34 +178,42 @@ public sealed class NotificationService : IDisposable
                 return false;
             }
 
-            string scenario = isLeadReminder
-                ? "reminder"
-                : task.AckMode switch
-                {
-                    AckMode.Alarm => "alarm",
-                    AckMode.Confirm => "reminder",
-                    _ => "default"
-                };
+            string scenario = silent
+                ? "default"
+                : isLeadReminder
+                    ? "reminder"
+                    : task.AckMode switch
+                    {
+                        AckMode.Alarm => "alarm",
+                        AckMode.Confirm => "reminder",
+                        _ => "default"
+                    };
 
-            string title = task.TriggerType == TriggerType.Timer && !isLeadReminder
-                ? $"计时结束 · {task.Title}"
-                : task.Title;
+            string title = ToastTextHelper.SanitizeXmlText(
+                task.TriggerType == TriggerType.Timer && !isLeadReminder
+                    ? $"计时结束 · {task.Title}"
+                    : task.Title);
 
-            string subtitle = BuildOccurrenceSubtitle(occurrence, task, isLeadReminder, leadMinutesFired);
-            string? notesPreview = string.IsNullOrWhiteSpace(task.Notes)
-                ? null
-                : task.Notes.Trim().Length > 90
-                    ? task.Notes.Trim()[..90] + "…"
-                    : task.Notes.Trim();
+            string subtitle = ToastTextHelper.SanitizeXmlText(
+                BuildOccurrenceSubtitle(occurrence, task, isLeadReminder, leadMinutesFired));
+            string? notesPreview = ToastTextHelper.TruncatePreview(task.Notes, maxTextElements: 90);
 
-            string xmlPayload = BuildOccurrenceToastXml(occurrence.Id, title, subtitle, notesPreview, scenario);
+            string xmlPayload = BuildOccurrenceToastXml(
+                occurrence.Id,
+                title,
+                subtitle,
+                notesPreview,
+                scenario,
+                isLeadReminder,
+                silent);
             var xmlDoc = new XmlDocument();
             xmlDoc.LoadXml(xmlPayload);
 
             var toast = new ToastNotification(xmlDoc)
             {
                 Tag = ToOccurrenceToastTag(occurrence.Id),
-                Group = OccurrenceGroup
+                Group = OccurrenceGroup,
+                SuppressPopup = silent
             };
 
             toast.Activated += OnToastObjectActivated;
@@ -184,10 +223,10 @@ public sealed class NotificationService : IDisposable
 
             await LogEventAsync(
                 category: "notification",
-                action: isLeadReminder ? "occ_lead_sent" : "occ_sent",
-                summary: $"已提醒：{title}（{subtitle}）",
+                action: silent ? "occ_silent_sent" : (isLeadReminder ? "occ_lead_sent" : "occ_sent"),
+                summary: $"{(silent ? "已静默投递" : "已提醒")}：{title}（{subtitle}）",
                 reminderId: occurrence.Id,
-                details: $"ack={task.AckMode.ToWireString()}, nag={occurrence.NagCount}, scenario={scenario}").ConfigureAwait(false);
+                details: $"ack={task.AckMode.ToWireString()}, nag={occurrence.NagCount}, scenario={scenario}, silent={silent}").ConfigureAwait(false);
 
             return true;
         }
@@ -201,7 +240,8 @@ public sealed class NotificationService : IDisposable
 
     public async Task<bool> SendCatchUpSummaryNotificationAsync(
         int missedCount,
-        IReadOnlyList<string> topTitles)
+        IReadOnlyList<string> topTitles,
+        CatchUpReason reason = CatchUpReason.SleepResume)
     {
         if (missedCount <= 0 || !IsRegistered || _notifier is null)
         {
@@ -215,10 +255,16 @@ public sealed class NotificationService : IDisposable
                 return false;
             }
 
-            string title = $"休眠期间错过了 {missedCount} 条待办提醒";
+            string title = reason switch
+            {
+                CatchUpReason.SleepResume => $"休眠期间错过了 {missedCount} 条待办提醒",
+                CatchUpReason.QuietHoursEnded => $"夜间静默期间有 {missedCount} 条待办提醒",
+                _ => $"应用未运行期间错过了 {missedCount} 条待办提醒"
+            };
             string preview = topTitles.Count == 0
                 ? "请打开应用查看并处理。"
-                : string.Join("、", topTitles.Take(4)) + (missedCount > 4 ? $" 等 {missedCount} 项" : string.Empty);
+                : ToastTextHelper.SanitizeXmlText(
+                    string.Join("、", topTitles.Take(4)) + (missedCount > 4 ? $" 等 {missedCount} 项" : string.Empty));
 
             string xmlPayload = BuildCatchUpToastXml(title, preview);
             var xmlDoc = new XmlDocument();
@@ -246,6 +292,57 @@ public sealed class NotificationService : IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to show catch-up summary toast.");
+            return false;
+        }
+    }
+
+    public async Task<bool> SendActionConfirmationToastAsync(string title, string body)
+    {
+        if (!IsRegistered || _notifier is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_notifier.Setting != NotificationSetting.Enabled)
+            {
+                return false;
+            }
+
+            string safeTitle = ToastTextHelper.SanitizeXmlText(title);
+            string safeBody = ToastTextHelper.TruncatePreview(body, maxTextElements: 100) ?? string.Empty;
+            string escapedTitle = SecurityElement.Escape(safeTitle) ?? safeTitle;
+            string escapedBody = SecurityElement.Escape(safeBody) ?? safeBody;
+
+            string xmlPayload =
+                $"""
+                <toast launch="action=occ_open;id={ActionConfirmTag}">
+                  <visual>
+                    <binding template="ToastGeneric">
+                      <text>{escapedTitle}</text>
+                      <text>{escapedBody}</text>
+                    </binding>
+                  </visual>
+                </toast>
+                """;
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(xmlPayload);
+
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = ActionConfirmTag,
+                Group = OccurrenceGroup
+            };
+
+            toast.Activated += OnToastObjectActivated;
+            toast.Failed += OnToastFailed;
+            _notifier.Show(toast);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to show confirmation toast.");
             return false;
         }
     }
@@ -507,26 +604,28 @@ public sealed class NotificationService : IDisposable
         string reminderId = parsed.TryGetValue("id", out string? id) ? id : "unknown";
 
         string dedupKey = $"{action}|{reminderId}|{rawArgument}";
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        if (_recentActivations.TryGetValue(dedupKey, out DateTimeOffset previous) &&
-            (now - previous) < TimeSpan.FromSeconds(2))
+        // S-05: Atomic check-and-set deduplication slot (zero race window between COM & ToastActivated channels).
+        if (!_activationCoordinator.TryAcquireDedupSlot(dedupKey))
         {
             return false;
         }
 
-        _recentActivations[dedupKey] = now;
-        PruneOldActivations(now);
-
-        // Route M1 occurrence actions to ReminderOrchestratorService.
+        // S-01: Route M1 occurrence actions via ToastActivationCoordinator so cold-start clicks arriving
+        // before ReminderOrchestratorService binds its handler are queued and replayed instead of dropped.
         if (action.StartsWith("occ_", StringComparison.OrdinalIgnoreCase))
         {
-            Func<string, string, bool, Task<bool>>? handler = _occurrenceActionHandler;
-            if (handler is not null)
-            {
-                return await handler(action.ToLowerInvariant(), reminderId, isColdStart).ConfigureAwait(false);
-            }
+            string normalizedAction = action.ToLowerInvariant();
+            (_, bool shouldShowMain, _) = await _activationCoordinator.DispatchOrEnqueueAsync(
+                normalizedAction,
+                reminderId,
+                isColdStart,
+                onDeferred: deferred => LogEventAsync(
+                    "notification",
+                    "toast_activation_deferred",
+                    $"冷启动 Toast 动作已入队等待编排器就绪：{deferred.Action}",
+                    deferred.OccurrenceId)).ConfigureAwait(false);
 
-            return string.Equals(action, "occ_open", StringComparison.OrdinalIgnoreCase);
+            return shouldShowMain;
         }
 
         // Preserve M0 diagnostic test toast callbacks intact.
@@ -698,7 +797,20 @@ public sealed class NotificationService : IDisposable
 
         if (task.TriggerType == TriggerType.Timer)
         {
-            parts.Add($"计时 {task.TimerMinutes ?? 0} 分钟已到");
+            // N-53: Compute actual timer duration including extensions when ScheduledAtMs/SnoozeUntilMs/LastFiredAtMs exist.
+            int baseMinutes = Math.Max(0, task.TimerMinutes ?? 0);
+            int effectiveMinutes = baseMinutes;
+            if (occurrence.ScheduledAtMs.HasValue && occurrence.SnoozeUntilMs.HasValue &&
+                occurrence.SnoozeUntilMs.Value > occurrence.ScheduledAtMs.Value)
+            {
+                int extraMin = (int)Math.Round((occurrence.SnoozeUntilMs.Value - occurrence.ScheduledAtMs.Value) / 60_000.0);
+                if (extraMin > 0)
+                {
+                    effectiveMinutes = baseMinutes > 0 ? baseMinutes + extraMin : extraMin;
+                }
+            }
+
+            parts.Add(effectiveMinutes > 0 ? $"计时 {effectiveMinutes} 分钟已到" : "倒计时已到");
         }
         else
         {
@@ -732,16 +844,24 @@ public sealed class NotificationService : IDisposable
         string title,
         string subtitle,
         string? notesPreview,
-        string scenario)
+        string scenario,
+        bool isLeadReminder,
+        bool silent)
     {
         string encodedId = Uri.EscapeDataString(occurrenceId);
         string escapedIdArg = SecurityElement.Escape(encodedId) ?? encodedId;
-        string escapedTitle = SecurityElement.Escape(title) ?? title;
-        string escapedSubtitle = SecurityElement.Escape(subtitle) ?? subtitle;
+        string escapedTitle = SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(title)) ?? title;
+        string escapedSubtitle = SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(subtitle)) ?? subtitle;
         string notesNode = string.IsNullOrWhiteSpace(notesPreview)
             ? string.Empty
-            : $"\n      <text>{SecurityElement.Escape(notesPreview)}</text>";
+            : $"\n      <text>{SecurityElement.Escape(ToastTextHelper.SanitizeXmlText(notesPreview))}</text>";
         string scenarioAttr = scenario == "default" ? string.Empty : $" scenario=\"{scenario}\"";
+        string audioNode = silent ? "\n  <audio silent=\"true\" />" : string.Empty;
+
+        // N-23: Lead reminders show "知道了" + snooze instead of "完成" so users do not accidentally close the deadline task early.
+        string primaryActionXml = isLeadReminder
+            ? $"<action content=\"知道了\" arguments=\"action=occ_ack;id={escapedIdArg}\" activationType=\"foreground\" />"
+            : $"<action content=\"完成\" arguments=\"action=occ_done;id={escapedIdArg}\" activationType=\"foreground\" />";
 
         return
             $"""
@@ -751,9 +871,9 @@ public sealed class NotificationService : IDisposable
                   <text>{escapedTitle}</text>
                   <text>{escapedSubtitle}</text>{notesNode}
                 </binding>
-              </visual>
+              </visual>{audioNode}
               <actions>
-                <action content="完成" arguments="action=occ_done;id={escapedIdArg}" activationType="foreground" />
+                {primaryActionXml}
                 <action content="10分钟后" arguments="action=occ_snooze10;id={escapedIdArg}" activationType="foreground" />
                 <action content="1小时后" arguments="action=occ_snooze60;id={escapedIdArg}" activationType="foreground" />
               </actions>
@@ -907,17 +1027,6 @@ public sealed class NotificationService : IDisposable
         }
 
         return result;
-    }
-
-    private void PruneOldActivations(DateTimeOffset now)
-    {
-        foreach (KeyValuePair<string, DateTimeOffset> item in _recentActivations)
-        {
-            if (now - item.Value > TimeSpan.FromSeconds(10))
-            {
-                _recentActivations.TryRemove(item.Key, out _);
-            }
-        }
     }
 
     public void Dispose()

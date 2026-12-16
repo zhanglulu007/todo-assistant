@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Protocol;
@@ -75,6 +76,12 @@ public static class AppPaths
 
     public static string GetAiSecretsPath(string? dataDirectory = null) =>
         Path.Combine(dataDirectory ?? DefaultDataDirectory, "ai_secrets.json");
+
+    public static string GetLogsDirectory(string? dataDirectory = null) =>
+        Path.Combine(dataDirectory ?? DefaultDataDirectory, "logs");
+
+    public static string GetBackupsDirectory(string? dataDirectory = null) =>
+        Path.Combine(dataDirectory ?? DefaultDataDirectory, "backups");
 }
 
 public sealed class SettingsStore
@@ -92,23 +99,37 @@ public sealed class SettingsStore
         _uuidGenerator = uuidGenerator ?? UuidV7Generator.Shared;
     }
 
+    private static readonly int[] IoRetryDelaysMs = [50, 150, 300];
+    private static readonly Regex DeviceIdExtractRegex = new(
+        "\"deviceId\"\\s*:\\s*\"([0-9a-fA-F\\-]{36})\"",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public string? LastCorruptBackupPath { get; private set; }
+
     public AppSettings LoadOrCreate()
     {
         lock (_sync)
         {
             AppSettings? settings = null;
             bool needsSave = false;
+            string? preservedDeviceId = null;
 
             if (File.Exists(SettingsFilePath))
             {
+                string rawJson = ReadSettingsWithRetry(SettingsFilePath);
                 try
                 {
-                    string json = File.ReadAllText(SettingsFilePath);
-                    settings = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings);
+                    settings = JsonSerializer.Deserialize(rawJson, SettingsJsonContext.Default.AppSettings);
+                    if (settings is null)
+                    {
+                        throw new JsonException("Deserialized settings.json was null.");
+                    }
                 }
-                catch (Exception)
+                catch (JsonException)
                 {
-                    // Corrupt settings file: regenerate with fresh defaults.
+                    // S-19: Corrupt JSON — back up original file and preserve DeviceId so paired devices stay intact.
+                    preservedDeviceId = TryExtractDeviceId(rawJson);
+                    LastCorruptBackupPath = BackupCorruptFile(SettingsFilePath);
                     settings = null;
                     needsSave = true;
                 }
@@ -122,7 +143,7 @@ public sealed class SettingsStore
 
             if (string.IsNullOrWhiteSpace(settings.DeviceId) || !Guid.TryParse(settings.DeviceId, out _))
             {
-                settings.DeviceId = _uuidGenerator.NextString();
+                settings.DeviceId = preservedDeviceId ?? _uuidGenerator.NextString();
                 needsSave = true;
             }
 
@@ -309,5 +330,51 @@ public sealed class SettingsStore
 
         File.WriteAllText(tempPath, json);
         File.Move(tempPath, SettingsFilePath, overwrite: true);
+    }
+
+    private static string ReadSettingsWithRetry(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (IOException) when (attempt < IoRetryDelaysMs.Length)
+            {
+                Thread.Sleep(IoRetryDelaysMs[attempt]);
+            }
+        }
+    }
+
+    private static string? TryExtractDeviceId(string rawJson)
+    {
+        if (string.IsNullOrEmpty(rawJson))
+        {
+            return null;
+        }
+
+        Match match = DeviceIdExtractRegex.Match(rawJson);
+        if (match.Success && Guid.TryParse(match.Groups[1].Value, out _))
+        {
+            return match.Groups[1].Value;
+        }
+
+        return null;
+    }
+
+    private static string? BackupCorruptFile(string path)
+    {
+        try
+        {
+            string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            string backupPath = $"{path}.corrupt.{stamp}.bak";
+            File.Copy(path, backupPath, overwrite: true);
+            return backupPath;
+        }
+        catch
+        {
+            return null;
+        }
     }
 }
