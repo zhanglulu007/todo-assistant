@@ -376,7 +376,7 @@ public sealed class SyncProtocolProcessor
         {
             sharedSecret = SyncCrypto.DecodeSharedSecret(peer.SharedSecretB64);
         }
-        catch (FormatException)
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
             return new WsAuthResult(false, 401, SerializeError("invalid_signature"), null);
         }
@@ -398,7 +398,9 @@ public sealed class SyncProtocolProcessor
 
     private bool TryRecordWsUpgradeNonce(string deviceId, long reqTs, string signature, long nowMs)
     {
-        string replayKey = $"{deviceId}|{reqTs.ToString(CultureInfo.InvariantCulture)}|{signature}";
+        // P1-5: Normalize hex signature casing so toggling A-F/a-f cannot bypass the 10-minute WS replay window.
+        string normalizedSig = signature.Trim().ToLowerInvariant();
+        string replayKey = $"{deviceId}|{reqTs.ToString(CultureInfo.InvariantCulture)}|{normalizedSig}";
         lock (_wsReplayLock)
         {
             // Lazily evict expired entries from the tail (oldest first).
@@ -455,7 +457,7 @@ public sealed class SyncProtocolProcessor
         {
             sharedSecret = SyncCrypto.DecodeSharedSecret(peer.SharedSecretB64);
         }
-        catch (FormatException)
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
             return (Error(401, "invalid_signature"), null, null, null, 0);
         }

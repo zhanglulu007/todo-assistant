@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Microsoft.UI.Xaml.Shapes;
 using TodoAssistant.App.Controls;
@@ -16,6 +17,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.System;
 using Windows.UI.Core;
@@ -25,7 +27,7 @@ namespace TodoAssistant.App.Views;
 
 public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTarget
 {
-    private const double SplitPaneMinWidth = 1100;
+    private const double SplitPaneMinWidth = 900;
 
     private readonly ReminderOrchestratorService _orchestrator;
     private readonly NotificationService _notifications;
@@ -44,6 +46,8 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
     private bool _suppressListSelection;
     private InlineQuickAddPreview? _activeInlinePreview;
     private OccurrenceDisplayItem? _selectedOccurrence;
+    private string? _lastInlineDetailKey;
+    private long _lastInlineDetailTicks;
 
     public TodayViewModel ViewModel { get; }
 
@@ -135,10 +139,12 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
     private bool CanShowInlineDetailPane =>
         _settings.ExperimentalDetailPane && ActualWidth >= SplitPaneMinWidth;
 
+    private double InlineDetailPaneWidth => ActualWidth >= 1080 ? 420 : 380;
+
     private void UpdateDetailPaneLayout()
     {
         bool show = _selectedOccurrence is not null && CanShowInlineDetailPane;
-        DetailPaneColumn.Width = show ? new GridLength(420) : new GridLength(0);
+        DetailPaneColumn.Width = show ? new GridLength(InlineDetailPaneWidth) : new GridLength(0);
         DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -246,6 +252,19 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
                     this,
                     day.IsSelected ? "AccentPrimaryBrush" : (day.IsToday ? "AccentPrimaryBrush" : "CardBorderBrush"))
             };
+            if (day.IsSelected)
+            {
+                // Preserve high-contrast white-on-blue on PointerOver/Pressed so selected day text never turns invisible!
+                Brush accentHover = ThemeResourceLookup.GetBrush(this, "AccentSoftFgBrush");
+                Brush accentPrimary = ThemeResourceLookup.GetBrush(this, "AccentPrimaryBrush");
+                Brush onAccent = ThemeResourceLookup.GetBrush(this, "TextOnAccentFillColorPrimaryBrush");
+                btn.Resources["ButtonBackgroundPointerOver"] = accentHover;
+                btn.Resources["ButtonBackgroundPressed"] = accentHover;
+                btn.Resources["ButtonBorderBrushPointerOver"] = accentHover;
+                btn.Resources["ButtonBorderBrushPressed"] = accentPrimary;
+                btn.Resources["ButtonForegroundPointerOver"] = onAccent;
+                btn.Resources["ButtonForegroundPressed"] = onAccent;
+            }
             AutomationProperties.SetName(btn, $"{day.Date.Month}月{day.Date.Day}日 周{day.WeekdayLabel}{(day.IsToday ? "（今天）" : "")}");
             btn.Click += (_, _) => UiSafe.Run(() => ViewModel.SelectDateAsync(capturedDate), "切换日期");
 
@@ -385,6 +404,7 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             _inlineNlDismissed = false;
             _activeInlinePreview = null;
             InlineNlPreviewRow.Visibility = Visibility.Collapsed;
+            SyncPresetChipsUi();
             return;
         }
 
@@ -444,6 +464,7 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         }
 
         InlineNlPreviewRow.Visibility = InlineNlPillsPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncPresetChipsUi();
     }
 
     private void DismissInlineNl_Click(object sender, RoutedEventArgs e)
@@ -451,6 +472,7 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         _inlineNlDismissed = true;
         _activeInlinePreview = null;
         InlineNlPreviewRow.Visibility = Visibility.Collapsed;
+        SyncPresetChipsUi();
     }
 
     private void QuickAddInput_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -466,10 +488,18 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
 
     private void SubmitInlineQuickAdd()
     {
+        // Flush any pending 300ms NL debounce synchronously so fast Enter never drops parsed schedule!
+        if (_inlineNlTimer.IsEnabled)
+        {
+            _inlineNlTimer.Stop();
+            EvaluateInlineNlPreview();
+        }
+
         InlineQuickAddPreview? preview = _inlineNlDismissed ? null : _activeInlinePreview;
         _activeInlinePreview = null;
         _inlineNlDismissed = false;
         InlineNlPreviewRow.Visibility = Visibility.Collapsed;
+        SyncPresetChipsUi();
         UiSafe.Run(() => ViewModel.QuickAddAsync(preview), "添加待办");
     }
 
@@ -478,18 +508,26 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         if (sender is ToggleButton { Tag: string key })
         {
             ViewModel.QuickAddPresetKey = key;
+            if (_activeInlinePreview is { HasScheduleSignal: true })
+            {
+                _inlineNlDismissed = true;
+                _activeInlinePreview = null;
+                InlineNlPreviewRow.Visibility = Visibility.Collapsed;
+            }
+
             SyncPresetChipsUi();
         }
     }
 
     private void SyncPresetChipsUi()
     {
+        bool nlOverrides = !_inlineNlDismissed && _activeInlinePreview is { HasScheduleSignal: true };
         string key = ViewModel.QuickAddPresetKey;
-        PresetOneHourChip.IsChecked = key == DefaultScheduleCalculator.PresetOneHour;
-        PresetTonightChip.IsChecked = key == DefaultScheduleCalculator.PresetTonight;
-        PresetTomorrowChip.IsChecked = key == DefaultScheduleCalculator.PresetTomorrow;
-        PresetWeekendChip.IsChecked = key == DefaultScheduleCalculator.PresetWeekend;
-        PresetInboxChip.IsChecked = key == DefaultScheduleCalculator.PresetInbox;
+        PresetOneHourChip.IsChecked = !nlOverrides && key == DefaultScheduleCalculator.PresetOneHour;
+        PresetTonightChip.IsChecked = !nlOverrides && key == DefaultScheduleCalculator.PresetTonight;
+        PresetTomorrowChip.IsChecked = !nlOverrides && key == DefaultScheduleCalculator.PresetTomorrow;
+        PresetWeekendChip.IsChecked = !nlOverrides && key == DefaultScheduleCalculator.PresetWeekend;
+        PresetInboxChip.IsChecked = !nlOverrides && key == DefaultScheduleCalculator.PresetInbox;
     }
 
     private void CustomQuickAddButton_Click(object sender, RoutedEventArgs e)
@@ -614,7 +652,8 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         else if (e.Key == VirtualKey.R && !selected.IsCompleted)
         {
             e.Handled = true;
-            OpenRescheduleForItem(PageRootGrid, selected.Task, selected.Occurrence);
+            FrameworkElement anchor = FindSelectedRowAnchor(selected) ?? PageRootGrid;
+            OpenRescheduleForItem(anchor, selected.Task, selected.Occurrence);
         }
         else if (e.Key == VirtualKey.Delete)
         {
@@ -628,10 +667,53 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
     // ListView Selection, Master-Detail & TaskRow Handlers
     // =========================================================================
 
+    private FrameworkElement? FindSelectedRowAnchor(OccurrenceDisplayItem selected)
+    {
+        foreach (ListView lv in new[] { OverdueListView, TodayActiveListView, InboxListView, UpcomingListView })
+        {
+            if (lv.ContainerFromItem(selected) is FrameworkElement container)
+            {
+                return container;
+            }
+        }
+
+        return null;
+    }
+
+    private void TaskList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer is ListViewItem container && container.ContentTemplateRoot is TaskRow row)
+        {
+            row.IsSelectedRow = ReferenceEquals(sender.SelectedItem, args.Item);
+            row.ShowDivider = args.ItemIndex < sender.Items.Count - 1;
+        }
+    }
+
+    private void SyncAllTaskListSelectionVisuals()
+    {
+        foreach (ListView lv in new[] { OverdueListView, TodayActiveListView, InboxListView, UpcomingListView })
+        {
+            int count = lv.Items.Count;
+            for (int i = 0; i < count; i++)
+            {
+                if (lv.ContainerFromIndex(i) is ListViewItem container &&
+                    container.ContentTemplateRoot is TaskRow row)
+                {
+                    row.IsSelectedRow = ReferenceEquals(lv.SelectedItem, lv.Items[i]);
+                    row.ShowDivider = i < count - 1;
+                }
+            }
+        }
+    }
+
     private void TaskList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressListSelection || sender is not ListView activeList) return;
-        if (activeList.SelectedItem is not OccurrenceDisplayItem selected) return;
+        if (activeList.SelectedItem is not OccurrenceDisplayItem selected)
+        {
+            SyncAllTaskListSelectionVisuals();
+            return;
+        }
 
         _suppressListSelection = true;
         try
@@ -649,17 +731,11 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             _suppressListSelection = false;
         }
 
+        SyncAllTaskListSelectionVisuals();
         _selectedOccurrence = selected;
         if (CanShowInlineDetailPane)
         {
-            bool wasHidden = DetailPane.Visibility != Visibility.Visible;
-            UpdateDetailPaneLayout();
-            if (wasHidden)
-            {
-                MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
-            }
-
-            UiSafe.Run(() => DetailPane.LoadTaskAsync(selected.TaskId, selected.OccurrenceId), "加载详情");
+            UiSafe.Run(() => OpenInlineDetailDeduplicatedAsync(selected.TaskId, selected.OccurrenceId), "加载详情");
         }
     }
 
@@ -673,32 +749,41 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         UiSafe.Run(() => OpenEditDialogAsync(e.Task), "编辑任务");
     }
 
+    private async Task OpenInlineDetailDeduplicatedAsync(string taskId, string? occurrenceId)
+    {
+        string key = $"{taskId}|{occurrenceId ?? string.Empty}";
+        long nowTicks = Environment.TickCount64;
+        if (DetailPane.Visibility == Visibility.Visible &&
+            string.Equals(_lastInlineDetailKey, key, StringComparison.Ordinal) &&
+            nowTicks - _lastInlineDetailTicks < 400)
+        {
+            return;
+        }
+
+        _lastInlineDetailKey = key;
+        _lastInlineDetailTicks = nowTicks;
+
+        bool wasHidden = DetailPane.Visibility != Visibility.Visible;
+        DetailPaneColumn.Width = new GridLength(InlineDetailPaneWidth);
+        DetailPane.Visibility = Visibility.Visible;
+        if (wasHidden)
+        {
+            MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
+        }
+
+        await DetailPane.LoadTaskAsync(taskId, occurrenceId);
+    }
+
     private async Task OpenDetailAsync(string taskId, string? occurrenceId)
     {
         if (CanShowInlineDetailPane)
         {
             _selectedOccurrence = FindOccurrenceItem(taskId, occurrenceId) ?? _selectedOccurrence;
-            if (_selectedOccurrence is null)
-            {
-                // Allow opening pane even from completed items.
-                DetailPaneColumn.Width = new GridLength(420);
-                DetailPane.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                bool wasHidden = DetailPane.Visibility != Visibility.Visible;
-                UpdateDetailPaneLayout();
-                if (wasHidden)
-                {
-                    MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
-                }
-            }
-
-            await DetailPane.LoadTaskAsync(taskId, occurrenceId);
+            await OpenInlineDetailDeduplicatedAsync(taskId, occurrenceId);
             return;
         }
 
-        // Narrow window (< 1100px): present TaskDetailPane cleanly in a ContentDialog.
+        // Narrow window (< 900px): present TaskDetailPane cleanly in a ContentDialog.
         var pane = new TaskDetailPane { IsHostedInDialog = true };
         var dialog = new ContentDialog
         {
@@ -735,12 +820,14 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             .Concat(ViewModel.TodayActiveItems)
             .Concat(ViewModel.InboxPreviewItems)
             .Concat(ViewModel.UpcomingPreviewItems)
+            .Concat(ViewModel.TodayCompletedItems)
             .FirstOrDefault(x => string.Equals(x.TaskId, taskId, StringComparison.Ordinal) &&
                                  (occId is null || string.Equals(x.OccurrenceId, occId, StringComparison.Ordinal)));
 
     private void CloseDetailPane()
     {
         _selectedOccurrence = null;
+        _lastInlineDetailKey = null;
         _suppressListSelection = true;
         try
         {
@@ -754,6 +841,7 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
             _suppressListSelection = false;
         }
 
+        SyncAllTaskListSelectionVisuals();
         DetailPane.ShowEmpty();
         DetailPaneColumn.Width = new GridLength(0);
         DetailPane.Visibility = Visibility.Collapsed;
@@ -824,31 +912,8 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         if (occurrence is null) return;
         RescheduleFlyoutHelper.ShowRescheduleFlyout(anchor, task, occurrence, async (targetMs, alsoUpdateTask) =>
         {
-            OccurrenceState prevState = occurrence.State;
-            long? prevSnooze = occurrence.SnoozeUntilMs;
-            long? prevNext = occurrence.NextFireAtMs;
-            int prevNag = occurrence.NagCount;
-            long? prevDue = task.DueAtMs;
-
-            await _repository.RescheduleOccurrenceAsync(occurrence.Id, targetMs, alsoUpdateTask);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatSnoozedTo(targetMs),
-                async () =>
-                {
-                    if (alsoUpdateTask && prevDue.HasValue)
-                    {
-                        TaskItem? cur = await _repository.GetTaskByIdAsync(task.Id);
-                        if (cur is not null)
-                        {
-                            cur.DueAtMs = prevDue;
-                            await _repository.UpdateTaskAsync(cur, tagIds: null);
-                        }
-                    }
-                    else
-                    {
-                        await _repository.RestoreSnoozeStateAsync(occurrence.Id, prevState, prevSnooze, prevNext, prevNag);
-                    }
-                });
+            UndoToken? undoToken = await _repository.RescheduleOccurrenceWithUndoAsync(occurrence.Id, targetMs, alsoUpdateTask);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
             await ViewModel.LoadAsync();
         });
     }
@@ -921,12 +986,57 @@ public sealed partial class TodayPage : Page, IRefreshablePage, IInitialFocusTar
         ToggleCompletedButton.Content = _completedExpanded ? "收起 ▴" : "展开 ▾";
     }
 
+    private void CompletedRow_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is UIElement el)
+        {
+            ThemeResourceLookup.SetHandCursor(el);
+        }
+    }
+
+    private void CompletedRow_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Panel panel)
+        {
+            panel.Background = ThemeResourceLookup.GetBrush(this, "HoverFillBrush");
+        }
+    }
+
+    private void CompletedRow_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Panel panel)
+        {
+            panel.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+    }
+
     private void CompletedRow_Tapped(object sender, TappedRoutedEventArgs e)
     {
+        if (IsInsideButton(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
         if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
         {
             UiSafe.Run(() => OpenDetailAsync(item.TaskId, item.OccurrenceId), "查看详情");
         }
+    }
+
+    private static bool IsInsideButton(DependencyObject? source)
+    {
+        DependencyObject? cur = source;
+        while (cur is not null)
+        {
+            if (cur is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)
+            {
+                return true;
+            }
+
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+
+        return false;
     }
 
     private void CompletedReopen_Click(object sender, RoutedEventArgs e)

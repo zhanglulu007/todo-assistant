@@ -18,6 +18,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.Graphics;
 using Windows.System;
@@ -44,6 +45,7 @@ public sealed partial class MainWindow : Window
     private readonly DialogService _dialogService;
     private readonly UndoService _undoService;
     private readonly BannerQueueService _bannerQueue;
+    private readonly UpdateCheckService? _updateChecker;
 
     private readonly DispatcherTimer _bannerTickTimer;
     private readonly DispatcherTimer _trayMemoryTrimTimer;
@@ -79,6 +81,7 @@ public sealed partial class MainWindow : Window
         _dialogService = App.Services.GetRequiredService<DialogService>();
         _undoService = App.Services.GetRequiredService<UndoService>();
         _bannerQueue = App.Services.GetRequiredService<BannerQueueService>();
+        _updateChecker = App.Services.GetService<UpdateCheckService>();
 
         InitializeComponent();
 
@@ -185,13 +188,23 @@ public sealed partial class MainWindow : Window
 
     public void UpdateSettingsHealthDot()
     {
+        if (_forceClosing || !App.IsHostAvailable)
+        {
+            return;
+        }
+
         _diagnostics.RunOnUi(() =>
         {
+            if (_forceClosing || !App.IsHostAvailable)
+            {
+                return;
+            }
+
             bool hasIssue = !_diagnostics.ToastRegistered ||
                             !_diagnostics.ServerRunning ||
                             !_diagnostics.FirewallTcpRuleExists ||
                             !_diagnostics.FirewallUdpRuleExists;
-            bool hasUpdate = App.Services.GetService<UpdateCheckService>()?.AvailableUpdate is not null;
+            bool hasUpdate = _updateChecker?.AvailableUpdate is not null;
             SettingsHealthDot.Visibility = (hasIssue || hasUpdate) ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(
                 SettingsNavItem,
@@ -242,6 +255,18 @@ public sealed partial class MainWindow : Window
         undo.Push(message, undoAction, ttlMs);
     }
 
+    public static void ShowUndoBanner(string message, UndoToken? token, int ttlMs = 8000)
+    {
+        if (token is null)
+        {
+            ShowGlobalBanner(message, severity: InfoBarSeverity.Success);
+            return;
+        }
+
+        TodoRepository repo = App.Services.GetRequiredService<TodoRepository>();
+        ShowUndoBanner(message, () => repo.UndoAsync(token), ttlMs);
+    }
+
     public void ShowBanner(
         string message,
         string? title = null,
@@ -261,7 +286,7 @@ public sealed partial class MainWindow : Window
 
         int? overrideMs = mapped is BannerSeverity.Warning or BannerSeverity.Error
             ? 0
-            : (autoDismissMs > 0 ? autoDismissMs : (int?)null);
+            : (autoDismissMs >= 0 ? autoDismissMs : (int?)null);
 
         _bannerQueue.Enqueue(new BannerMessage(
             Id: Guid.NewGuid(),
@@ -346,6 +371,7 @@ public sealed partial class MainWindow : Window
             ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
         }
 
+        ShellInfoBarCopyDetailsButton.Content = "复制详情";
         ShellInfoBarCopyDetailsButton.Visibility = !string.IsNullOrWhiteSpace(banner.TechnicalDetails)
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -586,10 +612,13 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            int previousCacheSize = ContentFrame.CacheSize;
+            ContentFrame.CacheSize = 0;
             ContentFrame.Content = null;
             ContentFrame.BackStack.Clear();
+            ContentFrame.CacheSize = previousCacheSize;
             _pageUnloadedForTray = true;
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: false);
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             TrimProcessWorkingSet();
         }
         catch
@@ -871,7 +900,7 @@ public sealed partial class MainWindow : Window
             _ => typeof(TodayPage)
         };
 
-        if (ContentFrame.CurrentSourcePageType != pageType)
+        if (ContentFrame.CurrentSourcePageType != pageType || ContentFrame.Content is null)
         {
             NavigationTransitionInfo transition = useTransition && MotionHelper.AnimationsEnabled
                 ? new EntranceNavigationTransitionInfo()
@@ -1043,18 +1072,11 @@ public sealed partial class MainWindow : Window
 
     private void GlobalSearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
+        // Do not open detail here: WinUI AutoSuggestBox raises SuggestionChosen during keyboard arrowing
+        // and always fires QuerySubmitted with ChosenSuggestion once the user confirms a choice.
         if (args.SelectedItem is GlobalSearchSuggestionItem item)
         {
-            sender.Text = string.Empty;
-            sender.ItemsSource = null;
-            NavigateToPlanSegment(PlanSegment.All);
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (ContentFrame.Content is AllTasksPage ap)
-                {
-                    UiSafe.Run(() => ap.OpenDetailAsync(item.TaskId, item.OccurrenceId), "查看搜索结果详情");
-                }
-            });
+            sender.Text = item.DisplayText;
         }
     }
 
@@ -1235,7 +1257,8 @@ public sealed partial class MainWindow : Window
         string? initialTitle = null,
         string? initialNotes = null,
         long? initialDueAtMs = null,
-        AckMode? initialAckMode = null)
+        AckMode? initialAckMode = null,
+        TodoAssistant.Core.Ai.InlineQuickAddPreview? initialNlPreview = null)
     {
         if (RootGrid.XamlRoot is null)
         {
@@ -1250,7 +1273,8 @@ public sealed partial class MainWindow : Window
             initialTitle: initialTitle,
             initialNotes: initialNotes,
             initialDueAtMs: initialDueAtMs,
-            initialAckMode: initialAckMode);
+            initialAckMode: initialAckMode,
+            initialNlPreview: initialNlPreview);
         ContentDialogResult? result = await _dialogService.ShowAsync(dialog, RootGrid);
         if (result is null)
         {

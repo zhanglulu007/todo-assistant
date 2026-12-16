@@ -73,6 +73,16 @@ public sealed class AutostartService
         if (enabled)
         {
             key.SetValue(ValueName, BuildLaunchCommand(), RegistryValueKind.String);
+            // P2-14: Clear any Task Manager StartupApproved disable entry so re-enabling actually takes effect.
+            try
+            {
+                using RegistryKey? approved = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKeyPath, writable: true);
+                approved?.DeleteValue(ValueName, throwOnMissingValue: false);
+            }
+            catch
+            {
+                // Best effort if Explorer StartupApproved key is locked.
+            }
         }
         else
         {

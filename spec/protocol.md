@@ -1,10 +1,14 @@
 # TodoAssistant LAN Sync Protocol (v1 — M2 Full Specification)
 
 This is the shared contract between the Android app (`android/`) and the Windows app (`windows/`).
-Both implementations MUST follow this document and pass ALL shared golden test vectors in `spec/vectors/`:
+Both implementations MUST follow this document and pass ALL 9 shared golden test vectors in `spec/vectors/`:
 - `spec/vectors/hlc_vectors.json`
 - `spec/vectors/recurrence_vectors.json`
 - `spec/vectors/nag_policy_vectors.json`
+- `spec/vectors/dnd_summary_vectors.json`
+- `spec/vectors/attention_vectors.json`
+- `spec/vectors/presentation_vectors.json`
+- `spec/vectors/nl_parser_vectors.json`
 - `spec/vectors/sync_crypto_vectors.json`
 - `spec/vectors/sync_merge_vectors.json`
 
@@ -365,3 +369,11 @@ Text JSON messages (no sensitive task content):
 - Server → Client on change: `{"type":"data_changed","serverSeq":46,"serverTime":1764316800100,"originDeviceId":"..."}`
 - Client → Server heartbeat: `{"type":"ping","atMs":1764316830000}`
 - Server → Client heartbeat reply: `{"type":"pong","serverTime":1764316830002}`
+
+### 5.8 `GET /api/v1/calendar.ics?token=<hex>` (Optional Read-Only Localhost ICS Feed, v1.6.0 / F-16)
+
+Optional Windows-local read-only iCalendar (RFC 5545) subscription endpoint for local desktop calendar clients (e.g., Outlook, Thunderbird, Windows Calendar):
+- Disabled by default (`settings.calendarSubscriptionEnabled = false`).
+- **Loopback only**: MUST reject non-loopback remote IPs (`!IPAddress.IsLoopback`) with HTTP `403`.
+- **Token auth**: MUST compare query parameter `token` against `settings.calendarSubscriptionToken` (32-char lowercase random hex, regeneratable on demand) in constant time; missing/invalid token returns HTTP `401`; disabled feed returns HTTP `404`.
+- **Read-only 60-day horizon**: Returns `200 text/calendar; charset=utf-8` (`Cache-Control: no-store`) containing upcoming non-deleted, non-archived scheduled occurrences (`once`, `deadline`, `rrule`, `lunar`, `workday`, `interval`) over the next 60 days without mutating SQLite or advancing `local_seq`.

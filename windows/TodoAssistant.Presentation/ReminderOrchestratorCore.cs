@@ -86,7 +86,9 @@ public sealed class ReminderOrchestratorCore : IDisposable
             _clock.UtcNow.ToUnixTimeMilliseconds(),
             _timezoneProvider());
 
-        _notifications.SetOccurrenceActionHandler(HandleToastOccurrenceActionAsync);
+        // P2-17: Bind handler & replay any cold-start Toast activations BEFORE HandleCatchUpAsync runs,
+        // so an occurrence completed/snoozed from a cold-start Toast is never misreported as missed.
+        await _notifications.BindOccurrenceActionHandlerAndReplayAsync(HandleToastOccurrenceActionAsync).ConfigureAwait(false);
         _scheduler.ReminderDue += OnReminderDue;
         _powerEvents.SystemResumed += OnSystemResumed;
         _repository.DataChanged += OnRepositoryDataChanged;
@@ -156,13 +158,33 @@ public sealed class ReminderOrchestratorCore : IDisposable
     /// </summary>
     public long ComputeEffectiveNextDigestFireMs(long nowMs, string localTz)
     {
+        QuietHoursPolicy quiet = _settings.GetQuietHoursPolicy();
+
+        // P1-3: If today's digest time has already passed (not yet sent today) and we are currently
+        // inside Quiet Hours (or today's target fell inside Quiet Hours whose end is still in the future),
+        // schedule today's deferred digest at Quiet Hours end instead of skipping straight to tomorrow.
+        string todayIso = QuietHoursEngine.FormatLocalDateIso(nowMs, localTz);
+        if (!string.Equals(_settings.LastDigestDateIso, todayIso, StringComparison.Ordinal))
+        {
+            TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(localTz);
+            DateOnly todayDate = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(nowMs, tz).DateTime);
+            long todayTargetMs = TimeZoneHelper.LocalDateTimeToUtcMs(todayDate, _settings.MissedSummaryTimeMinutes, tz);
+            if (nowMs >= todayTargetMs && QuietHoursEngine.IsInQuietHours(todayTargetMs, localTz, quiet))
+            {
+                long quietEndMs = QuietHoursEngine.ComputeQuietHoursEndMs(todayTargetMs, localTz, quiet);
+                if (quietEndMs > nowMs)
+                {
+                    return quietEndMs;
+                }
+            }
+        }
+
         long candidate = QuietHoursEngine.ComputeNextDigestFireMs(
             nowMs,
             localTz,
             _settings.MissedSummaryTimeMinutes,
             _settings.LastDigestDateIso);
 
-        QuietHoursPolicy quiet = _settings.GetQuietHoursPolicy();
         if (QuietHoursEngine.IsInQuietHours(candidate, localTz, quiet))
         {
             candidate = QuietHoursEngine.ComputeQuietHoursEndMs(candidate, localTz, quiet);
@@ -241,8 +263,8 @@ public sealed class ReminderOrchestratorCore : IDisposable
             return;
         }
 
-        _catchUpInProgress = true;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _catchUpInProgress = true;
         try
         {
             if (reason == CatchUpReason.SleepResume)
@@ -250,6 +272,18 @@ public sealed class ReminderOrchestratorCore : IDisposable
                 DateTimeOffset nowUtc = _clock.UtcNow;
                 if (nowUtc - _lastSleepCatchUpUtc < TimeSpan.FromSeconds(3))
                 {
+                    bool hadDeferred;
+                    lock (_deferredDuringCatchUp)
+                    {
+                        hadDeferred = _deferredDuringCatchUp.Count > 0;
+                        _deferredDuringCatchUp.Clear();
+                    }
+
+                    if (hadDeferred)
+                    {
+                        await SyncSchedulerLockedAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
                     return;
                 }
 
@@ -477,10 +511,11 @@ public sealed class ReminderOrchestratorCore : IDisposable
             {
                 // Release gate and delegate to HandleCatchUpAsync with QuietHoursEnded reason
                 // so all concurrently due deferred reminders collapse into 1 summary toast.
+                // P1-11: Simultaneous normal Pending fires while app is running should NOT be mislabeled as "AppNotRunning".
                 bool anyPreviouslyFired = dueNow.Any(d => d.Occurrence.State == OccurrenceState.Fired);
                 CatchUpReason burstReason = anyPreviouslyFired
                     ? CatchUpReason.QuietHoursEnded
-                    : CatchUpReason.AppNotRunning;
+                    : CatchUpReason.SimultaneousDue;
 
                 await ProcessCoalescedBurstLockedAsync(dueNow, firedAtMs, quietPolicy, localTz, burstReason, cancellationToken)
                     .ConfigureAwait(false);

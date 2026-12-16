@@ -58,17 +58,59 @@ public static class TimeZoneHelper
         return LocalDateTimeToUtcMs(date.ToDateTime(new TimeOnly(hour, minute), DateTimeKind.Unspecified), tz);
     }
 
+    /// <summary>
+    /// Converts an unspecified wall-clock local <see cref="DateTime"/> to UTC epoch milliseconds using
+    /// JSR-310 / <c>java.time.ZonedDateTime.of(LocalDateTime, ZoneId)</c> DST semantics (E-02c):
+    /// <list type="bullet">
+    ///   <item>Spring-forward gap (<c>IsInvalidTime</c>): shifts forward by the full transition gap duration (e.g. 02:30 → 03:30).</item>
+    ///   <item>Fall-back overlap (<c>IsAmbiguousTime</c>): selects the earlier UTC instant (larger UTC offset, e.g. EDT -04:00 over EST -05:00).</item>
+    /// </list>
+    /// </summary>
     public static long LocalDateTimeToUtcMs(DateTime unspecifiedLocal, TimeZoneInfo tz)
     {
         DateTime local = DateTime.SpecifyKind(unspecifiedLocal, DateTimeKind.Unspecified);
 
-        // If wall-clock time falls in a DST spring-forward gap, advance past the gap.
-        while (tz.IsInvalidTime(local))
+        if (tz.IsInvalidTime(local))
         {
-            local = local.AddMinutes(30);
+            DateTime probeBefore = local.AddHours(-2);
+            while (tz.IsInvalidTime(probeBefore))
+            {
+                probeBefore = probeBefore.AddHours(-1);
+            }
+
+            DateTime probeAfter = local.AddHours(2);
+            while (tz.IsInvalidTime(probeAfter))
+            {
+                probeAfter = probeAfter.AddHours(1);
+            }
+
+            TimeSpan offsetBefore = tz.GetUtcOffset(probeBefore);
+            TimeSpan offsetAfter = tz.GetUtcOffset(probeAfter);
+            TimeSpan gap = offsetAfter - offsetBefore;
+
+            if (gap > TimeSpan.Zero)
+            {
+                local = local.Add(gap);
+            }
+
+            while (tz.IsInvalidTime(local))
+            {
+                local = local.AddMinutes(1);
+            }
         }
 
-        TimeSpan offset = tz.GetUtcOffset(local);
+        TimeSpan offset;
+        if (tz.IsAmbiguousTime(local))
+        {
+            TimeSpan[] offsets = tz.GetAmbiguousTimeOffsets(local);
+            // Larger UTC offset produces the earlier UTC instant (local - offset), matching java.time.
+            offset = offsets.Length > 0 ? offsets.Max() : tz.GetUtcOffset(local);
+        }
+        else
+        {
+            offset = tz.GetUtcOffset(local);
+        }
+
         return new DateTimeOffset(local, offset).ToUnixTimeMilliseconds();
     }
 

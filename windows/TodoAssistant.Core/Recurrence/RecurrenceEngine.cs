@@ -350,12 +350,14 @@ public static class RecurrenceEngine
 
     private static long CalDateTimeToUtcMs(CalDateTime dt, TimeZoneInfo fallbackTz)
     {
-        if (dt.IsUtc || !dt.IsFloating)
+        if (dt.IsUtc)
         {
             DateTime utc = DateTime.SpecifyKind(dt.AsUtc, DateTimeKind.Utc);
             return new DateTimeOffset(utc).ToUnixTimeMilliseconds();
         }
 
+        // E-02c: Resolve wall-clock local time through TimeZoneHelper so DST spring-forward
+        // gaps and fall-back overlaps match java.time.ZonedDateTime on Android bit-for-bit.
         return TimeZoneHelper.LocalDateTimeToUtcMs(dt.Value, fallbackTz);
     }
 }

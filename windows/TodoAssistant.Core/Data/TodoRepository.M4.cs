@@ -1014,6 +1014,7 @@ public sealed partial class TodoRepository
                 else
                 {
                     await RestoreOccurrencesOnUnarchiveInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+                    await EnsureInitialOccurrencesInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
                 }
             }
 

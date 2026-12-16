@@ -14,11 +14,17 @@ namespace TodoAssistant.App.Services;
 /// </summary>
 public sealed class TaskbarIntegrationService : IDisposable
 {
+    private readonly DiagnosticsState _diagnostics;
     private IntPtr _hwnd;
     private ITaskbarList3? _taskbarList;
     private int _lastOverdueCount;
     private int _lastActiveTimerCount;
     private bool _disposed;
+
+    public TaskbarIntegrationService(DiagnosticsState diagnostics)
+    {
+        _diagnostics = diagnostics;
+    }
 
     public void AttachWindow(IntPtr hwnd)
     {
@@ -27,27 +33,51 @@ public sealed class TaskbarIntegrationService : IDisposable
             return;
         }
 
-        _hwnd = hwnd;
-        ApplyWindowRelaunchProperties(hwnd);
-        EnsureTaskbarList();
-        ReapplyOverlayBadge();
+        RunOnSta(() =>
+        {
+            if (_disposed) return;
+            _hwnd = hwnd;
+            ApplyWindowRelaunchProperties(hwnd);
+            EnsureTaskbarList();
+            ReapplyOverlayBadgeUnsafe();
+        });
     }
 
     public void OnTaskbarButtonCreated()
     {
         if (_disposed || _hwnd == IntPtr.Zero || Program.IsIsolatedDataDir) return;
-        EnsureTaskbarList();
-        ReapplyOverlayBadge();
+        RunOnSta(() =>
+        {
+            if (_disposed || _hwnd == IntPtr.Zero) return;
+            EnsureTaskbarList();
+            ReapplyOverlayBadgeUnsafe();
+        });
     }
 
     public void UpdateOverlayBadge(int overdueCount, int activeTimerCount)
     {
-        _lastOverdueCount = Math.Max(0, overdueCount);
-        _lastActiveTimerCount = Math.Max(0, activeTimerCount);
-        ReapplyOverlayBadge();
+        int clampedOverdue = Math.Max(0, overdueCount);
+        int clampedTimers = Math.Max(0, activeTimerCount);
+        RunOnSta(() =>
+        {
+            if (_disposed) return;
+            _lastOverdueCount = clampedOverdue;
+            _lastActiveTimerCount = clampedTimers;
+            ReapplyOverlayBadgeUnsafe();
+        });
     }
 
     public void ReapplyOverlayBadge()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || Program.IsIsolatedDataDir)
+        {
+            return;
+        }
+
+        RunOnSta(ReapplyOverlayBadgeUnsafe);
+    }
+
+    private void ReapplyOverlayBadgeUnsafe()
     {
         if (_disposed || _hwnd == IntPtr.Zero || Program.IsIsolatedDataDir)
         {
@@ -93,6 +123,29 @@ public sealed class TaskbarIntegrationService : IDisposable
             return;
         }
 
+        List<TaskItem> snapshot = timerTemplates.Where(t => !t.Archived && !t.Deleted).Take(4).ToList();
+        RunOnSta(() => UpdateJumpListUnsafe(snapshot));
+    }
+
+    private void RunOnSta(Action action)
+    {
+        if (_diagnostics.HasThreadAccess)
+        {
+            action();
+        }
+        else
+        {
+            _diagnostics.RunOnUi(action);
+        }
+    }
+
+    private void UpdateJumpListUnsafe(IReadOnlyList<TaskItem> activeTemplates)
+    {
+        if (_disposed || Program.IsIsolatedDataDir)
+        {
+            return;
+        }
+
         string? exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
         {
@@ -104,6 +157,7 @@ public sealed class TaskbarIntegrationService : IDisposable
 
         ICustomDestinationList? destList = null;
         IObjectCollection? collection = null;
+        object? removedObjects = null;
         try
         {
             Type? destType = Type.GetTypeFromCLSID(ClsidDestinationList);
@@ -116,12 +170,12 @@ public sealed class TaskbarIntegrationService : IDisposable
 
             destList.SetAppID(ToastComActivator.AppUserModelId);
             Guid riidObjectArray = typeof(IObjectArray).GUID;
-            destList.BeginList(out _, ref riidObjectArray, out _);
+            destList.BeginList(out _, ref riidObjectArray, out removedObjects);
 
             AddShellLink(collection, exePath, "--action=quickadd", "速记", "打开速记浮窗添加待办", iconLocation);
             AddShellLink(collection, exePath, "--action=new", "新建待办", "打开新建待办编辑器", iconLocation);
 
-            foreach (TaskItem tmpl in timerTemplates.Where(t => !t.Archived && !t.Deleted).Take(4))
+            foreach (TaskItem tmpl in activeTemplates)
             {
                 int mins = Math.Max(1, tmpl.TimerMinutes ?? 1);
                 AddShellLink(
@@ -142,6 +196,7 @@ public sealed class TaskbarIntegrationService : IDisposable
         }
         finally
         {
+            if (removedObjects is not null && Marshal.IsComObject(removedObjects)) Marshal.FinalReleaseComObject(removedObjects);
             if (collection is not null) Marshal.FinalReleaseComObject(collection);
             if (destList is not null) Marshal.FinalReleaseComObject(destList);
         }
@@ -315,16 +370,20 @@ public sealed class TaskbarIntegrationService : IDisposable
         public uint pid = pid;
     }
 
+    // P0-2: Win32 PROPVARIANT is 24 bytes on x64 (16 bytes on x86); include FieldOffset(16)
+    // so PropVariantClear never zeroes 8 bytes past the struct on the managed stack.
     [StructLayout(LayoutKind.Explicit)]
     private struct PropVariant
     {
         [FieldOffset(0)] public ushort vt;
         [FieldOffset(8)] public IntPtr ptr;
+        [FieldOffset(16)] public IntPtr ptr2;
 
         public static PropVariant FromString(string value) => new()
         {
             vt = 31, // VT_LPWSTR
-            ptr = Marshal.StringToCoTaskMemUni(value)
+            ptr = Marshal.StringToCoTaskMemUni(value),
+            ptr2 = IntPtr.Zero
         };
     }
 

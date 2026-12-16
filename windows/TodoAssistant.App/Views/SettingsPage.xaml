@@ -318,13 +318,13 @@
 
                                 <controls:SettingsRow
                                     Header="重复催办间隔（分钟）"
-                                    Description="「需确认」与「强提醒」未处理时的默认催办间隔"
+                                    Description="「需确认」与「强提醒」未处理时的默认催办间隔（1–180 分钟，与 Android 统一）"
                                     IconGlyph="&#xE895;"
                                     SearchKeywords="催办 重复 间隔 nag interval">
                                     <NumberBox
                                         Value="{x:Bind ViewModel.DefaultNagIntervalMinutes, Mode=TwoWay}"
                                         Minimum="1"
-                                        Maximum="240"
+                                        Maximum="180"
                                         Width="128"
                                         SpinButtonPlacementMode="Compact"
                                         AutomationProperties.Name="默认重复催办间隔分钟数" />
@@ -411,20 +411,27 @@
                                     Description="支持跨午夜（例如 23:00 至次日 07:30），时段内改为无声投递"
                                     IconGlyph="&#xE823;"
                                     SearchKeywords="静默 开始 结束 时间 quiet">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TimePicker
-                                            Time="{x:Bind ViewModel.QuietHoursStartTime, Mode=TwoWay}"
-                                            ClockIdentifier="24HourClock"
-                                            IsEnabled="{x:Bind ViewModel.QuietHoursEnabled, Mode=OneWay}"
-                                            HorizontalAlignment="Left"
-                                            AutomationProperties.Name="夜间静默开始时间" />
-                                        <TextBlock Text="至" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
-                                        <TimePicker
-                                            Time="{x:Bind ViewModel.QuietHoursEndTime, Mode=TwoWay}"
-                                            ClockIdentifier="24HourClock"
-                                            IsEnabled="{x:Bind ViewModel.QuietHoursEnabled, Mode=OneWay}"
-                                            HorizontalAlignment="Left"
-                                            AutomationProperties.Name="夜间静默结束时间" />
+                                    <StackPanel Spacing="6" HorizontalAlignment="Right">
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <TextBlock Text="开始" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
+                                            <TimePicker
+                                                Time="{x:Bind ViewModel.QuietHoursStartTime, Mode=TwoWay}"
+                                                ClockIdentifier="24HourClock"
+                                                IsEnabled="{x:Bind ViewModel.QuietHoursEnabled, Mode=OneWay}"
+                                                MinWidth="148"
+                                                HorizontalAlignment="Left"
+                                                AutomationProperties.Name="夜间静默开始时间" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <TextBlock Text="结束" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
+                                            <TimePicker
+                                                Time="{x:Bind ViewModel.QuietHoursEndTime, Mode=TwoWay}"
+                                                ClockIdentifier="24HourClock"
+                                                IsEnabled="{x:Bind ViewModel.QuietHoursEnabled, Mode=OneWay}"
+                                                MinWidth="148"
+                                                HorizontalAlignment="Left"
+                                                AutomationProperties.Name="夜间静默结束时间" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </controls:SettingsRow>
 
@@ -673,8 +680,9 @@
                                 </controls:SettingsRow>
 
                                 <controls:SettingsRow
+                                    x:Name="OpenAiAsrSettingsRow"
                                     Header="OpenAI 兼容语音参数"
-                                    Description="留空独立密钥时将自动共用上方模型密钥"
+                                    Description="留空密钥时仅适用于无需认证的本地服务（不会复用上方模型密钥）"
                                     IconGlyph="&#xE720;"
                                     ShowDivider="False"
                                     Visibility="{x:Bind BoolToVisibility(ViewModel.IsOpenAiAsrSelected), Mode=OneWay}"
@@ -832,6 +840,45 @@
                                         Style="{StaticResource IosChipButtonStyle}"
                                         AutomationProperties.Name="导出任务 CSV 表格"
                                         Click="ExportTasksCsv_Click" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="日历导出（.ics）"
+                                    Description="导出未来 60 天内的待办与周期日程，可导入 Outlook / Apple / Google 日历"
+                                    IconGlyph="&#xE787;"
+                                    SearchKeywords="导出 日历 ICS iCalendar Outlook calendar">
+                                    <Button
+                                        Content="导出 ICS"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        AutomationProperties.Name="导出未来 60 天 ICS 日历文件"
+                                        Click="ExportCalendarIcs_Click" />
+                                </controls:SettingsRow>
+
+                                <controls:SettingsRow
+                                    Header="本机日历订阅（ICS）"
+                                    Description="{x:Bind ViewModel.CalendarSubscriptionUrl, Mode=OneWay}"
+                                    IconGlyph="&#xE71B;"
+                                    SearchKeywords="订阅 日历 ICS 链接 本机 localhost calendar">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button
+                                            Content="复制链接"
+                                            Style="{StaticResource IosChipButtonStyle}"
+                                            Visibility="{x:Bind BoolToVisibility(ViewModel.CalendarSubscriptionEnabled), Mode=OneWay}"
+                                            Command="{x:Bind ViewModel.CopyCalendarSubscriptionUrlCommand}"
+                                            AutomationProperties.Name="复制本机 ICS 日历订阅链接" />
+                                        <Button
+                                            Content="重置令牌"
+                                            Style="{StaticResource IosChipButtonStyle}"
+                                            Visibility="{x:Bind BoolToVisibility(ViewModel.CalendarSubscriptionEnabled), Mode=OneWay}"
+                                            Command="{x:Bind ViewModel.RegenerateCalendarSubscriptionTokenCommand}"
+                                            AutomationProperties.Name="重置 ICS 订阅访问令牌" />
+                                        <ToggleSwitch
+                                            IsOn="{x:Bind ViewModel.CalendarSubscriptionEnabled, Mode=TwoWay}"
+                                            OffContent=""
+                                            OnContent=""
+                                            MinWidth="0"
+                                            AutomationProperties.Name="开启本机 ICS 日历订阅" />
+                                    </StackPanel>
                                 </controls:SettingsRow>
 
                                 <controls:SettingsRow

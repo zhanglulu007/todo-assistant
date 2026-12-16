@@ -67,6 +67,13 @@
                         <TextBlock
                             Text="{x:Bind ViewModel.TodayDateHeader, Mode=OneWay}"
                             Style="{StaticResource BodySecondaryStyle}" />
+
+                        <!-- F-19: Compact Weekly Completion & Streak Summary -->
+                        <TextBlock
+                            Text="{x:Bind ViewModel.WeeklyStatsText, Mode=OneWay}"
+                            Style="{StaticResource CaptionTextStyle}"
+                            Foreground="{ThemeResource SuccessSoftFgBrush}"
+                            Visibility="{x:Bind BoolToVis(ViewModel.HasWeeklyStats), Mode=OneWay}" />
                     </StackPanel>
 
                     <!-- Circular Daily Progress Ring (U-08 / N-40) -->
@@ -191,6 +198,7 @@
                                 Tag="tonight"
                                 Content="{x:Bind ViewModel.TonightPresetLabel, Mode=OneWay}"
                                 Style="{StaticResource IosChipToggleStyle}"
+                                Visibility="{x:Bind BoolToVis(ViewModel.ShowTonightPreset), Mode=OneWay}"
                                 AutomationProperties.Name="预设时间：今晚"
                                 Click="PresetChip_Click" />
                             <ToggleButton
@@ -283,6 +291,7 @@
                             ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                             SelectionMode="Single"
                             IsItemClickEnabled="False"
+                            ContainerContentChanging="TaskList_ContainerContentChanging"
                             SelectionChanged="TaskList_SelectionChanged">
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
@@ -338,6 +347,7 @@
                         ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                         SelectionMode="Single"
                         IsItemClickEnabled="False"
+                        ContainerContentChanging="TaskList_ContainerContentChanging"
                         SelectionChanged="TaskList_SelectionChanged">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
@@ -349,6 +359,7 @@
                                     EditRequested="TaskRow_EditRequested"
                                     SkipRequested="TaskRow_SkipRequested"
                                     SnoozeRequested="TaskRow_SnoozeRequested"
+                                    RescheduleRequested="TaskRow_RescheduleRequested"
                                     ArchiveToggleRequested="TaskRow_ArchiveToggleRequested"
                                     DeleteRequested="TaskRow_DeleteRequested"
                                     SubtaskToggled="TaskRow_SubtaskToggled"
@@ -391,6 +402,7 @@
                         ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                         SelectionMode="Single"
                         IsItemClickEnabled="False"
+                        ContainerContentChanging="TaskList_ContainerContentChanging"
                         SelectionChanged="TaskList_SelectionChanged">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
@@ -432,6 +444,7 @@
                         ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                         SelectionMode="Single"
                         IsItemClickEnabled="False"
+                        ContainerContentChanging="TaskList_ContainerContentChanging"
                         SelectionChanged="TaskList_SelectionChanged">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
@@ -444,6 +457,7 @@
                                     EditRequested="TaskRow_EditRequested"
                                     SkipRequested="TaskRow_SkipRequested"
                                     SnoozeRequested="TaskRow_SnoozeRequested"
+                                    RescheduleRequested="TaskRow_RescheduleRequested"
                                     ArchiveToggleRequested="TaskRow_ArchiveToggleRequested"
                                     DeleteRequested="TaskRow_DeleteRequested"
                                     TagFilterClicked="TaskRow_TagFilterClicked" />
@@ -472,7 +486,15 @@
                         <ItemsRepeater ItemsSource="{x:Bind ViewModel.TodayCompletedItems}">
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
-                                    <Grid Padding="16,10" ColumnSpacing="10">
+                                    <Grid
+                                        Background="Transparent"
+                                        Padding="16,10"
+                                        ColumnSpacing="10"
+                                        Tag="{x:Bind}"
+                                        Loaded="CompletedRow_Loaded"
+                                        PointerEntered="CompletedRow_PointerEntered"
+                                        PointerExited="CompletedRow_PointerExited"
+                                        Tapped="CompletedRow_Tapped">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
@@ -487,9 +509,7 @@
                                         <StackPanel
                                             Grid.Column="1"
                                             Spacing="2"
-                                            VerticalAlignment="Center"
-                                            Tag="{x:Bind}"
-                                            Tapped="CompletedRow_Tapped">
+                                            VerticalAlignment="Center">
                                             <TextBlock
                                                 Text="{x:Bind Title}"
                                                 Style="{StaticResource BodySecondaryStyle}"

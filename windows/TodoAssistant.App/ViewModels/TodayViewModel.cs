@@ -9,6 +9,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
@@ -60,6 +61,12 @@ public sealed partial class TodayViewModel : ObservableObject
     public partial string TodayDateHeader { get; set; }
 
     [ObservableProperty]
+    public partial string WeeklyStatsText { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasWeeklyStats { get; set; }
+
+    [ObservableProperty]
     public partial string DailyProgressText { get; set; }
 
     [ObservableProperty]
@@ -88,6 +95,9 @@ public sealed partial class TodayViewModel : ObservableObject
 
     [ObservableProperty]
     public partial string WeekendPresetLabel { get; set; }
+
+    [ObservableProperty]
+    public partial bool ShowTonightPreset { get; set; }
 
     [ObservableProperty]
     public partial bool ShowTomorrowPreset { get; set; }
@@ -158,6 +168,7 @@ public sealed partial class TodayViewModel : ObservableObject
         DailyProgressText = string.Empty;
         EmptyHighlightText = string.Empty;
         TodayDateHeader = BuildDateSubtitle(today);
+        WeeklyStatsText = string.Empty;
         OneHourPresetLabel = "1 小时后";
         TonightPresetLabel = "今晚 20:00";
         TomorrowPresetLabel = "明天 09:00";
@@ -217,6 +228,7 @@ public sealed partial class TodayViewModel : ObservableObject
         HashSet<DateOnly> busyDates = await _repository.GetDatesWithActiveTasksAsync(stripStart, 7).ConfigureAwait(false);
 
         TodayViewData? todayData = null;
+        CompletionStatsSummary? statsData = null;
         IReadOnlyList<OccurrenceWithTask> upcomingData = [];
         IReadOnlyList<OccurrenceWithTask> customDateActive = [];
         IReadOnlyList<OccurrenceWithTask> customDateCompleted = [];
@@ -224,6 +236,7 @@ public sealed partial class TodayViewModel : ObservableObject
         if (viewingToday)
         {
             todayData = await _repository.GetTodayViewAsync(nowMs).ConfigureAwait(false);
+            statsData = await _repository.GetCompletionStatsAsync(days: 30, nowMs: nowMs).ConfigureAwait(false);
             (_, long todayEndMs) = TimeZoneHelper.GetLocalDayBoundsMs(realToday, TimeZoneInfo.Local);
             (_, long threeDaysEndMs) = TimeZoneHelper.GetLocalDayBoundsMs(realToday.AddDays(3), TimeZoneInfo.Local);
             upcomingData = await _repository.GetUpcomingPreviewAsync(todayEndMs, threeDaysEndMs, limit: 5).ConfigureAwait(false);
@@ -317,6 +330,20 @@ public sealed partial class TodayViewModel : ObservableObject
                 UpcomingCountText = UpcomingPreviewItems.Count.ToString();
                 CompletedCountText = TodayCompletedItems.Count.ToString();
 
+                // F-19: Subtle weekly completion + consecutive streak summary in Today header
+                if (statsData is not null && (statsData.WeekCompletedCount > 0 || statsData.CurrentStreakDays > 0))
+                {
+                    HasWeeklyStats = true;
+                    WeeklyStatsText = statsData.CurrentStreakDays > 0
+                        ? $"本周完成 {statsData.WeekCompletedCount} · 连续 {statsData.CurrentStreakDays} 天"
+                        : $"本周完成 {statsData.WeekCompletedCount}";
+                }
+                else
+                {
+                    HasWeeklyStats = false;
+                    WeeklyStatsText = string.Empty;
+                }
+
                 if (IsTodayEmpty && upcoming.Count > 0)
                 {
                     OccurrenceDisplayItem first = upcoming[0];
@@ -391,20 +418,29 @@ public sealed partial class TodayViewModel : ObservableObject
         string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
         QuietHoursPolicy qh = _settings.GetQuietHoursPolicy();
 
-        var (_, _, oneHourLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetOneHour, nowMs, tzId, qh);
-        var (_, _, tonightLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTonight, nowMs, tzId, qh);
-        var (_, _, tomorrowLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTomorrow, nowMs, tzId, qh);
+        var (_, oneHourDueMs, oneHourLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetOneHour, nowMs, tzId, qh);
+        var (_, tonightDueMs, tonightLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTonight, nowMs, tzId, qh);
+        var (_, tomorrowDueMs, tomorrowLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTomorrow, nowMs, tzId, qh);
         var (_, _, weekendLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetWeekend, nowMs, tzId, qh);
 
         OneHourPresetLabel = oneHourLabel;
         TonightPresetLabel = tonightLabel;
         TomorrowPresetLabel = tomorrowLabel;
         WeekendPresetLabel = weekendLabel;
-        // Eliminate duplicate "明早 09:00" when tonight rolls past 19:30 (N-03 / N-21).
-        ShowTomorrowPreset = !tonightLabel.StartsWith("明早", StringComparison.Ordinal);
-        if (!ShowTomorrowPreset && QuickAddPresetKey == DefaultScheduleCalculator.PresetTomorrow)
+        // Eliminate duplicate "明早 09:00" when late-evening 1h/tonight/tomorrow roll onto the same morning slot.
+        bool hideTonight = oneHourDueMs.HasValue && tonightDueMs.HasValue && oneHourDueMs.Value == tonightDueMs.Value;
+        ShowTonightPreset = !hideTonight;
+        ShowTomorrowPreset = !tonightLabel.StartsWith("明早", StringComparison.Ordinal) &&
+            !(tomorrowDueMs.HasValue &&
+              ((oneHourDueMs.HasValue && tomorrowDueMs.Value == oneHourDueMs.Value) ||
+               (tonightDueMs.HasValue && tomorrowDueMs.Value == tonightDueMs.Value)));
+        if (hideTonight && QuickAddPresetKey == DefaultScheduleCalculator.PresetTonight)
         {
-            QuickAddPresetKey = DefaultScheduleCalculator.PresetTonight;
+            QuickAddPresetKey = DefaultScheduleCalculator.PresetOneHour;
+        }
+        else if (!ShowTomorrowPreset && QuickAddPresetKey == DefaultScheduleCalculator.PresetTomorrow)
+        {
+            QuickAddPresetKey = hideTonight ? DefaultScheduleCalculator.PresetOneHour : DefaultScheduleCalculator.PresetTonight;
         }
     }
 
@@ -522,7 +558,7 @@ public sealed partial class TodayViewModel : ObservableObject
             TaskItem created = await _repository.CreateTaskAsync(task, nowMs: nowMs).ConfigureAwait(false);
             MainWindow.ShowUndoBanner(
                 ActionCopyCatalog.FormatSaved(created.Title, created.TriggerType, isEdit: false),
-                async () => await _repository.SoftDeleteTaskAsync(created.Id).ConfigureAwait(false));
+                new TaskCreateUndoToken(created.Id));
             await LoadAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -558,22 +594,16 @@ public sealed partial class TodayViewModel : ObservableObject
                 OccurrenceActionResult res = await _repository.MarkDoneAsync(id).ConfigureAwait(false);
                 MainWindow.ShowUndoBanner(
                     ActionCopyCatalog.FormatCompleted(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-                    async () => await _repository.ReopenOccurrenceAsync(id, isUndo: true).ConfigureAwait(false));
+                    res.UndoToken);
             }
             else
             {
-                IReadOnlyList<string> completed = await _repository.MarkMultipleDoneAsync(occurrenceIds).ConfigureAwait(false);
-                if (completed.Count > 0)
+                (int completedCount, BatchUndoToken? undoToken) = await _repository.MarkMultipleDoneWithUndoAsync(occurrenceIds).ConfigureAwait(false);
+                if (completedCount > 0)
                 {
                     MainWindow.ShowUndoBanner(
-                        ActionCopyCatalog.FormatCompleted($"{title}（共 {completed.Count} 次）"),
-                        async () =>
-                        {
-                            foreach (string id in completed)
-                            {
-                                await _repository.ReopenOccurrenceAsync(id, isUndo: true).ConfigureAwait(false);
-                            }
-                        });
+                        ActionCopyCatalog.FormatCompleted($"{title}（共 {completedCount} 次）"),
+                        undoToken);
                 }
             }
 
@@ -591,23 +621,25 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            string primaryId = occurrenceIds[0];
-            OccurrenceActionResult res = await _repository.MarkSkippedAsync(primaryId).ConfigureAwait(false);
-            foreach (string extraId in occurrenceIds.Skip(1))
+            if (occurrenceIds.Count == 1)
             {
-                await _repository.MarkSkippedAsync(extraId).ConfigureAwait(false);
+                OccurrenceActionResult res = await _repository.MarkSkippedAsync(occurrenceIds[0]).ConfigureAwait(false);
+                MainWindow.ShowUndoBanner(
+                    ActionCopyCatalog.FormatSkipped(title, res.NextIntervalOccurrence?.ScheduledAtMs),
+                    res.UndoToken);
+            }
+            else
+            {
+                (OccurrenceActionResult? primary, int skippedCount, BatchUndoToken? undoToken) =
+                    await _repository.MarkMultipleSkippedWithUndoAsync(occurrenceIds).ConfigureAwait(false);
+                if (skippedCount > 0)
+                {
+                    MainWindow.ShowUndoBanner(
+                        ActionCopyCatalog.FormatSkipped(title, primary?.NextIntervalOccurrence?.ScheduledAtMs),
+                        undoToken);
+                }
             }
 
-            List<string> idsCopy = occurrenceIds.ToList();
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatSkipped(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-                async () =>
-                {
-                    foreach (string id in idsCopy)
-                    {
-                        await _repository.ReopenOccurrenceAsync(id, isUndo: true).ConfigureAwait(false);
-                    }
-                });
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -631,19 +663,12 @@ public sealed partial class TodayViewModel : ObservableObject
                 _ => nowMs + Math.Max(1, minutes ?? 10) * 60_000L
             };
 
-            var snapshots = await _repository.SnoozeMultipleAsync(occurrenceIds, targetMs, nowMs).ConfigureAwait(false);
-            if (snapshots.Count > 0)
+            (int snoozedCount, BatchUndoToken? undoToken) = await _repository
+                .SnoozeMultipleWithUndoAsync(occurrenceIds, targetMs, nowMs, minutes)
+                .ConfigureAwait(false);
+            if (snoozedCount > 0)
             {
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatSnoozedTo(targetMs),
-                    async () =>
-                    {
-                        foreach (var s in snapshots)
-                        {
-                            await _repository.RestoreSnoozeStateAsync(
-                                s.OccurrenceId, s.PrevState, s.PrevSnoozeUntilMs, s.PrevNextFireAtMs, s.PrevNagCount).ConfigureAwait(false);
-                        }
-                    });
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
             }
 
             await LoadAsync().ConfigureAwait(false);
@@ -655,7 +680,7 @@ public sealed partial class TodayViewModel : ObservableObject
     }
 
     /// <summary>
-    /// F-12: Batch complete all overdue/needs-attention occurrences with a single Undo entry.
+    /// F-12: Batch complete all overdue/needs-attention occurrences with a single atomic UndoToken.
     /// </summary>
     public async Task BatchCompleteAllOverdueAsync()
     {
@@ -665,18 +690,10 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            IReadOnlyList<string> completed = await _repository.MarkMultipleDoneAsync(allIds).ConfigureAwait(false);
-            if (completed.Count > 0)
+            (int completedCount, BatchUndoToken? undoToken) = await _repository.MarkMultipleDoneWithUndoAsync(allIds).ConfigureAwait(false);
+            if (completedCount > 0)
             {
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatBatchCompleted(completed.Count),
-                    async () =>
-                    {
-                        foreach (string id in completed)
-                        {
-                            await _repository.ReopenOccurrenceAsync(id, isUndo: true).ConfigureAwait(false);
-                        }
-                    });
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatBatchCompleted(completedCount), undoToken);
             }
 
             await LoadAsync().ConfigureAwait(false);
@@ -688,7 +705,7 @@ public sealed partial class TodayViewModel : ObservableObject
     }
 
     /// <summary>
-    /// F-12: Batch snooze all overdue/needs-attention occurrences to tonight (or next morning past 19:30) with single Undo.
+    /// F-12: Batch snooze all overdue/needs-attention occurrences to tonight (or next morning past 19:30) with single UndoToken.
     /// </summary>
     public async Task BatchSnoozeAllOverdueTonightAsync()
     {
@@ -702,19 +719,12 @@ public sealed partial class TodayViewModel : ObservableObject
             string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
             long targetMs = ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tzId);
 
-            var snapshots = await _repository.SnoozeMultipleAsync(allIds, targetMs, nowMs).ConfigureAwait(false);
-            if (snapshots.Count > 0)
+            (int snoozedCount, BatchUndoToken? undoToken) = await _repository
+                .SnoozeMultipleWithUndoAsync(allIds, targetMs, nowMs)
+                .ConfigureAwait(false);
+            if (snoozedCount > 0)
             {
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatSnoozedBatch(snapshots.Count, targetMs),
-                    async () =>
-                    {
-                        foreach (var s in snapshots)
-                        {
-                            await _repository.RestoreSnoozeStateAsync(
-                                s.OccurrenceId, s.PrevState, s.PrevSnoozeUntilMs, s.PrevNextFireAtMs, s.PrevNagCount).ConfigureAwait(false);
-                        }
-                    });
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedBatch(snoozedCount, targetMs), undoToken);
             }
 
             await LoadAsync().ConfigureAwait(false);
@@ -730,10 +740,8 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.ScheduleInboxTaskAsync(taskId, targetMs).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatScheduledInbox(title, targetMs),
-                async () => await _repository.RevertTaskToInboxAsync(taskId).ConfigureAwait(false));
+            (_, InboxScheduleUndoToken? undoToken) = await _repository.ScheduleInboxTaskWithUndoAsync(taskId, targetMs).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatScheduledInbox(title, targetMs), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -747,8 +755,8 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, minutes).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), severity: InfoBarSeverity.Success);
+            (_, OccurrenceUndoToken? undoToken) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(occurrenceId, minutes).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -762,10 +770,8 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatTimerCancelled(title),
-                async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+            OccurrenceActionResult res = await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatTimerCancelled(title), res.UndoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -779,8 +785,8 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: false).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner(ActionCopyCatalog.FormatReopened(title), severity: InfoBarSeverity.Success);
+            (_, OccurrenceUndoToken undoToken) = await _repository.ReopenOccurrenceWithUndoAsync(occurrenceId, isUndo: false).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatReopened(title), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -795,10 +801,8 @@ public sealed partial class TodayViewModel : ObservableObject
         try
         {
             bool next = !currentlyArchived;
-            await _repository.SetTaskArchivedAsync(taskId, next).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatArchived(title, next),
-                async () => await _repository.SetTaskArchivedAsync(taskId, currentlyArchived).ConfigureAwait(false));
+            TaskArchiveUndoToken? undoToken = await _repository.SetTaskArchivedWithUndoAsync(taskId, next).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatArchived(title, next), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -812,12 +816,8 @@ public sealed partial class TodayViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(taskId).ConfigureAwait(false);
-            List<string> tagIds = tags.Select(t => t.Id).ToList();
-            await _repository.SoftDeleteTaskAsync(taskId).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatDeleted(title),
-                async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds).ConfigureAwait(false));
+            TaskDeleteUndoToken? undoToken = await _repository.SoftDeleteTaskWithUndoAsync(taskId).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatDeleted(title), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally

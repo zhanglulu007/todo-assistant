@@ -152,7 +152,7 @@
                         <TextBlock
                             x:Name="TimezoneDiffBanner"
                             Style="{StaticResource CaptionTextStyle}"
-                            Foreground="{ThemeResource WarningPrimaryBrush}"
+                            Foreground="{ThemeResource WarningSoftFgBrush}"
                             TextWrapping="Wrap"
                             Visibility="Collapsed" />
 
@@ -173,7 +173,7 @@
                                     Grid.Column="0"
                                     Text="提醒时间已过，保存后将立即提醒"
                                     Style="{StaticResource CaptionTextStyle}"
-                                    Foreground="{ThemeResource WarningPrimaryBrush}"
+                                    Foreground="{ThemeResource WarningSoftFgBrush}"
                                     VerticalAlignment="Center"
                                     TextWrapping="Wrap" />
                                 <Button
@@ -380,7 +380,7 @@
                             <TextBlock
                                 x:Name="PastLeadHintText"
                                 Style="{StaticResource CaptionTextStyle}"
-                                Foreground="{ThemeResource WarningPrimaryBrush}"
+                                Foreground="{ThemeResource WarningSoftFgBrush}"
                                 TextWrapping="Wrap"
                                 Visibility="Collapsed" />
 

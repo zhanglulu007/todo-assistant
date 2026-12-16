@@ -7,6 +7,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
@@ -137,13 +138,27 @@ public sealed partial class TimerViewModel : ObservableObject
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         bool crossedOvertime = false;
+        var remainingByTask = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (ActiveTimerDisplayItem item in ActiveTimers)
         {
             bool wasOverdue = item.IsOverdue;
             item.UpdateTick(nowMs);
+            remainingByTask.TryAdd(item.TaskId, item.RemainingText);
             if (!wasOverdue && item.IsOverdue)
             {
                 crossedOvertime = true;
+            }
+        }
+
+        foreach (TaskListDisplayItem tpl in Templates)
+        {
+            if (remainingByTask.TryGetValue(tpl.TaskId, out string? rem))
+            {
+                tpl.UpdateRunningRemaining(true, rem);
+            }
+            else if (tpl.IsRunningTimer)
+            {
+                tpl.UpdateRunningRemaining(false, null);
             }
         }
 
@@ -206,10 +221,8 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatCompleted(title),
-                async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+            OccurrenceActionResult res = await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatCompleted(title), res.UndoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -223,8 +236,8 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, minutes).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), severity: InfoBarSeverity.Success);
+            (_, OccurrenceUndoToken? undoToken) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(occurrenceId, minutes).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -238,10 +251,8 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatTimerCancelled(title),
-                async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+            OccurrenceActionResult res = await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatTimerCancelled(title), res.UndoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -255,12 +266,8 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(taskId).ConfigureAwait(false);
-            List<string> tagIds = tags.Select(t => t.Id).ToList();
-            await _repository.SoftDeleteTaskAsync(taskId).ConfigureAwait(false);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatDeleted(title),
-                async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds).ConfigureAwait(false));
+            TaskDeleteUndoToken? undoToken = await _repository.SoftDeleteTaskWithUndoAsync(taskId).ConfigureAwait(false);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatDeleted(title), undoToken);
             await LoadAsync().ConfigureAwait(false);
         }
         finally

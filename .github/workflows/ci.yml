@@ -34,6 +34,9 @@ jobs:
       - name: Run M3 Static Quality Gates (Copy / Time / Error / Typography / Colors)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File windows/tools/ui-audit/check-m3-gates.ps1
 
+      - name: Run Golden Vector Cross-Platform Completeness Gate (9/9)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows/tools/ui-audit/check-golden-vectors.ps1
+
       - name: Run Cross-Peer SyncFuzzer
         run: dotnet run --project tools/sync-fuzzer/SyncFuzzer.csproj -c Release -- --seed 20261128 --rounds 250 --clients 2
 

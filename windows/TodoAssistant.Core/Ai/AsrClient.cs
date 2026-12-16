@@ -85,9 +85,11 @@ public sealed class AsrClient
         string? asrApiKey,
         CancellationToken cancellationToken)
     {
-        string key = !string.IsNullOrWhiteSpace(asrApiKey)
-            ? asrApiKey.Trim()
-            : llmApiKey?.Trim() ?? string.Empty;
+        // P1-9: DeepSeek native ASR authenticates against LlmBaseUrl and MUST use llmApiKey
+        // (never send a stale third-party OpenAI-compatible asrApiKey to DeepSeek).
+        string key = !string.IsNullOrWhiteSpace(llmApiKey)
+            ? llmApiKey.Trim()
+            : asrApiKey?.Trim() ?? string.Empty;
 
         if (string.IsNullOrEmpty(key))
         {

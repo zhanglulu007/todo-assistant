@@ -165,6 +165,10 @@ public sealed class VoiceRecorderService : IDisposable
 
     private int _stopClaimed;
 
+    public Task<byte[]> StopAndGetWavAsync() => Task.Run(StopAndGetWav);
+
+    public Task CancelAsync() => Task.Run(Cancel);
+
     public byte[] StopAndGetWav()
     {
         if (Interlocked.CompareExchange(ref _stopClaimed, 1, 0) != 0)

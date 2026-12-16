@@ -144,8 +144,10 @@ public static class RescheduleFlyoutHelper
             {
                 DateTimeOffset d = datePicker.Date.Value;
                 TimeSpan t = timePicker.Time;
-                var combined = new DateTimeOffset(d.Year, d.Month, d.Day, t.Hours, t.Minutes, 0, DateTimeOffset.Now.Offset);
-                nlPreview.Text = $"目标：{RelativeTimeFormatter.FormatRelativeDateTime(combined.ToUnixTimeMilliseconds())}";
+                DateOnly localDate = DateOnly.FromDateTime(d.DateTime);
+                long targetMs = TimeZoneHelper.LocalDateTimeToUtcMs(localDate, t.Hours * 60 + t.Minutes, TimeZoneInfo.Local);
+                nlPreview.Text = $"目标：{RelativeTimeFormatter.FormatRelativeDateTime(targetMs)}";
+                nlPreview.Foreground = ThemeResourceLookup.GetBrush(anchor, "AccentSoftFgBrush");
                 nlPreview.Visibility = Visibility.Visible;
             }
         }
@@ -171,6 +173,8 @@ public static class RescheduleFlyoutHelper
             chipPanel.Children.Add(chip);
         }
 
+        bool syncingPickersFromNl = false;
+
         nlBox.TextChanged += (_, _) =>
         {
             string txt = nlBox.Text?.Trim() ?? string.Empty;
@@ -187,8 +191,17 @@ public static class RescheduleFlyoutHelper
             if (nlResolvedMs.HasValue)
             {
                 DateTimeOffset parsedLocal = DateTimeOffset.FromUnixTimeMilliseconds(nlResolvedMs.Value).ToLocalTime();
-                datePicker.Date = parsedLocal;
-                timePicker.Time = new TimeSpan(parsedLocal.Hour, parsedLocal.Minute, 0);
+                syncingPickersFromNl = true;
+                try
+                {
+                    datePicker.Date = parsedLocal;
+                    timePicker.Time = new TimeSpan(parsedLocal.Hour, parsedLocal.Minute, 0);
+                }
+                finally
+                {
+                    syncingPickersFromNl = false;
+                }
+
                 nlPreview.Text = $"已识别：{RelativeTimeFormatter.FormatRelativeDateTime(nlResolvedMs.Value)}";
                 nlPreview.Foreground = ThemeResourceLookup.GetBrush(anchor, "AccentSoftFgBrush");
                 nlPreview.Visibility = Visibility.Visible;
@@ -203,19 +216,15 @@ public static class RescheduleFlyoutHelper
 
         datePicker.DateChanged += (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(nlBox.Text))
-            {
-                nlResolvedMs = null;
-                SyncPreviewFromPickers();
-            }
+            if (syncingPickersFromNl) return;
+            nlResolvedMs = null;
+            SyncPreviewFromPickers();
         };
         timePicker.TimeChanged += (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(nlBox.Text))
-            {
-                nlResolvedMs = null;
-                SyncPreviewFromPickers();
-            }
+            if (syncingPickersFromNl) return;
+            nlResolvedMs = null;
+            SyncPreviewFromPickers();
         };
 
         CheckBox? alsoUpdateBox = null;

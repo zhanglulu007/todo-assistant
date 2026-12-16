@@ -75,13 +75,18 @@ internal sealed class FakeNotificationSink : INotificationSink
 
     public void SetOccurrenceActionHandler(Func<string, string, bool, Task<bool>> handler)
     {
-        Coordinator.BindHandlerAndReplayAsync(
+        BindOccurrenceActionHandlerAndReplayAsync(handler).GetAwaiter().GetResult();
+    }
+
+    public async Task BindOccurrenceActionHandlerAndReplayAsync(Func<string, string, bool, Task<bool>> handler)
+    {
+        await Coordinator.BindHandlerAndReplayAsync(
             handler,
             onExpired: item =>
             {
                 ExpiredActivations.Add(item);
                 return Task.CompletedTask;
-            }).GetAwaiter().GetResult();
+            });
     }
 
     public Task<bool> SendOccurrenceNotificationAsync(

@@ -259,7 +259,7 @@
                             x:Name="SessionSavedText"
                             Grid.Column="0"
                             Style="{StaticResource CaptionTextStyle}"
-                            Foreground="{ThemeResource SuccessPrimaryBrush}"
+                            Foreground="{ThemeResource SuccessSoftFgBrush}"
                             VerticalAlignment="Center" />
                         <Button
                             x:Name="UndoLastQuickAddButton"

@@ -10,6 +10,7 @@ using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
@@ -634,14 +635,6 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         BusyStatusText = "正在执行已确认的操作…";
         try
         {
-            // Capture tags before delete operations so undo can restore them too.
-            var deletedTagSnapshots = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            foreach (AiOperation op in selected.Where(o => o.Kind == AiOperationKind.DeleteTask && !string.IsNullOrWhiteSpace(o.TaskId)))
-            {
-                IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(op.TaskId!).ConfigureAwait(false);
-                deletedTagSnapshots[op.TaskId!] = tags.Select(t => t.Id).ToList();
-            }
-
             AiExecutionSummary summary = await _aiService.ExecuteOperationsAsync(selected).ConfigureAwait(false);
 
             // Persist outcomes into the active conversation turn (F-28)
@@ -654,7 +647,11 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 _conversationStore.AddOrUpdateTurn(_currentTurn);
             }
 
-            var resultByOp = summary.Items.ToDictionary(i => i.Operation);
+            var resultByOp = new Dictionary<AiOperation, AiExecutionItemResult>(ReferenceEqualityComparer.Instance);
+            foreach (AiExecutionItemResult item in summary.Items)
+            {
+                resultByOp[item.Operation] = item;
+            }
 
             _diagnostics.RunOnUi(() =>
             {
@@ -676,37 +673,18 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 UpdateWriteSelectionSummary();
                 ReloadHistoryFromStore();
 
-                // Wire UndoService for reversible executed operations (create / complete / delete).
-                List<AiExecutionItemResult> undoable = summary.Items
-                    .Where(r => r.Success &&
-                                (r.Operation.Kind == AiOperationKind.CreateTask && !string.IsNullOrWhiteSpace(r.AffectedTaskId)
-                                 || r.Operation.Kind == AiOperationKind.CompleteOccurrence && !string.IsNullOrWhiteSpace(r.AffectedOccurrenceId)
-                                 || r.Operation.Kind == AiOperationKind.DeleteTask && !string.IsNullOrWhiteSpace(r.AffectedTaskId)))
+                // E-02b: Wire atomic snapshot UndoToken for all reversible AI operations.
+                List<UndoToken> undoTokens = summary.Items
+                    .Where(r => r.Success && r.UndoToken is not null)
+                    .Select(r => r.UndoToken!)
                     .ToList();
 
-                if (summary.AllSucceeded && undoable.Count > 0)
+                if (summary.AllSucceeded && undoTokens.Count > 0)
                 {
-                    MainWindow.ShowUndoBanner(
-                        $"已执行 {summary.SuccessCount} 项操作",
-                        async () =>
-                        {
-                            foreach (AiExecutionItemResult r in undoable)
-                            {
-                                if (r.Operation.Kind == AiOperationKind.CreateTask && r.AffectedTaskId is not null)
-                                {
-                                    await _repository.SoftDeleteTaskAsync(r.AffectedTaskId).ConfigureAwait(false);
-                                }
-                                else if (r.Operation.Kind == AiOperationKind.CompleteOccurrence && r.AffectedOccurrenceId is not null)
-                                {
-                                    await _repository.ReopenOccurrenceAsync(r.AffectedOccurrenceId, isUndo: true).ConfigureAwait(false);
-                                }
-                                else if (r.Operation.Kind == AiOperationKind.DeleteTask && r.AffectedTaskId is not null)
-                                {
-                                    List<string> tagIds = deletedTagSnapshots.TryGetValue(r.AffectedTaskId, out List<string>? saved) ? saved : [];
-                                    await _repository.RestoreDeletedTaskAsync(r.AffectedTaskId, tagIds).ConfigureAwait(false);
-                                }
-                            }
-                        });
+                    UndoToken combined = undoTokens.Count == 1
+                        ? undoTokens[0]
+                        : new BatchUndoToken(undoTokens);
+                    MainWindow.ShowUndoBanner($"已执行 {summary.SuccessCount} 项操作", combined);
                 }
                 else if (summary.AllSucceeded)
                 {

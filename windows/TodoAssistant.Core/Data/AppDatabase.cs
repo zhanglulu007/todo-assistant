@@ -1201,20 +1201,51 @@ public sealed class AppDatabase
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // P1-17: Flush WAL into main DB file before moving it to .pre-restore so recent commits are preserved.
+            if (File.Exists(DatabasePath))
+            {
+                try
+                {
+                    await using SqliteConnection flushConn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+                    await using var ckptCmd = flushConn.CreateCommand();
+                    ckptCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                    await ckptCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort checkpoint; continue restore even if live DB is degraded.
+                }
+            }
+
             SqliteConnection.ClearAllPools();
 
             string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
             string preRestorePath = $"{DatabasePath}.pre-restore-{stamp}";
 
+            bool movedLive = false;
             if (File.Exists(DatabasePath))
             {
                 File.Move(DatabasePath, preRestorePath, overwrite: true);
+                movedLive = true;
             }
 
             TryDeleteFile(DatabasePath + "-wal");
             TryDeleteFile(DatabasePath + "-shm");
 
-            File.Copy(snapshotPath, DatabasePath, overwrite: true);
+            try
+            {
+                File.Copy(snapshotPath, DatabasePath, overwrite: true);
+            }
+            catch
+            {
+                if (movedLive && File.Exists(preRestorePath) && !File.Exists(DatabasePath))
+                {
+                    try { File.Move(preRestorePath, DatabasePath, overwrite: true); } catch { }
+                }
+
+                throw;
+            }
+
             return preRestorePath;
         }
         finally

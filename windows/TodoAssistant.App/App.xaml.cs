@@ -37,6 +37,8 @@ public partial class App : Application
     private DateTimeOffset _lastExternalActionHandledUtc = DateTimeOffset.MinValue;
     private bool _isExiting;
 
+    public static bool IsHostAvailable => s_current?._host is not null && !s_current._isExiting;
+
     public static IServiceProvider Services =>
         s_current?._host?.Services
         ?? throw new InvalidOperationException("Application host has not been initialized.");
@@ -167,11 +169,12 @@ public partial class App : Application
                     return true;
                 }
 
-                // I-14: Respect CloseWindowBehavior setting ("exit" vs "tray").
+                // P1-15: Cancel immediate window destruction and let ExitApplicationAsync complete graceful
+                // scheduler/Kestrel/WS shutdown before ForceClose() + Exit() in its finally block.
                 if (string.Equals(settings.CloseWindowBehavior, "exit", StringComparison.OrdinalIgnoreCase))
                 {
                     _ = ExitApplicationAsync();
-                    return true;
+                    return false;
                 }
 
                 // Ensure tray icon exists before hiding to tray; if still unavailable (e.g. headless session),
@@ -179,7 +182,7 @@ public partial class App : Application
                 if (!trayIcon.EnsureCreated())
                 {
                     _ = ExitApplicationAsync();
-                    return true;
+                    return false;
                 }
 
                 // I-14: On first hide-to-tray, send a one-time Toast explaining background reminders & tray icon.
@@ -647,35 +650,19 @@ public partial class App : Application
                     _taskbarButtonCreatedHandler = null;
                 }
 
+                // P2-13: Dispose UI-thread-bound Win32/COM hooks while HWND is still alive (each is idempotent),
+                // then let DI host asynchronously dispose all remaining singletons once without blocking UI thread.
                 Services.GetService<FloatingTimerManager>()?.Dispose();
                 Services.GetService<TaskbarIntegrationService>()?.Dispose();
-                Services.GetService<BackupAndSnapshotService>()?.Dispose();
-                Services.GetService<UpdateCheckService>()?.Dispose();
-
-                GlobalHotkeyService hotkey = Services.GetRequiredService<GlobalHotkeyService>();
-                hotkey.Dispose();
-
-                ReminderOrchestratorService orchestrator = Services.GetRequiredService<ReminderOrchestratorService>();
-                orchestrator.Dispose();
-
-                TrayIconService tray = Services.GetRequiredService<TrayIconService>();
-                tray.Dispose();
-
-                NotificationService notifications = Services.GetRequiredService<NotificationService>();
-                notifications.Dispose();
-
-                PowerMonitorService power = Services.GetRequiredService<PowerMonitorService>();
-                power.Dispose();
-
-                AiAssistantService aiAssistant = Services.GetRequiredService<AiAssistantService>();
-                aiAssistant.Dispose();
+                Services.GetService<PowerMonitorService>()?.Dispose();
+                Services.GetService<GlobalHotkeyService>()?.Dispose();
+                Services.GetService<TrayIconService>()?.Dispose();
 
                 IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
                 await scheduler.StopAsync();
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _host.StopAsync(cts.Token);
-                _host.Dispose();
+                IHost hostToDispose = _host;
+                await StopAndDisposeHostAsync(hostToDispose);
                 _host = null;
             }
         }
@@ -707,6 +694,7 @@ public partial class App : Application
         }
 
         _isExiting = true;
+        bool restored = false;
         try
         {
             _quickAddWindow?.Close();
@@ -718,35 +706,69 @@ public partial class App : Application
 
             AppDatabase database = Services.GetRequiredService<AppDatabase>();
 
+            // P2-13: Dispose UI-bound resources first, stop background orchestrator/scheduler & host cleanly,
+            // then swap SQLite snapshot once all DB-touching services are stopped.
             Services.GetService<FloatingTimerManager>()?.Dispose();
             Services.GetService<TaskbarIntegrationService>()?.Dispose();
-            Services.GetService<BackupAndSnapshotService>()?.Dispose();
-            Services.GetService<UpdateCheckService>()?.Dispose();
-            Services.GetService<GlobalHotkeyService>()?.Dispose();
-            Services.GetService<ReminderOrchestratorService>()?.Dispose();
-            Services.GetService<TrayIconService>()?.Dispose();
-            Services.GetService<NotificationService>()?.Dispose();
             Services.GetService<PowerMonitorService>()?.Dispose();
-            Services.GetService<AiAssistantService>()?.Dispose();
+            Services.GetService<GlobalHotkeyService>()?.Dispose();
+            Services.GetService<TrayIconService>()?.Dispose();
+            Services.GetService<ReminderOrchestratorService>()?.Dispose();
+            Services.GetService<BackupAndSnapshotService>()?.Dispose();
 
             IReminderScheduler scheduler = Services.GetRequiredService<IReminderScheduler>();
             await scheduler.StopAsync();
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await _host.StopAsync(cts.Token);
+            IHost hostToDispose = _host;
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                await hostToDispose.StopAsync(cts.Token);
+            }
 
             // Now no live DB connections remain — swap SQLite snapshot safely.
             await database.RestoreFromSnapshotAsync(snapshotPath);
+            restored = true;
 
-            _host.Dispose();
+            await DisposeHostAsync(hostToDispose);
             _host = null;
 
             ScheduleDelayedRelaunch();
+        }
+        catch (Exception ex)
+        {
+            string logPath = LogCrash("snapshot-restore-error", ex.ToString());
+            ShowStartupErrorDialog(ex, logPath);
+            if (!restored)
+            {
+                ScheduleDelayedRelaunch();
+            }
         }
         finally
         {
             _mainWindow?.ForceClose();
             Exit();
+        }
+    }
+
+    private static async Task StopAndDisposeHostAsync(IHost host)
+    {
+        WriteStartupTrace("Shutdown: host.StopAsync begin");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await host.StopAsync(cts.Token);
+        WriteStartupTrace("Shutdown: host.StopAsync done; DisposeHostAsync begin");
+        await DisposeHostAsync(host);
+        WriteStartupTrace("Shutdown: DisposeHostAsync done");
+    }
+
+    private static async Task DisposeHostAsync(IHost host)
+    {
+        if (host is IAsyncDisposable asyncHost)
+        {
+            await asyncHost.DisposeAsync();
+        }
+        else
+        {
+            await Task.Run(host.Dispose);
         }
     }
 
@@ -809,6 +831,13 @@ public partial class App : Application
             return;
         }
 
+        // P2-11: Suppress duplicate ShowMainWindow when RedirectActivationToAsync already consumed .pending-action.
+        if ((DateTimeOffset.UtcNow - app._lastExternalActionHandledUtc).TotalMilliseconds < 1500)
+        {
+            WriteStartupTrace("HandleExternalWakeSignal suppressed (recent external action already handled)");
+            return;
+        }
+
         WriteStartupTrace("HandleExternalWakeSignal -> ShowMainWindow");
         app.ShowMainWindow();
     }
@@ -821,9 +850,11 @@ public partial class App : Application
 
         string? dataDir = Program.DataDirectory;
 
-        // E-08: Lightweight rolling file logger (<dataDir>/logs/app-YYYYMMDD.log, 5 MB × 5 files).
+        // E-08 + P1-13: Lightweight rolling file logger (<dataDir>/logs/app-YYYYMMDD.log, 5 MB × 5 files).
+        // Explicitly allow Trace/Debug to reach RollingFileLoggerProvider so runtime MinimumLevel toggling works.
         var fileLoggerProvider = new RollingFileLoggerProvider(AppPaths.GetLogsDirectory(dataDir));
         builder.Logging.AddProvider(fileLoggerProvider);
+        builder.Logging.AddFilter<RollingFileLoggerProvider>(null, LogLevel.Trace);
         builder.Services.AddSingleton(fileLoggerProvider);
 
         // S-29: Register DPAPI secret protector before AppDatabase so sync_peers secrets are encrypted at rest.
@@ -947,7 +978,14 @@ public partial class App : Application
     private static string LogCrash(string name, string message)
     {
         string dir = Program.EffectiveDataDirectory;
-        string crashLog = Path.Combine(dir, $"{name}.log");
+        char[] invalid = Path.GetInvalidFileNameChars();
+        string safeName = string.Concat(name.Select(ch => Array.IndexOf(invalid, ch) >= 0 ? '_' : ch));
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            safeName = "error";
+        }
+
+        string crashLog = Path.Combine(dir, $"{safeName}.log");
         try
         {
             Directory.CreateDirectory(dir);

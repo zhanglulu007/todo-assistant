@@ -212,6 +212,15 @@ public sealed class BackupAndSnapshotService : IDisposable
         File.Move(tempPath, targetPath, overwrite: true);
     }
 
+    public async Task ExportIcsAsync(string targetPath, int daysAhead = 60, CancellationToken ct = default)
+    {
+        string ics = await _repository.ExportUpcomingIcsAsync(daysAhead: daysAhead, nowMs: null, cancellationToken: ct).ConfigureAwait(false);
+        string tempPath = targetPath + ".tmp";
+        await File.WriteAllTextAsync(tempPath, ics, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct)
+            .ConfigureAwait(false);
+        File.Move(tempPath, targetPath, overwrite: true);
+    }
+
     public static string FormatFileSize(long bytes)
     {
         if (bytes < 1024) return $"{bytes} B";

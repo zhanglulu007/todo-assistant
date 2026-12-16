@@ -156,9 +156,15 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool PrivacyHideToastTitle { get; set; }
 
-    // Backup & Updates (F-14 / F-17)
+    // Backup, Calendar ICS & Updates (F-14 / F-16 / F-17)
     [ObservableProperty]
     public partial string SnapshotSummaryText { get; set; }
+
+    [ObservableProperty]
+    public partial bool CalendarSubscriptionEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial string CalendarSubscriptionUrl { get; set; }
 
     [ObservableProperty]
     public partial bool CheckUpdatesEnabled { get; set; }
@@ -278,6 +284,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         HotkeyStatusText = hotkeyService.StatusText;
         QuietHoursWindowSummary = string.Empty;
         SnapshotSummaryText = "尚未创建自动快照";
+        CalendarSubscriptionUrl = string.Empty;
         UpdateStatusText = _updateService.StatusText;
         AvailableUpdateTag = string.Empty;
         AvailableUpdateNotes = string.Empty;
@@ -365,6 +372,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             PrivacyHideToastTitle = _settings.PrivacyHideToastTitle;
             CheckUpdatesEnabled = _settings.CheckUpdatesEnabled;
+            CalendarSubscriptionEnabled = _settings.CalendarSubscriptionEnabled;
+            UpdateCalendarSubscriptionUrl();
 
             MissedSummaryEnabled = _settings.MissedSummaryEnabled;
             MissedSummaryTime = MinutesToTimeSpan(_settings.MissedSummaryTimeMinutes);
@@ -910,10 +919,70 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnDefaultNagIntervalMinutesChanged(double value)
     {
         if (_suppressChanges || double.IsNaN(value)) return;
-        int minutes = Math.Clamp((int)Math.Round(value), 1, 240);
+        int minutes = Math.Clamp((int)Math.Round(value), 1, 180);
         if (_settings.DefaultNagIntervalMinutes == minutes) return;
         _settings.DefaultNagIntervalMinutes = minutes;
         ScheduleDebouncedSave($"已保存默认重复催办间隔：{minutes} 分钟。");
+    }
+
+    partial void OnCalendarSubscriptionEnabledChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.CalendarSubscriptionEnabled = value;
+        if (value && string.IsNullOrWhiteSpace(_settings.CalendarSubscriptionToken))
+        {
+            _settings.CalendarSubscriptionToken = AppSettings.GenerateCalendarSubscriptionToken();
+        }
+
+        _settingsStore.Save(_settings);
+        UpdateCalendarSubscriptionUrl();
+        ShowStatus(value ? "已开启本机 ICS 日历订阅（仅允许本机 127.0.0.1 访问）。" : "已关闭本机 ICS 日历订阅。");
+    }
+
+    private void UpdateCalendarSubscriptionUrl()
+    {
+        if (!_settings.CalendarSubscriptionEnabled || string.IsNullOrWhiteSpace(_settings.CalendarSubscriptionToken))
+        {
+            CalendarSubscriptionUrl = "开启后将生成仅本机可用的只读订阅链接（需携带访问令牌）。";
+            return;
+        }
+
+        int port = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
+        CalendarSubscriptionUrl = $"http://127.0.0.1:{port}/api/v1/calendar.ics?token={_settings.CalendarSubscriptionToken}";
+    }
+
+    [RelayCommand]
+    private void CopyCalendarSubscriptionUrl()
+    {
+        if (!_settings.CalendarSubscriptionEnabled || string.IsNullOrWhiteSpace(_settings.CalendarSubscriptionToken))
+        {
+            ShowStatus("请先开启本机 ICS 日历订阅。");
+            return;
+        }
+
+        UpdateCalendarSubscriptionUrl();
+        ClipboardHelper.TrySetText(CalendarSubscriptionUrl);
+        ShowStatus("已复制本机 ICS 日历订阅链接。");
+    }
+
+    [RelayCommand]
+    private void RegenerateCalendarSubscriptionToken()
+    {
+        _settings.CalendarSubscriptionToken = AppSettings.GenerateCalendarSubscriptionToken();
+        _settings.CalendarSubscriptionEnabled = true;
+        _settingsStore.Save(_settings);
+        _suppressChanges = true;
+        try
+        {
+            CalendarSubscriptionEnabled = true;
+        }
+        finally
+        {
+            _suppressChanges = false;
+        }
+
+        UpdateCalendarSubscriptionUrl();
+        ShowStatus("已重置本机 ICS 订阅令牌，旧链接已失效。");
     }
 
     partial void OnDefaultNagMaxCountChanged(double value)

@@ -21,7 +21,7 @@ namespace TodoAssistant.App.Views;
 
 public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocusTarget
 {
-    private const double SplitPaneMinWidth = 1100;
+    private const double SplitPaneMinWidth = 900;
 
     private readonly ReminderOrchestratorService _orchestrator;
     private readonly TodoRepository _repository;
@@ -31,6 +31,8 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     private bool _isMultiSelectMode;
     private string? _selectedTaskId;
     private Occurrence? _selectedOccurrence;
+    private string? _lastInlineDetailKey;
+    private long _lastInlineDetailTicks;
 
     public AllTasksViewModel ViewModel { get; }
 
@@ -44,11 +46,54 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
         InitializeComponent();
         BatchActionBar.Translation = new Vector3(0, 0, 24);
-        ViewModel.TagOptionsRefreshed += OnTagOptionsRefreshed;
+        ActualThemeChanged += (_, _) => RenderCompletionTrendBars(ViewModel.CompletionStats);
+    }
+
+    private void OnCompletionStatsUpdated(object? sender, CompletionStatsSummary? stats)
+    {
+        RenderCompletionTrendBars(stats);
+    }
+
+    private void RenderCompletionTrendBars(CompletionStatsSummary? stats)
+    {
+        CompletionTrendBarsGrid.Children.Clear();
+        CompletionTrendBarsGrid.ColumnDefinitions.Clear();
+        if (stats is null || stats.DailyBuckets.Count == 0)
+        {
+            return;
+        }
+
+        int maxCount = Math.Max(1, stats.DailyBuckets.Max(b => b.CompletedCount));
+        var activeBrush = ThemeResourceLookup.GetBrush(this, "SuccessPrimaryBrush");
+        var zeroBrush = ThemeResourceLookup.GetBrush(this, "InputFillBrush");
+
+        for (int i = 0; i < stats.DailyBuckets.Count; i++)
+        {
+            DailyCompletionBucket bucket = stats.DailyBuckets[i];
+            CompletionTrendBarsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            double barHeight = bucket.CompletedCount == 0
+                ? 4
+                : Math.Max(8, Math.Round(52.0 * bucket.CompletedCount / maxCount));
+
+            var bar = new Border
+            {
+                Height = barHeight,
+                CornerRadius = new CornerRadius(3, 3, 1, 1),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Background = bucket.CompletedCount > 0 ? activeBrush : zeroBrush
+            };
+            string tipDate = $"{bucket.Date.Month}月{bucket.Date.Day}日";
+            ToolTipService.SetToolTip(bar, $"{tipDate}：完成 {bucket.CompletedCount} 项");
+            Grid.SetColumn(bar, i);
+            CompletionTrendBarsGrid.Children.Add(bar);
+        }
     }
 
     public Visibility BoolToVis(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BoolToInverseVis(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility BoolAndNotEmptyToVis(bool isSegment, bool isEmpty) =>
+        isSegment && !isEmpty ? Visibility.Visible : Visibility.Collapsed;
 
     public Task RefreshAsync() => ViewModel.LoadAsync();
 
@@ -75,6 +120,8 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         base.OnNavigatedTo(e);
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
         _orchestrator.DayChanged += OnDayChanged;
+        ViewModel.TagOptionsRefreshed += OnTagOptionsRefreshed;
+        ViewModel.CompletionStatsUpdated += OnCompletionStatsUpdated;
 
         ViewModel.PullFromFilterState();
         SyncAllFilterControlsFromVm();
@@ -94,6 +141,8 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         base.OnNavigatedFrom(e);
         _orchestrator.RemindersUpdated -= OnRemindersUpdated;
         _orchestrator.DayChanged -= OnDayChanged;
+        ViewModel.TagOptionsRefreshed -= OnTagOptionsRefreshed;
+        ViewModel.CompletionStatsUpdated -= OnCompletionStatsUpdated;
         ViewModel.CancelPendingLoads();
     }
 
@@ -102,10 +151,12 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     private bool CanShowInlineDetailPane =>
         _settings.ExperimentalDetailPane && ActualWidth >= SplitPaneMinWidth;
 
+    private double InlineDetailPaneWidth => ActualWidth >= 1080 ? 420 : 380;
+
     private void UpdateDetailPaneLayout()
     {
         bool show = !string.IsNullOrEmpty(_selectedTaskId) && CanShowInlineDetailPane && !_isMultiSelectMode;
-        DetailPaneColumn.Width = show ? new GridLength(420) : new GridLength(0);
+        DetailPaneColumn.Width = show ? new GridLength(InlineDetailPaneWidth) : new GridLength(0);
         DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -116,9 +167,11 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         {
             SearchBox.Text = ViewModel.SearchQuery;
             SortOrderCombo.SelectedIndex = ViewModel.SortOrderIndex;
-            TagFilterCombo.Visibility = ViewModel.ActiveSegment is PlanSegment.All or PlanSegment.Inbox
+            Visibility filterRowVis = ViewModel.ActiveSegment is PlanSegment.All or PlanSegment.Inbox
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            TagFilterCombo.Visibility = filterRowVis;
+            FilterControlsPanel.Visibility = filterRowVis;
 
             UpdateSegmentButtonVisuals();
             UpdateArchiveViewButtonVisuals();
@@ -142,8 +195,8 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void UpdateSegmentButtonVisuals()
     {
-        Style? normal = Application.Current.Resources["IosSegmentButtonStyle"] as Style;
-        Style? selected = Application.Current.Resources["IosSegmentButtonSelectedStyle"] as Style;
+        Style? normal = Application.Current.Resources.TryGetValue("IosSegmentButtonStyle", out object? nObj) ? nObj as Style : null;
+        Style? selected = Application.Current.Resources.TryGetValue("IosSegmentButtonSelectedStyle", out object? sObj) ? sObj as Style : normal;
         SegUpcomingBtn.Style = ViewModel.ActiveSegment == PlanSegment.Upcoming ? selected : normal;
         SegInboxBtn.Style = ViewModel.ActiveSegment == PlanSegment.Inbox ? selected : normal;
         SegAllBtn.Style = ViewModel.ActiveSegment == PlanSegment.All ? selected : normal;
@@ -152,8 +205,8 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
 
     private void UpdateArchiveViewButtonVisuals()
     {
-        Style? normal = Application.Current.Resources["IosSegmentButtonStyle"] as Style;
-        Style? selected = Application.Current.Resources["IosSegmentButtonSelectedStyle"] as Style;
+        Style? normal = Application.Current.Resources.TryGetValue("IosSegmentButtonStyle", out object? nObj) ? nObj as Style : null;
+        Style? selected = Application.Current.Resources.TryGetValue("IosSegmentButtonSelectedStyle", out object? sObj) ? sObj as Style : normal;
         ActiveTasksBtn.Style = !ViewModel.ArchivedOnly ? selected : normal;
         ArchivedTasksBtn.Style = ViewModel.ArchivedOnly ? selected : normal;
         BatchArchiveBtn.Content = ViewModel.ArchivedOnly ? "恢复" : "归档";
@@ -356,8 +409,43 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     private void LoadMoreCompleted_Click(object sender, RoutedEventArgs e) =>
         UiSafe.Run(() => ViewModel.LoadMoreCompletedAsync(), "加载更多已完成记录");
 
+    private void CompletedItem_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is UIElement el)
+        {
+            ThemeResourceLookup.SetHandCursor(el);
+        }
+    }
+
+    private void CompletedItem_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = ThemeResourceLookup.GetBrush(this, "HoverFillBrush");
+        }
+    }
+
+    private void CompletedItem_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+    }
+
     private void CompletedItem_Tapped(object sender, TappedRoutedEventArgs e)
     {
+        DependencyObject? cur = e.OriginalSource as DependencyObject;
+        while (cur is not null)
+        {
+            if (cur is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)
+            {
+                return;
+            }
+
+            cur = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(cur);
+        }
+
         if (sender is FrameworkElement { Tag: OccurrenceDisplayItem item })
         {
             UiSafe.Run(() => OpenDetailAsync(item.TaskId, item.OccurrenceId), "查看详情");
@@ -400,6 +488,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
             PlanTasksListView.SelectedItems.Add(initialItem);
         }
 
+        SyncListSelectionVisuals(PlanTasksListView);
         UpdateBatchBarVisuals();
     }
 
@@ -415,6 +504,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         MultiSelectToggle.IsChecked = false;
         PlanTasksListView.SelectedItems.Clear();
         PlanTasksListView.SelectionMode = ListViewSelectionMode.Single;
+        SyncListSelectionVisuals(PlanTasksListView);
         BatchActionBar.Visibility = Visibility.Collapsed;
     }
 
@@ -590,6 +680,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
             e.Handled = true;
             EnterMultiSelectMode();
             PlanTasksListView.SelectAll();
+            SyncListSelectionVisuals(PlanTasksListView);
             UpdateBatchBarVisuals();
             return;
         }
@@ -628,7 +719,11 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         else if (e.Key == VirtualKey.R && !selectedTask.IsTimer)
         {
             e.Handled = true;
-            OpenRescheduleForTask(PageRootGrid, selectedTask.Task, selectedTask.NextOccurrence);
+            FrameworkElement anchor =
+                PlanTasksListView.ContainerFromItem(selectedTask) as FrameworkElement
+                ?? InboxListView.ContainerFromItem(selectedTask) as FrameworkElement
+                ?? PageRootGrid;
+            OpenRescheduleForTask(anchor, selectedTask.Task, selectedTask.NextOccurrence);
         }
         else if (e.Key == VirtualKey.Delete)
         {
@@ -642,8 +737,52 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     // Selection, Detail Pane & TaskRow Events
     // =========================================================================
 
+    private void UpcomingRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is TaskRow row)
+        {
+            int count = sender.ItemsSourceView?.Count ?? 0;
+            row.ShowDivider = args.Index < count - 1;
+        }
+    }
+
+    private void PlanListView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer is ListViewItem container && container.ContentTemplateRoot is TaskRow row)
+        {
+            bool isSelected = sender.SelectionMode == ListViewSelectionMode.Multiple
+                ? sender.SelectedItems.Contains(args.Item)
+                : ReferenceEquals(sender.SelectedItem, args.Item);
+            row.IsSelectedRow = isSelected;
+            row.ShowDivider = args.ItemIndex < sender.Items.Count - 1;
+        }
+    }
+
+    private static void SyncListSelectionVisuals(ListView listView)
+    {
+        bool multi = listView.SelectionMode == ListViewSelectionMode.Multiple;
+        int count = listView.Items.Count;
+        for (int i = 0; i < count; i++)
+        {
+            if (listView.ContainerFromIndex(i) is ListViewItem container &&
+                container.ContentTemplateRoot is TaskRow row)
+            {
+                object item = listView.Items[i];
+                row.IsSelectedRow = multi
+                    ? listView.SelectedItems.Contains(item)
+                    : ReferenceEquals(listView.SelectedItem, item);
+                row.ShowDivider = i < count - 1;
+            }
+        }
+    }
+
     private void PlanTasksListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (sender is ListView changedList)
+        {
+            SyncListSelectionVisuals(changedList);
+        }
+
         if (_isMultiSelectMode)
         {
             UpdateBatchBarVisuals();
@@ -655,7 +794,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
             return;
         }
 
-        // Ctrl+Click or Shift+Click in All segment automatically enters multi-select mode!
+        // Ctrl+Click in All segment automatically enters multi-select mode!
         if (ReferenceEquals(lv, PlanTasksListView))
         {
             CoreVirtualKeyStates ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
@@ -670,14 +809,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         _selectedOccurrence = selected.NextOccurrence;
         if (CanShowInlineDetailPane)
         {
-            bool wasHidden = DetailPane.Visibility != Visibility.Visible;
-            UpdateDetailPaneLayout();
-            if (wasHidden)
-            {
-                MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
-            }
-
-            UiSafe.Run(() => DetailPane.LoadTaskAsync(selected.TaskId, selected.NextOccurrence?.Id), "加载详情");
+            UiSafe.Run(() => OpenInlineDetailDeduplicatedAsync(selected.TaskId, selected.NextOccurrence?.Id), "加载详情");
         }
     }
 
@@ -685,20 +817,36 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     {
         if (_isMultiSelectMode)
         {
-            TaskListDisplayItem? item = ViewModel.Tasks.FirstOrDefault(t => t.TaskId == e.TaskId);
-            if (item is not null)
-            {
-                if (PlanTasksListView.SelectedItems.Contains(item))
-                    PlanTasksListView.SelectedItems.Remove(item);
-                else
-                    PlanTasksListView.SelectedItems.Add(item);
-                UpdateBatchBarVisuals();
-            }
-
+            // ListView(SelectionMode=Multiple) already toggled selection natively on tap.
             return;
         }
 
         UiSafe.Run(() => OpenDetailAsync(e.TaskId, e.OccurrenceId), "查看详情");
+    }
+
+    private async Task OpenInlineDetailDeduplicatedAsync(string taskId, string? occurrenceId)
+    {
+        string key = $"{taskId}|{occurrenceId ?? string.Empty}";
+        long nowTicks = Environment.TickCount64;
+        if (DetailPane.Visibility == Visibility.Visible &&
+            string.Equals(_lastInlineDetailKey, key, StringComparison.Ordinal) &&
+            nowTicks - _lastInlineDetailTicks < 400)
+        {
+            return;
+        }
+
+        _lastInlineDetailKey = key;
+        _lastInlineDetailTicks = nowTicks;
+
+        bool wasHidden = DetailPane.Visibility != Visibility.Visible;
+        DetailPaneColumn.Width = new GridLength(InlineDetailPaneWidth);
+        DetailPane.Visibility = Visibility.Visible;
+        if (wasHidden)
+        {
+            MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
+        }
+
+        await DetailPane.LoadTaskAsync(taskId, occurrenceId);
     }
 
     private void TaskRow_RowDoubleClicked(object? sender, TaskRowActionArgs e)
@@ -712,15 +860,7 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
         _selectedTaskId = taskId;
         if (CanShowInlineDetailPane)
         {
-            bool wasHidden = DetailPane.Visibility != Visibility.Visible;
-            DetailPaneColumn.Width = new GridLength(420);
-            DetailPane.Visibility = Visibility.Visible;
-            if (wasHidden)
-            {
-                MotionHelper.AnimateSlideInFromRight(DetailPane, offsetX: 32, durationMs: 220);
-            }
-
-            await DetailPane.LoadTaskAsync(taskId, occurrenceId);
+            await OpenInlineDetailDeduplicatedAsync(taskId, occurrenceId);
             return;
         }
 
@@ -759,10 +899,13 @@ public sealed partial class AllTasksPage : Page, IRefreshablePage, IInitialFocus
     {
         _selectedTaskId = null;
         _selectedOccurrence = null;
+        _lastInlineDetailKey = null;
         if (!_isMultiSelectMode)
         {
             PlanTasksListView.SelectedItem = null;
             InboxListView.SelectedItem = null;
+            SyncListSelectionVisuals(PlanTasksListView);
+            SyncListSelectionVisuals(InboxListView);
         }
 
         DetailPane.ShowEmpty();

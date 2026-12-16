@@ -8,6 +8,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
@@ -109,12 +110,31 @@ public sealed partial class AllTasksViewModel : ObservableObject
     [ObservableProperty]
     public partial string SummaryText { get; set; }
 
+    // F-19: 30-day completion statistics & trend for Completed segment
+    public CompletionStatsSummary? CompletionStats { get; private set; }
+
+    [ObservableProperty]
+    public partial bool HasCompletionStats { get; set; }
+
+    [ObservableProperty]
+    public partial string StatsThirtyDayText { get; set; }
+
+    [ObservableProperty]
+    public partial string StatsWeekText { get; set; }
+
+    [ObservableProperty]
+    public partial string StatsStreakText { get; set; }
+
+    [ObservableProperty]
+    public partial string StatsOnTimeRateText { get; set; }
+
     public bool IsUpcomingSegment => ActiveSegment == PlanSegment.Upcoming;
     public bool IsInboxSegment => ActiveSegment == PlanSegment.Inbox;
     public bool IsAllSegment => ActiveSegment == PlanSegment.All;
     public bool IsCompletedSegment => ActiveSegment == PlanSegment.Completed;
 
     public event EventHandler? TagOptionsRefreshed;
+    public event EventHandler<CompletionStatsSummary?>? CompletionStatsUpdated;
 
     public AllTasksViewModel(
         TodoRepository repository,
@@ -138,6 +158,10 @@ public sealed partial class AllTasksViewModel : ObservableObject
         SortOrderIndex = (int)_filterState.SortOrder;
 
         SummaryText = "加载中…";
+        StatsThirtyDayText = "0";
+        StatsWeekText = "0";
+        StatsStreakText = "0 天";
+        StatsOnTimeRateText = "--";
         UpcomingOverdueCountText = "0";
         EmptyTitle = "还没有计划";
         EmptySubtitle = "支持一次性定时、固定周期、完成后间隔、截止日提前提醒、农历周期、工作日与倒计时。";
@@ -378,6 +402,9 @@ public sealed partial class AllTasksViewModel : ObservableObject
                 IReadOnlyList<OccurrenceWithTask> completed = await _repository
                     .GetCompletedOccurrencesAsync(sinceMs, limit: CompletedPageSize, offset: 0, cancellationToken: ct)
                     .ConfigureAwait(false);
+                CompletionStatsSummary stats = await _repository
+                    .GetCompletionStatsAsync(days: 30, nowMs: nowMs, cancellationToken: ct)
+                    .ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
 
                 string query = SearchQuery?.Trim() ?? string.Empty;
@@ -387,6 +414,16 @@ public sealed partial class AllTasksViewModel : ObservableObject
                 {
                     if (mySeq != Volatile.Read(ref _loadSequence) || ct.IsCancellationRequested) return;
                     ApplyTagOptions(tags, tagOpts);
+
+                    CompletionStats = stats;
+                    HasCompletionStats = stats.ThirtyDayCompletedCount > 0 || stats.CurrentStreakDays > 0;
+                    StatsThirtyDayText = stats.ThirtyDayCompletedCount.ToString();
+                    StatsWeekText = stats.WeekCompletedCount.ToString();
+                    StatsStreakText = $"{stats.CurrentStreakDays} 天";
+                    StatsOnTimeRateText = stats.OnTimeRatePercent.HasValue
+                        ? $"{stats.OnTimeRatePercent.Value:0.#}%"
+                        : "--";
+                    CompletionStatsUpdated?.Invoke(this, stats);
 
                     CompletedItems.Clear();
                     foreach (OccurrenceWithTask item in filtered)
@@ -547,7 +584,7 @@ public sealed partial class AllTasksViewModel : ObservableObject
         OccurrenceActionResult res = await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false);
         MainWindow.ShowUndoBanner(
             ActionCopyCatalog.FormatCompleted(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-            async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+            res.UndoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
@@ -556,16 +593,14 @@ public sealed partial class AllTasksViewModel : ObservableObject
         OccurrenceActionResult res = await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
         MainWindow.ShowUndoBanner(
             ActionCopyCatalog.FormatSkipped(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-            async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+            res.UndoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task ReopenOccurrenceAsync(string occurrenceId, string title)
     {
-        await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: false).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatReopened(title),
-            async () => await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false));
+        (_, OccurrenceUndoToken undoToken) = await _repository.ReopenOccurrenceWithUndoAsync(occurrenceId, isUndo: false).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatReopened(title), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
@@ -580,54 +615,26 @@ public sealed partial class AllTasksViewModel : ObservableObject
             _ => nowMs + Math.Max(1, minutes ?? 10) * 60_000L
         };
 
-        OccurrenceState prevState = occ.State;
-        long? prevSnooze = occ.SnoozeUntilMs;
-        long? prevNext = occ.NextFireAtMs;
-        int prevNag = occ.NagCount;
-
-        await _repository.SnoozeOccurrenceAsync(occ.Id, targetMs, nowMs, minutes).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatSnoozedTo(targetMs),
-            async () => await _repository.RestoreSnoozeStateAsync(occ.Id, prevState, prevSnooze, prevNext, prevNag).ConfigureAwait(false));
+        (_, OccurrenceUndoToken? undoToken) = await _repository
+            .SnoozeOccurrenceWithUndoAsync(occ.Id, targetMs, nowMs, minutes)
+            .ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task RescheduleOccurrenceAsync(TaskItem task, Occurrence occ, long targetMs, bool alsoUpdateTaskDueTime)
     {
-        OccurrenceState prevState = occ.State;
-        long? prevSnooze = occ.SnoozeUntilMs;
-        long? prevNext = occ.NextFireAtMs;
-        int prevNag = occ.NagCount;
-        long? prevDue = task.DueAtMs;
-
-        await _repository.RescheduleOccurrenceAsync(occ.Id, targetMs, alsoUpdateTaskDueTime).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatSnoozedTo(targetMs),
-            async () =>
-            {
-                if (alsoUpdateTaskDueTime && prevDue.HasValue)
-                {
-                    TaskItem? cur = await _repository.GetTaskByIdAsync(task.Id).ConfigureAwait(false);
-                    if (cur is not null)
-                    {
-                        cur.DueAtMs = prevDue;
-                        await _repository.UpdateTaskAsync(cur, tagIds: null).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    await _repository.RestoreSnoozeStateAsync(occ.Id, prevState, prevSnooze, prevNext, prevNag).ConfigureAwait(false);
-                }
-            });
+        UndoToken? undoToken = await _repository
+            .RescheduleOccurrenceWithUndoAsync(occ.Id, targetMs, alsoUpdateTaskDueTime)
+            .ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task ScheduleInboxAsync(string taskId, string title, long targetMs)
     {
-        await _repository.ScheduleInboxTaskAsync(taskId, targetMs).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatScheduledInbox(title, targetMs),
-            async () => await _repository.RevertTaskToInboxAsync(taskId).ConfigureAwait(false));
+        (_, InboxScheduleUndoToken? undoToken) = await _repository.ScheduleInboxTaskWithUndoAsync(taskId, targetMs).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatScheduledInbox(title, targetMs), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
@@ -643,99 +650,77 @@ public sealed partial class AllTasksViewModel : ObservableObject
     public async Task ToggleArchiveAsync(string taskId, bool currentlyArchived, string title)
     {
         bool next = !currentlyArchived;
-        await _repository.SetTaskArchivedAsync(taskId, next).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatArchived(title, next),
-            async () => await _repository.SetTaskArchivedAsync(taskId, currentlyArchived).ConfigureAwait(false));
+        TaskArchiveUndoToken? undoToken = await _repository.SetTaskArchivedWithUndoAsync(taskId, next).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatArchived(title, next), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task DeleteTaskAsync(string taskId, string title)
     {
-        IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(taskId).ConfigureAwait(false);
-        List<string> tagIds = tags.Select(t => t.Id).ToList();
-        await _repository.SoftDeleteTaskAsync(taskId).ConfigureAwait(false);
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatDeleted(title),
-            async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds).ConfigureAwait(false));
+        TaskDeleteUndoToken? undoToken = await _repository.SoftDeleteTaskWithUndoAsync(taskId).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatDeleted(title), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     // =========================================================================
-    // F-04: Batch Operations with Single-Transaction Repository API & Atomic Undo
+    // F-04 / E-02b: Batch Operations with Single-Transaction API & Atomic BatchUndoToken
     // =========================================================================
 
     public async Task BatchCompleteAsync(IReadOnlyList<string> taskIds)
     {
-        IReadOnlyList<string> completedOccIds = await _repository.BatchCompleteTasksAsync(taskIds).ConfigureAwait(false);
-        if (completedOccIds.Count == 0)
+        (int completedCount, BatchUndoToken? undoToken) = await _repository.BatchCompleteTasksWithUndoAsync(taskIds).ConfigureAwait(false);
+        if (completedCount == 0)
         {
             MainWindow.ShowGlobalBanner("所选任务中没有可立即完成的待办实例", severity: InfoBarSeverity.Informational);
             return;
         }
 
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatBatchCompleted(completedOccIds.Count),
-            async () =>
-            {
-                foreach (string occId in completedOccIds)
-                {
-                    await _repository.ReopenOccurrenceAsync(occId, isUndo: true).ConfigureAwait(false);
-                }
-            });
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatBatchCompleted(completedCount), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task BatchSnoozeAsync(IReadOnlyList<string> taskIds, long targetMs, int? minutes = null)
     {
-        IReadOnlyList<BatchSnoozeSnapshot> snaps = await _repository.BatchSnoozeTasksAsync(taskIds, targetMs, minutes).ConfigureAwait(false);
-        if (snaps.Count == 0)
+        (int snoozedCount, BatchUndoToken? undoToken) = await _repository.BatchSnoozeTasksWithUndoAsync(taskIds, targetMs, minutes).ConfigureAwait(false);
+        if (snoozedCount == 0)
         {
             MainWindow.ShowGlobalBanner("所选任务中没有可推迟的定时提醒", severity: InfoBarSeverity.Informational);
             return;
         }
 
-        MainWindow.ShowUndoBanner(
-            ActionCopyCatalog.FormatSnoozedBatch(snaps.Count, targetMs),
-            async () => await _repository.BatchRestoreSnoozeAsync(snaps).ConfigureAwait(false));
+        MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedBatch(snoozedCount, targetMs), undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task BatchAssignTagAsync(IReadOnlyList<string> taskIds, TagItem tag)
     {
-        IReadOnlyList<string> changed = await _repository.BatchAssignTagAsync(taskIds, tag.Id, add: true).ConfigureAwait(false);
-        if (changed.Count == 0)
+        (int changedCount, BatchTagAssignUndoToken? undoToken) = await _repository.BatchAssignTagWithUndoAsync(taskIds, tag.Id, add: true).ConfigureAwait(false);
+        if (changedCount == 0)
         {
             MainWindow.ShowGlobalBanner($"所选任务均已包含标签「{tag.Name}」", severity: InfoBarSeverity.Informational);
             return;
         }
 
-        MainWindow.ShowUndoBanner(
-            $"已为 {changed.Count} 项任务添加标签「{tag.Name}」",
-            async () => await _repository.BatchAssignTagAsync(changed, tag.Id, add: false).ConfigureAwait(false));
+        MainWindow.ShowUndoBanner($"已为 {changedCount} 项任务添加标签「{tag.Name}」", undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task BatchSetArchivedAsync(IReadOnlyList<string> taskIds, bool archived)
     {
-        IReadOnlyList<(string TaskId, bool PrevArchived)> changed = await _repository.BatchSetArchivedAsync(taskIds, archived).ConfigureAwait(false);
-        if (changed.Count == 0) return;
+        (int changedCount, BatchUndoToken? undoToken) = await _repository.BatchSetArchivedWithUndoAsync(taskIds, archived).ConfigureAwait(false);
+        if (changedCount == 0) return;
 
         string action = archived ? "归档" : "恢复";
-        MainWindow.ShowUndoBanner(
-            $"已{action} {changed.Count} 项任务",
-            async () => await _repository.BatchSetArchivedAsync(changed.Select(c => c.TaskId).ToList(), !archived).ConfigureAwait(false));
+        MainWindow.ShowUndoBanner($"已{action} {changedCount} 项任务", undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task BatchDeleteAsync(IReadOnlyList<string> taskIds)
     {
-        IReadOnlyList<BatchDeletedTaskSnapshot> deleted = await _repository.BatchSoftDeleteTasksAsync(taskIds).ConfigureAwait(false);
-        if (deleted.Count == 0) return;
+        (int deletedCount, BatchUndoToken? undoToken) = await _repository.BatchSoftDeleteTasksWithUndoAsync(taskIds).ConfigureAwait(false);
+        if (deletedCount == 0) return;
 
-        MainWindow.ShowUndoBanner(
-            $"已删除 {deleted.Count} 项任务",
-            async () => await _repository.BatchRestoreDeletedTasksAsync(deleted).ConfigureAwait(false));
+        MainWindow.ShowUndoBanner($"已删除 {deletedCount} 项任务", undoToken);
         await LoadAsync().ConfigureAwait(false);
     }
 }

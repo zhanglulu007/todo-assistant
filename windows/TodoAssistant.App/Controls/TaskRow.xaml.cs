@@ -82,6 +82,7 @@ public sealed partial class TaskRow : UserControl
     private bool _isHovered;
     private bool _isPressed;
     private bool _isMenuOpen;
+    private bool _isChecking;
 
     public OccurrenceDisplayItem? OccurrenceItem
     {
@@ -205,6 +206,8 @@ public sealed partial class TaskRow : UserControl
 
     private void BindOccurrenceItem(OccurrenceDisplayItem item)
     {
+        _isChecking = false;
+        CheckButton.IsEnabled = true;
         RowRoot.Opacity = item.IsCompleted ? 0.65 : 1.0;
 
         CheckButton.Visibility = item.IsCompleted ? Visibility.Collapsed : Visibility.Visible;
@@ -217,9 +220,13 @@ public sealed partial class TaskRow : UserControl
         TitleBlock.Foreground = ThemeResourceLookup.GetBrush(this, item.IsCompleted ? "TextTertiaryBrush" : "TextPrimaryBrush");
 
         RightTimeBlock.Text = item.IsInbox ? string.Empty : item.TimeSummaryText;
-        RightTimeBlock.Foreground = ThemeResourceLookup.GetBrush(
-            this,
-            item.IsOverdueItem ? "DangerSoftFgBrush" : "TextSecondaryBrush");
+        string timeBrushKey = item.TimeSummaryTone switch
+        {
+            "Danger" => "DangerSoftFgBrush",
+            "Warning" => "WarningSoftFgBrush",
+            _ => "TextSecondaryBrush"
+        };
+        RightTimeBlock.Foreground = ThemeResourceLookup.GetBrush(this, timeBrushKey);
 
         NotesBlock.Text = item.Notes;
         NotesBlock.Visibility = item.HasNotes ? Visibility.Visible : Visibility.Collapsed;
@@ -293,6 +300,8 @@ public sealed partial class TaskRow : UserControl
 
     private void BindTaskListItem(TaskListDisplayItem item)
     {
+        _isChecking = false;
+        CheckButton.IsEnabled = true;
         RowRoot.Opacity = item.CardOpacity;
 
         if (item.IsTimer)
@@ -481,19 +490,26 @@ public sealed partial class TaskRow : UserControl
 
     private async void CheckButton_Click(object sender, RoutedEventArgs e)
     {
-        if (BuildActionArgs(CheckButton) is not TaskRowActionArgs args)
+        if (_isChecking || BuildActionArgs(CheckButton) is not TaskRowActionArgs args)
         {
             return;
         }
 
-        // U-06: Let the spring check bounce animation visibly finish before notifying ViewModel to remove row.
-        CheckButton.IsEnabled = false;
-        if (MotionHelper.AnimationsEnabled)
+        // U-06: Guard against double-click without setting IsEnabled=false (which dims the ring to 0.4 and sticks on container recycling).
+        _isChecking = true;
+        try
         {
-            await Task.Delay(200);
-        }
+            if (MotionHelper.AnimationsEnabled)
+            {
+                await Task.Delay(200);
+            }
 
-        CheckClicked?.Invoke(this, args);
+            CheckClicked?.Invoke(this, args);
+        }
+        finally
+        {
+            _isChecking = false;
+        }
     }
 
     private void BodyHitArea_Tapped(object sender, TappedRoutedEventArgs e)

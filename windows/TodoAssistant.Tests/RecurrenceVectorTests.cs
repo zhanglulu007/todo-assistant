@@ -185,6 +185,28 @@ public sealed class RecurrenceVectorTests
                 TestVectorPaths.ParseIsoToUtcMs("2027-02-01T09:00:00+08:00")
             ],
             ordinals);
+
+        // E-02: Yearly recurrence with BYMONTH + BYMONTHDAY + COUNT
+        var yearlyTask = new TaskItem
+        {
+            Id = "yearly",
+            Title = "年度体检",
+            TriggerType = TriggerType.RRule,
+            DueAtMs = TestVectorPaths.ParseIsoToUtcMs("2026-06-15T09:30:00+08:00"),
+            RRule = "FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=15;COUNT=3",
+            Timezone = "Asia/Shanghai"
+        };
+        IReadOnlyList<long> yearly = RecurrenceEngine.Expand(
+            yearlyTask,
+            TestVectorPaths.ParseIsoToUtcMs("2026-01-01T00:00:00+08:00"),
+            TestVectorPaths.ParseIsoToUtcMs("2029-12-31T23:59:59+08:00"));
+        Assert.Equal(
+            [
+                TestVectorPaths.ParseIsoToUtcMs("2026-06-15T09:30:00+08:00"),
+                TestVectorPaths.ParseIsoToUtcMs("2027-06-15T09:30:00+08:00"),
+                TestVectorPaths.ParseIsoToUtcMs("2028-06-15T09:30:00+08:00")
+            ],
+            yearly);
     }
 
     [Fact]

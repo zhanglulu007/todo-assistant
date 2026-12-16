@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -54,6 +55,13 @@ public sealed class AppSettings
     public string? LastDailyBackupDateIso { get; set; }
     public int? FloatingTimerX { get; set; }
     public int? FloatingTimerY { get; set; }
+
+    // M5 (F-16) Read-only localhost ICS calendar subscription
+    public bool CalendarSubscriptionEnabled { get; set; }
+    public string CalendarSubscriptionToken { get; set; } = string.Empty;
+
+    public static string GenerateCalendarSubscriptionToken() =>
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
     // M3 Quiet Hours (DND) & Daily Missed Summary Digest preferences
     public bool QuietHoursEnabled { get; set; }
@@ -519,8 +527,38 @@ public sealed class SettingsStore
         string json = JsonSerializer.Serialize(settings, SettingsJsonContext.Default.AppSettings);
         string tempPath = $"{SettingsFilePath}.{Guid.NewGuid():N}.tmp";
 
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, SettingsFilePath, overwrite: true);
+        try
+        {
+            File.WriteAllText(tempPath, json);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, SettingsFilePath, overwrite: true);
+                    break;
+                }
+                catch (IOException) when (attempt < IoRetryDelaysMs.Length)
+                {
+                    Thread.Sleep(IoRetryDelaysMs[attempt]);
+                }
+            }
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of temp file.
+            }
+
+            throw;
+        }
     }
 
     private static string ReadSettingsWithRetry(string path)

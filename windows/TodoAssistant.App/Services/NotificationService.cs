@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -37,10 +38,12 @@ public sealed class NotificationService : INotificationSink, IDisposable
     private readonly ILogger<NotificationService> _logger;
     private readonly ToastComActivator _comActivator = new();
     private readonly ToastActivationCoordinator _activationCoordinator = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _alarmRingTimers = new(StringComparer.Ordinal);
 
     private ToastNotifier? _notifier;
     private Action? _showMainWindowCallback;
     private bool _initialized;
+    private volatile bool _disposed;
     private bool _pendingColdStartFromToast;
 
     public bool IsRegistered { get; private set; }
@@ -77,26 +80,28 @@ public sealed class NotificationService : INotificationSink, IDisposable
 
     public void SetOccurrenceActionHandler(Func<string, string, bool, Task<bool>> handler)
     {
-        // S-01: Immediately drain and replay any cold-start toast activations that arrived before handler binding.
-        _ = Task.Run(async () =>
-        {
-            IReadOnlyList<(PendingToastActivation Activation, bool ShouldShowMainWindow)> replayed =
-                await _activationCoordinator.BindHandlerAndReplayAsync(
-                    handler,
-                    onExpired: expired => LogEventAsync(
-                        "notification",
-                        "toast_activation_expired",
-                        $"冷启动 Toast 动作已超过 30 秒有效期，已忽略：{expired.Action}",
-                        expired.OccurrenceId)).ConfigureAwait(false);
+        _ = Task.Run(() => BindOccurrenceActionHandlerAndReplayAsync(handler));
+    }
 
-            foreach ((_, bool shouldShow) in replayed)
+    public async Task BindOccurrenceActionHandlerAndReplayAsync(Func<string, string, bool, Task<bool>> handler)
+    {
+        // S-01 / P2-17: Drain and replay any cold-start toast activations deterministically before catch-up runs.
+        IReadOnlyList<(PendingToastActivation Activation, bool ShouldShowMainWindow)> replayed =
+            await _activationCoordinator.BindHandlerAndReplayAsync(
+                handler,
+                onExpired: expired => LogEventAsync(
+                    "notification",
+                    "toast_activation_expired",
+                    $"冷启动 Toast 动作已超过 30 秒有效期，已忽略：{expired.Action}",
+                    expired.OccurrenceId)).ConfigureAwait(false);
+
+        foreach ((_, bool shouldShow) in replayed)
+        {
+            if (shouldShow)
             {
-                if (shouldShow)
-                {
-                    _diagnostics.RunOnUi(() => _showMainWindowCallback?.Invoke());
-                }
+                _diagnostics.RunOnUi(() => _showMainWindowCallback?.Invoke());
             }
-        });
+        }
     }
 
     public void MarkColdStartFromToast(bool startedFromToast)
@@ -225,10 +230,34 @@ public sealed class NotificationService : INotificationSink, IDisposable
                 SuppressPopup = silent
             };
 
+            string occId = occurrence.Id;
+            CancelAlarmRingTimer(occId);
+
             toast.Activated += OnToastObjectActivated;
+            toast.Dismissed += (_, _) => CancelAlarmRingTimer(occId);
             toast.Failed += OnToastFailed;
 
             _notifier.Show(toast);
+
+            if (ToastPayloadBuilder.ShouldEnforceAlarmRingDuration(
+                    silent, isLeadReminder, task.AckMode, _settings.AlarmLoopSound))
+            {
+                string silentFollowUpXml = ToastPayloadBuilder.BuildOccurrenceToastXml(
+                    occurrence: occurrence,
+                    task: task,
+                    isLeadReminder: isLeadReminder,
+                    subtitle: subtitle,
+                    notesPreview: notesPreview,
+                    silent: true,
+                    alarmLoopSound: _settings.AlarmLoopSound,
+                    privacyHideTitle: _settings.PrivacyHideToastTitle,
+                    nowMs: nowMs,
+                    timezone: localTz);
+                ScheduleAlarmRingTimeout(
+                    occId,
+                    silentFollowUpXml,
+                    ToastPayloadBuilder.ResolveAlarmRingDuration(_settings.AlarmRingDurationSeconds));
+            }
 
             string logTitle = _settings.PrivacyHideToastTitle ? "待办提醒（隐私模式）" : title;
             await LogEventAsync(
@@ -269,9 +298,11 @@ public sealed class NotificationService : INotificationSink, IDisposable
             {
                 CatchUpReason.SleepResume => $"休眠期间错过了 {missedCount} 条待办提醒",
                 CatchUpReason.QuietHoursEnded => $"夜间静默期间有 {missedCount} 条待办提醒",
+                CatchUpReason.SimultaneousDue => $"有 {missedCount} 条待办已到提醒时间",
                 _ => $"应用未运行期间错过了 {missedCount} 条待办提醒"
             };
-            string preview = topTitles.Count == 0
+            bool hideTitle = _settings.PrivacyHideToastTitle;
+            string preview = hideTitle || topTitles.Count == 0
                 ? "请打开应用查看并处理。"
                 : ToastTextHelper.SanitizeXmlText(
                     string.Join("、", topTitles.Take(4)) + (missedCount > 4 ? $" 等 {missedCount} 项" : string.Empty));
@@ -321,7 +352,9 @@ public sealed class NotificationService : INotificationSink, IDisposable
             }
 
             string safeTitle = ToastTextHelper.SanitizeXmlText(title);
-            string safeBody = ToastTextHelper.TruncatePreview(body, maxTextElements: 100) ?? string.Empty;
+            string safeBody = _settings.PrivacyHideToastTitle
+                ? "操作已完成，打开应用查看详情。"
+                : ToastTextHelper.TruncatePreview(body, maxTextElements: 100) ?? string.Empty;
             string escapedTitle = SecurityElement.Escape(safeTitle) ?? safeTitle;
             string escapedBody = SecurityElement.Escape(safeBody) ?? safeBody;
 
@@ -389,9 +422,10 @@ public sealed class NotificationService : INotificationSink, IDisposable
             if (count > 0)
             {
                 title = $"待办每日汇总 · 有 {count} 项未确认/错过提醒";
-                preview = topTitles.Count == 0
+                preview = _settings.PrivacyHideToastTitle || topTitles.Count == 0
                     ? "请打开应用查看并处理未确认或错过的待办。"
-                    : string.Join("、", topTitles.Take(4)) + (count > 4 ? $" 等 {count} 项" : string.Empty);
+                    : ToastTextHelper.SanitizeXmlText(
+                        string.Join("、", topTitles.Take(4)) + (count > 4 ? $" 等 {count} 项" : string.Empty));
             }
             else
             {
@@ -450,8 +484,10 @@ public sealed class NotificationService : INotificationSink, IDisposable
 
             int clampedMinutes = Math.Max(1, timerMinutes);
             DateTimeOffset dueLocal = DateTimeOffset.FromUnixTimeMilliseconds(dueAtMs).ToLocalTime();
-            string title = $"已开始计时 · {taskTitle}";
-            string body = $"时长 {clampedMinutes} 分钟 · 将于 {dueLocal:HH:mm:ss} 提醒";
+            string title = _settings.PrivacyHideToastTitle
+                ? "已开始计时"
+                : ToastTextHelper.SanitizeXmlText($"已开始计时 · {taskTitle}");
+            string body = ToastTextHelper.SanitizeXmlText($"时长 {clampedMinutes} 分钟 · 将于 {dueLocal:HH:mm:ss} 提醒");
 
             string xmlPayload = BuildQuickTimerStartedToastXml(title, body);
             var xmlDoc = new XmlDocument();
@@ -490,6 +526,8 @@ public sealed class NotificationService : INotificationSink, IDisposable
         {
             return;
         }
+
+        CancelAlarmRingTimer(occurrenceId);
 
         try
         {
@@ -624,6 +662,7 @@ public sealed class NotificationService : INotificationSink, IDisposable
         // before ReminderOrchestratorService binds its handler are queued and replayed instead of dropped.
         if (action.StartsWith("occ_", StringComparison.OrdinalIgnoreCase))
         {
+            CancelAlarmRingTimer(reminderId);
             string normalizedAction = action.ToLowerInvariant();
             (_, bool shouldShowMain, _) = await _activationCoordinator.DispatchOrEnqueueAsync(
                 normalizedAction,
@@ -997,8 +1036,100 @@ public sealed class NotificationService : INotificationSink, IDisposable
         return result;
     }
 
+    private void ScheduleAlarmRingTimeout(string occurrenceId, string silentFollowUpXml, TimeSpan duration)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        CancelAlarmRingTimer(occurrenceId);
+        if (!_alarmRingTimers.TryAdd(occurrenceId, cts))
+        {
+            cts.Dispose();
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(duration, cts.Token).ConfigureAwait(false);
+                if (_disposed || cts.IsCancellationRequested || _notifier is null || !IsRegistered)
+                {
+                    return;
+                }
+
+                // Replace the looping alarm banner with a silent Action Center entry so ringing stops
+                // cleanly after AlarmRingDurationSeconds while preserving the actionable reminder card.
+                var xmlDoc = new XmlDocument();
+                xmlDoc.LoadXml(silentFollowUpXml);
+                var silentToast = new ToastNotification(xmlDoc)
+                {
+                    Tag = ToOccurrenceToastTag(occurrenceId),
+                    Group = OccurrenceGroup,
+                    SuppressPopup = true
+                };
+                silentToast.Activated += OnToastObjectActivated;
+                silentToast.Failed += OnToastFailed;
+                _notifier.Show(silentToast);
+
+                await LogEventAsync(
+                    category: "notification",
+                    action: "alarm_ring_timeout_silenced",
+                    summary: $"强提醒响铃已达 {(int)duration.TotalSeconds} 秒上限，已自动静音并保留操作中心卡片",
+                    reminderId: occurrenceId).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // User interacted with or dismissed the alarm before timeout.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Failed to silence looping alarm toast for {OccurrenceId}.", occurrenceId);
+            }
+            finally
+            {
+                if (_alarmRingTimers.TryGetValue(occurrenceId, out CancellationTokenSource? current) &&
+                    ReferenceEquals(current, cts))
+                {
+                    _alarmRingTimers.TryRemove(occurrenceId, out _);
+                }
+
+                cts.Dispose();
+            }
+        });
+    }
+
+    private void CancelAlarmRingTimer(string occurrenceId)
+    {
+        if (string.IsNullOrWhiteSpace(occurrenceId))
+        {
+            return;
+        }
+
+        if (_alarmRingTimers.TryRemove(occurrenceId, out CancellationTokenSource? cts))
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch
+            {
+                // Already disposed/canceled.
+            }
+        }
+    }
+
     public void Dispose()
     {
+        _disposed = true;
+        foreach (string key in _alarmRingTimers.Keys.ToList())
+        {
+            CancelAlarmRingTimer(key);
+        }
+
         _scheduler.ReminderDue -= OnReminderDue;
         _comActivator.Dispose();
     }

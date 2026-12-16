@@ -68,7 +68,7 @@ public sealed class M2CoreRegressionTests : IDisposable
         string dbPath = Path.Combine(workDir, "todoassistant.db");
         File.Copy(fixturePath, dbPath);
 
-        // Compute pre-migration canonical sync digest directly from v1 DB (readonly).
+        // P2-20: Compute pre-migration canonical sync digest directly from the UN-MIGRATED v1 SQLite file (read-only).
         string preDigest;
         {
             var roConnStr = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly }.ToString();
@@ -77,6 +77,8 @@ public sealed class M2CoreRegressionTests : IDisposable
             await using var verCmd = conn.CreateCommand();
             verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
             Assert.Equal("1", Convert.ToString(await verCmd.ExecuteScalarAsync()));
+
+            preDigest = await ComputeRawCanonicalDigestAsync(conn);
         }
 
         // Open v1 via AppDatabase -> should backup, migrate v1 -> v5 cleanly.
@@ -103,23 +105,78 @@ public sealed class M2CoreRegressionTests : IDisposable
         });
         Assert.Equal(2L, autoVacuum);
 
-        // Compare migrated sync digest against original un-migrated v1 backup digest.
+        // Compare migrated sync digest against original UN-MIGRATED v1 digest AND verify backup copy stayed untouched at v1.
         var repoMigrated = new TodoRepository(db, new HlcClock(UuidV7Generator.Shared.NextString()));
         var (_, migratedDigest, _) = await repoMigrated.ExportChangesSinceAsync(0, full: true);
 
-        // Open backup copy using another AppDatabase? No, compute digest on a second copy directly via read-only SQLite vs migrated repo.
-        string verifyDir = Path.Combine(_tempDir, "migrate-v1-verify");
-        Directory.CreateDirectory(verifyDir);
-        string verifyCopy = Path.Combine(verifyDir, "copy.db");
-        File.Copy(db.LastPreMigrationBackupPath!, verifyCopy);
-        var dbCopy = new AppDatabase(verifyCopy, protector);
-        await dbCopy.InitializeAsync();
-        var repoCopy = new TodoRepository(dbCopy, new HlcClock(UuidV7Generator.Shared.NextString()));
-        var (_, backupDigest, _) = await repoCopy.ExportChangesSinceAsync(0, full: true);
+        string backupDigest;
+        {
+            var backupConnStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = db.LastPreMigrationBackupPath!,
+                Mode = SqliteOpenMode.ReadOnly
+            }.ToString();
+            await using var backupConn = new SqliteConnection(backupConnStr);
+            await backupConn.OpenAsync();
+            await using var verCmd = backupConn.CreateCommand();
+            verCmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version';";
+            Assert.Equal("1", Convert.ToString(await verCmd.ExecuteScalarAsync()));
+            backupDigest = await ComputeRawCanonicalDigestAsync(backupConn);
+        }
 
-        preDigest = backupDigest;
         Assert.Equal(preDigest, migratedDigest);
+        Assert.Equal(preDigest, backupDigest);
         Assert.Equal(64, migratedDigest.Length);
+    }
+
+    private static async Task<string> ComputeRawCanonicalDigestAsync(SqliteConnection conn)
+    {
+        var tasks = new List<DigestTaskEntry>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, hlc, deleted FROM tasks;";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                tasks.Add(new DigestTaskEntry(r.GetString(0), r.GetString(1), r.GetInt64(2) != 0));
+        }
+
+        var occurrences = new List<DigestOccurrenceEntry>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, hlc, deleted FROM occurrences;";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                occurrences.Add(new DigestOccurrenceEntry(r.GetString(0), r.GetString(1), r.GetInt64(2) != 0));
+        }
+
+        var tags = new List<DigestTagEntry>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, hlc, deleted FROM tags;";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                tags.Add(new DigestTagEntry(r.GetString(0), r.GetString(1), r.GetInt64(2) != 0));
+        }
+
+        var taskTags = new List<DigestTaskTagEntry>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT task_id, tag_id, hlc, deleted FROM task_tags;";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                taskTags.Add(new DigestTaskTagEntry(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3) != 0));
+        }
+
+        var actionLogs = new List<DigestActionLogEntry>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id FROM action_logs;";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                actionLogs.Add(new DigestActionLogEntry(r.GetString(0)));
+        }
+
+        return SyncMergeEngine.ComputeCanonicalDigest(tasks, occurrences, tags, taskTags, actionLogs);
     }
 
     [Fact]

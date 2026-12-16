@@ -430,14 +430,16 @@ public sealed class OnboardingDialog : ContentDialog
         // 3) Focus Assist / DND explanation
         var focusNote = new Border
         {
-            Background = ThemeResourceLookup.GetBrush(this, "InfoSoftBgBrush"),
+            Background = ThemeResourceLookup.GetBrush(this, "AccentSoftBgBrush"),
+            BorderBrush = ThemeResourceLookup.GetBrush(this, "AccentSoftBorderBrush"),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12, 10, 12, 10),
             Child = new TextBlock
             {
                 Text = "提示：Windows「勿扰模式 / 专注助手」开启时会折叠普通通知。如需不错过重要提醒，可在系统通知设置中将「待办助手」加入优先通知列表。",
                 Style = Application.Current.Resources["CaptionTextStyle"] as Style,
-                Foreground = ThemeResourceLookup.GetBrush(this, "InfoSoftFgBrush"),
+                Foreground = ThemeResourceLookup.GetBrush(this, "AccentSoftFgBrush"),
                 TextWrapping = TextWrapping.Wrap
             }
         };

@@ -181,6 +181,15 @@ public sealed class AiAssistantService : IDisposable
         return _executor.ExecuteAsync(operations, config, cancellationToken: cancellationToken);
     }
 
+    public Task<TaskItem?> ResolveTargetTaskAsync(
+        string? taskId,
+        string? titleHint,
+        bool includeArchived = true,
+        CancellationToken cancellationToken = default)
+    {
+        return _executor.ResolveTaskAsync(taskId, titleHint, includeArchived, cancellationToken);
+    }
+
     public Task<IReadOnlyList<AiQueryMatch>> ExecuteQueryAsync(
         AiOperation queryOp,
         CancellationToken cancellationToken = default)

@@ -208,11 +208,11 @@
                                         Tag="{x:Bind}"
                                         HorizontalAlignment="Stretch"
                                         Style="{StaticResource IosChipButtonStyle}"
-                                        AutomationProperties.Name="{x:Bind RunningTimerLabel}"
+                                        AutomationProperties.Name="{x:Bind RunningTimerLabel, Mode=OneWay}"
                                         Click="StartTemplate_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                                             <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource AccentPrimaryBrush}" />
-                                            <TextBlock Text="{x:Bind RunningTimerLabel}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{x:Bind RunningTimerLabel, Mode=OneWay}" FontWeight="SemiBold" />
                                         </StackPanel>
                                     </Button>
                                 </Grid>
@@ -247,11 +247,13 @@
                             Click="AddAllStarters_Click" />
                     </Grid>
 
-                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.AvailableStarters}">
-                        <ItemsRepeater.Layout>
-                            <StackLayout Orientation="Horizontal" Spacing="8" />
-                        </ItemsRepeater.Layout>
-                        <ItemsRepeater.ItemTemplate>
+                    <ItemsControl ItemsSource="{x:Bind ViewModel.AvailableStarters}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:StarterTemplateSpec">
                                 <Button
                                     Tag="{x:Bind}"
@@ -264,8 +266,8 @@
                                     </StackPanel>
                                 </Button>
                             </DataTemplate>
-                        </ItemsRepeater.ItemTemplate>
-                    </ItemsRepeater>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
         </StackPanel>

@@ -10,6 +10,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.System;
 
@@ -381,13 +382,10 @@ public sealed class TagManagerDialog : ContentDialog
             confirmText: "删除标签",
             onConfirmedAsync: async () =>
             {
-                IReadOnlyList<string> linkedTasks = await _repository.GetTaskIdsForTagAsync(summary.Tag.Id);
-                await _repository.SoftDeleteTagAsync(summary.Tag.Id);
+                TagDeleteUndoToken? undoToken = await _repository.SoftDeleteTagWithUndoAsync(summary.Tag.Id);
                 WasMutated = true;
                 await LoadTagsAsync();
-                MainWindow.ShowUndoBanner(
-                    $"已删除标签「{summary.Tag.Name}」",
-                    async () => await _repository.RestoreDeletedTagAsync(summary.Tag.Id, linkedTasks));
+                MainWindow.ShowUndoBanner($"已删除标签「{summary.Tag.Name}」", undoToken);
             });
     }
 

@@ -80,16 +80,23 @@ public static class ConfirmFlyoutHelper
         };
         cancelBtn.Click += (_, _) => flyout.Hide();
 
+        Brush dangerBg = ThemeResourceLookup.GetBrush(anchor, "DangerPrimaryBrush");
+        Brush dangerHoverBg = ThemeResourceLookup.GetBrush(anchor, "DangerSoftFgBrush");
+        Brush onDangerFg = ThemeResourceLookup.GetBrush(anchor, "TextOnAccentFillColorPrimaryBrush");
         var confirmBtn = new Button
         {
             Content = confirmText,
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(14, 5, 14, 5),
-            Background = ThemeResourceLookup.GetBrush(anchor, "DangerPrimaryBrush"),
-            Foreground = ThemeResourceLookup.GetBrush(anchor, "TextOnAccentFillColorPrimaryBrush"),
+            Background = dangerBg,
+            Foreground = onDangerFg,
             BorderThickness = new Thickness(0),
             FontWeight = FontWeights.SemiBold
         };
+        confirmBtn.Resources["ButtonBackgroundPointerOver"] = dangerHoverBg;
+        confirmBtn.Resources["ButtonBackgroundPressed"] = dangerHoverBg;
+        confirmBtn.Resources["ButtonForegroundPointerOver"] = onDangerFg;
+        confirmBtn.Resources["ButtonForegroundPressed"] = onDangerFg;
         confirmBtn.Click += (_, _) =>
         {
             flyout.Hide();

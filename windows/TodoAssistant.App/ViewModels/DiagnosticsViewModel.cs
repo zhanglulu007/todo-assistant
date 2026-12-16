@@ -236,7 +236,16 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         }
 
         // 3. startup-trace.log & crash logs (explicitly whitelisted .log files only)
-        foreach (string logFileName in new[] { "startup-trace.log", "startup-error.log", "unhandled-error.log", "navigation-error.log" })
+        foreach (string logFileName in new[]
+                 {
+                     "startup-trace.log",
+                     "startup-error.log",
+                     "unhandled-error.log",
+                     "navigation-error.log",
+                     "ui-errors.log",
+                     "appdomain-unhandled.log",
+                     "unobserved-task.log"
+                 })
         {
             string fullPath = Path.Combine(dataDir, logFileName);
             if (File.Exists(fullPath))
@@ -291,6 +300,14 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             {
                 StripUrlQueryOnProperty(obj, "llmBaseUrl");
                 StripUrlQueryOnProperty(obj, "asrBaseUrl");
+                // P1-12: Redact localhost ICS bearer token so diagnostic ZIPs never leak calendar subscription credentials.
+                if (obj["calendarSubscriptionToken"] is JsonValue tokVal &&
+                    tokVal.TryGetValue(out string? tokStr) &&
+                    !string.IsNullOrWhiteSpace(tokStr))
+                {
+                    obj["calendarSubscriptionToken"] = "<redacted>";
+                }
+
                 return obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             }
         }

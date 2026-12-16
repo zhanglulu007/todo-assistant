@@ -18,7 +18,8 @@ public sealed class RollingFileLoggerProvider : ILoggerProvider
     private readonly Lock _fileLock = new();
     private readonly ConcurrentDictionary<string, RollingFileLogger> _loggers = new(StringComparer.Ordinal);
     private volatile int _minLevel = (int)LogLevel.Information;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private string _lastDateStamp = string.Empty;
 
     public string LogsDirectory => _logsDirectory;
 
@@ -94,19 +95,27 @@ public sealed class RollingFileLoggerProvider : ILoggerProvider
             try
             {
                 Directory.CreateDirectory(_logsDirectory);
-                string dateStamp = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                DateTime nowLocal = DateTime.Now;
+                string dateStamp = nowLocal.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
                 string path = Path.Combine(_logsDirectory, $"app-{dateStamp}.log");
+                bool dateChanged = !string.Equals(_lastDateStamp, dateStamp, StringComparison.Ordinal);
 
                 if (File.Exists(path) && new FileInfo(path).Length >= MaxFileSizeBytes)
                 {
                     string rolled = Path.Combine(
                         _logsDirectory,
-                        $"app-{dateStamp}-{DateTime.Now:HHmmss}.log");
+                        $"app-{dateStamp}-{nowLocal.ToString("HHmmss", CultureInfo.InvariantCulture)}.log");
                     File.Move(path, rolled, overwrite: true);
                     PruneOldFilesUnsafe();
                 }
 
                 File.AppendAllText(path, line, Encoding.UTF8);
+
+                if (dateChanged)
+                {
+                    _lastDateStamp = dateStamp;
+                    PruneOldFilesUnsafe();
+                }
             }
             catch
             {

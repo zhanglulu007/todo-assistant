@@ -146,12 +146,12 @@
                                         <TextBlock
                                             Text="{x:Bind FallbackReason}"
                                             Style="{StaticResource CaptionTextStyle}"
-                                            Foreground="{ThemeResource WarningPrimaryBrush}"
+                                            Foreground="{ThemeResource WarningSoftFgBrush}"
                                             Visibility="{x:Bind HasFallback}" />
                                         <TextBlock
                                             Text="{x:Bind OutcomesSummary}"
                                             Style="{StaticResource CaptionTextStyle}"
-                                            Foreground="{ThemeResource SuccessPrimaryBrush}"
+                                            Foreground="{ThemeResource SuccessSoftFgBrush}"
                                             TextWrapping="Wrap"
                                             Visibility="{x:Bind HasOutcomes}" />
                                     </StackPanel>
@@ -269,10 +269,14 @@
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="vm:AiQueryMatchDisplayItem">
                                     <Border
+                                        Background="Transparent"
                                         Padding="16,12"
                                         BorderBrush="{ThemeResource SubtleDividerBrush}"
                                         BorderThickness="0,0,0,1"
                                         Tag="{x:Bind}"
+                                        Loaded="QueryMatchRow_Loaded"
+                                        PointerEntered="QueryMatchRow_PointerEntered"
+                                        PointerExited="QueryMatchRow_PointerExited"
                                         Tapped="QueryMatchRow_Tapped">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
@@ -315,7 +319,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Text="语音转文字未能完成（已保留录音 60 秒）" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                            <TextBlock Text="语音转文字未能完成（已保留录音 60 秒）" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" Foreground="{ThemeResource WarningSoftFgBrush}" />
                             <TextBlock Text="{x:Bind ViewModel.VoiceErrorHint, Mode=OneWay}" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

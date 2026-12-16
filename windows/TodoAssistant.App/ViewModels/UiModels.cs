@@ -1,6 +1,7 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Presentation;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Presentation;
 using Windows.UI;
@@ -52,6 +53,7 @@ public sealed class OccurrenceDisplayItem
     public OccurrenceWithTask Source { get; }
     public Occurrence Occurrence => Source.Occurrence;
     public TaskItem Task => Source.Task;
+    public PresentationModel Presentation { get; }
 
     public string OccurrenceId => Occurrence.Id;
     public IReadOnlyList<string> AllOccurrenceIds { get; }
@@ -80,20 +82,17 @@ public sealed class OccurrenceDisplayItem
     public bool ShowTriggerBadge => Task.TriggerType != TriggerType.Once && Task.TriggerType != TriggerType.Inbox;
 
     public string TimeSummaryText { get; }
+    public string TimeSummaryTone => Presentation.Accent.ToToneString();
     public string AckBadgeText => Task.AckMode == AckMode.Notify ? string.Empty : Task.AckMode.ToDisplayName();
     public bool HasAckBadge => Task.AckMode != AckMode.Notify;
     public string AckTone => Task.AckMode == AckMode.Alarm ? "Danger" : Task.AckMode == AckMode.Confirm ? "Warning" : "Neutral";
 
     public string StatusBadgeText { get; }
     public bool HasStatusBadge => !string.IsNullOrEmpty(StatusBadgeText);
-    public string StatusTone => IsOverdueItem || IsMissed ? "Danger" : (IsSnoozed || IsFired ? "Warning" : "Neutral");
+    public string StatusTone => IsMergedRecurring ? "Danger" : Presentation.Accent.ToToneString();
 
-    public string CheckRingTone =>
-        IsOverdueItem || IsMissed
-            ? "Danger"
-            : Task.AckMode == AckMode.Alarm
-                ? "Warning"
-                : "Accent";
+    // E-02a / V2-16: Unified cross-surface indicator ring color derived directly from ReminderPresentation.
+    public string CheckRingTone => Presentation.IndicatorAccent.ToToneString();
 
     public IReadOnlyList<SubtaskItem> Subtasks { get; }
     public IReadOnlyList<SubtaskRowItem> SubtaskRows { get; }
@@ -112,80 +111,57 @@ public sealed class OccurrenceDisplayItem
         DateTimeOffset? nowLocal = null)
     {
         Source = source;
-        IsOverdueItem = isOverdue;
+        DateTimeOffset now = nowLocal ?? DateTimeOffset.Now;
+        long nowMs = now.ToUnixTimeMilliseconds();
+        string localTzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        Presentation = ReminderPresentation.Of(
+            source.Occurrence,
+            source.Task,
+            nowMs,
+            TimeZoneInfo.Local,
+            timezoneId: localTzId);
+
+        IsOverdueItem = isOverdue || Presentation.Kind is PresentationKind.Overdue or PresentationKind.PastDueToday or PresentationKind.Missed or PresentationKind.TimerOvertime;
         AllOccurrenceIds = mergedOccurrenceIds is { Count: > 0 } ? mergedOccurrenceIds : [source.Occurrence.Id];
         Subtasks = source.Task.GetSubtasks();
         SubtaskRows = Subtasks.Select(s => new SubtaskRowItem(source.Task.Id, s.Id, s.Title, s.Done)).ToArray();
         TagBadges = source.Tags.Select(TagBadgeItem.FromTag).ToArray();
-        TimeSummaryText = BuildTimeSummary(source.Occurrence, source.Task, isOverdue, nowLocal);
-        StatusBadgeText = BuildStatusBadge(source.Occurrence, source.Task, AllOccurrenceIds.Count);
+        TimeSummaryText = BuildTimeSummary(source.Occurrence, source.Task, Presentation, nowMs);
+        StatusBadgeText = BuildStatusBadge(source.Occurrence, source.Task, Presentation, AllOccurrenceIds.Count);
     }
 
-    private static string BuildTimeSummary(Occurrence occ, TaskItem task, bool isOverdue, DateTimeOffset? nowLocal)
+    private static string BuildTimeSummary(Occurrence occ, TaskItem task, PresentationModel model, long nowMs)
     {
         if (task.TriggerType == TriggerType.Inbox || !occ.ScheduledAtMs.HasValue)
         {
-            return "未设提醒时间";
+            return model.Subtitle;
         }
 
-        DateTimeOffset now = nowLocal ?? DateTimeOffset.Now;
-        long nowMs = now.ToUnixTimeMilliseconds();
-
-        if (occ.State == OccurrenceState.Done && occ.CompletedAtMs.HasValue)
+        // For UPCOMING, TaskRow displays AckMode as a separate badge, so avoid duplicating " · 需确认/强提醒".
+        if (model.Kind == PresentationKind.Upcoming)
         {
-            return $"完成于 {RelativeTimeFormatter.FormatClockTime(occ.CompletedAtMs.Value)}";
+            long effMs = occ.SnoozeUntilMs ?? occ.ScheduledAtMs.Value;
+            return ReminderPresentation.FormatRelativeOrShortTime(effMs, nowMs, TimeZoneInfo.Local);
         }
 
-        if (occ.State == OccurrenceState.Skipped)
-        {
-            return $"{RelativeTimeFormatter.FormatRelativeDateTime(occ.ScheduledAtMs.Value, now)} · 已跳过";
-        }
-
-        if (occ.State == OccurrenceState.Snoozed && occ.SnoozeUntilMs.HasValue)
-        {
-            return $"{RelativeTimeFormatter.FormatRelativeDateTime(occ.SnoozeUntilMs.Value, now)}（已推迟）";
-        }
-
-        long effectiveMs = occ.SnoozeUntilMs ?? occ.ScheduledAtMs.Value;
-        if (isOverdue && effectiveMs < nowMs)
-        {
-            return RelativeTimeFormatter.FormatOverdueDuration(effectiveMs, nowMs);
-        }
-
-        return RelativeTimeFormatter.FormatRelativeDateTime(effectiveMs, now);
+        return model.Subtitle;
     }
 
-    private static string BuildStatusBadge(Occurrence occ, TaskItem task, int mergedCount)
+    private static string BuildStatusBadge(Occurrence occ, TaskItem task, PresentationModel model, int mergedCount)
     {
         if (mergedCount > 1)
         {
             return $"已错过 {mergedCount} 次";
         }
 
-        if (occ.State == OccurrenceState.Missed)
+        return model.Kind switch
         {
-            return ActionCopyCatalog.MissedStateLabel;
-        }
-
-        if (occ.State == OccurrenceState.Snoozed)
-        {
-            return "已推迟";
-        }
-
-        if (occ.State == OccurrenceState.Fired && task.AckMode is AckMode.Confirm or AckMode.Alarm)
-        {
-            NagPolicy policy = task.GetNagPolicy();
-            return policy.MaxCount > 0
-                ? $"第 {occ.NagCount}/{policy.MaxCount} 次提醒"
-                : $"第 {occ.NagCount} 次提醒";
-        }
-
-        if (occ.State == OccurrenceState.Fired)
-        {
-            return "已提醒";
-        }
-
-        return string.Empty;
+            PresentationKind.Missed => ActionCopyCatalog.MissedStateLabel,
+            PresentationKind.Snoozed => "已推迟",
+            PresentationKind.AlarmRinging or PresentationKind.Nagging => ReminderPresentation.FormatNagCountSummary(occ, task),
+            PresentationKind.Delivered => "已提醒",
+            _ => string.Empty
+        };
     }
 }
 
@@ -243,34 +219,38 @@ public sealed partial class ActiveTimerDisplayItem : ObservableObject
 
     public void UpdateTick(long nowMs)
     {
+        PresentationModel model = ReminderPresentation.Of(
+            Source.Occurrence,
+            Source.Task,
+            nowMs,
+            TimeZoneInfo.Local,
+            timezoneId: TimeZoneHelper.GetDefaultIanaTimeZoneId());
+
         long remainingMs = _targetMs - nowMs;
-        if (remainingMs <= 0)
+        StatusTone = model.Accent.ToToneString();
+
+        if (model.Kind == PresentationKind.TimerOvertime || remainingMs <= 0)
         {
             IsOverdue = true;
-            StatusTone = "Danger";
-            long overdueSec = Math.Abs(remainingMs) / 1000;
-            RemainingText = $"+{RelativeTimeFormatter.FormatTimerSeconds(overdueSec)}";
+            RemainingText = $"+{ReminderPresentation.FormatClockDuration(Math.Max(0L, -remainingMs))}";
             ProgressPercent = 100;
             StatusText = Source.Occurrence.NagCount > 0
-                ? $"已超时 · 第 {Source.Occurrence.NagCount} 次提醒"
-                : "计时已超时";
+                ? $"已到点 · {ReminderPresentation.FormatNagCountSummary(Source.Occurrence, Source.Task)}"
+                : model.Subtitle;
         }
         else
         {
             IsOverdue = false;
-            StatusTone = "Warning";
             long remSec = (remainingMs + 999) / 1000;
             RemainingText = RelativeTimeFormatter.FormatTimerSeconds(remSec);
-            long effectiveTotalMs = Math.Max(_totalDurationMs, remainingMs);
-            ProgressPercent = effectiveTotalMs > 0
-                ? Math.Clamp(remainingMs * 100.0 / effectiveTotalMs, 3.0, 100.0)
-                : 100.0;
+            float elapsedProgress = model.Progress ?? 0f;
+            ProgressPercent = Math.Clamp((1.0 - elapsedProgress) * 100.0, 3.0, 100.0);
             StatusText = Source.Occurrence.State == OccurrenceState.Snoozed ? "已延长" : "倒计时中";
         }
     }
 }
 
-public sealed class TaskListDisplayItem
+public sealed partial class TaskListDisplayItem : ObservableObject
 {
     public TaskWithTags Source { get; }
     public TaskItem Task => Source.Task;
@@ -284,8 +264,18 @@ public sealed class TaskListDisplayItem
     public bool IsTimer => Task.TriggerType == TriggerType.Timer;
     public bool CanStartTimer => IsTimer && !IsArchived;
     public bool CanQuickCheck => !IsArchived && !IsTimer && NextOccurrence is not null;
-    public bool IsRunningTimer { get; }
-    public string RunningTimerLabel { get; }
+    public bool IsRunningTimer { get; private set; }
+
+    [ObservableProperty]
+    public partial string RunningTimerLabel { get; set; }
+
+    public void UpdateRunningRemaining(bool isRunning, string? remainingText)
+    {
+        IsRunningTimer = isRunning;
+        RunningTimerLabel = isRunning && !string.IsNullOrWhiteSpace(remainingText)
+            ? $"运行中 · {remainingText}"
+            : isRunning ? "运行中" : "开始计时";
+    }
 
     public string ArchiveActionLabel => IsArchived ? "恢复" : "归档";
     public double CardOpacity => IsArchived ? 0.62 : 1.0;
@@ -301,11 +291,16 @@ public sealed class TaskListDisplayItem
     public bool HasNextOccurrence => !string.IsNullOrEmpty(NextOccurrenceText);
     public bool IsNextOverdue { get; }
 
+    public PresentationModel? NextPresentation { get; }
+
     public string AckBadgeText => Task.AckMode == AckMode.Notify ? string.Empty : Task.AckMode.ToDisplayName();
     public bool HasAckBadge => Task.AckMode != AckMode.Notify;
     public string AckTone => Task.AckMode == AckMode.Alarm ? "Danger" : Task.AckMode == AckMode.Confirm ? "Warning" : "Neutral";
 
-    public string CheckRingTone => IsNextOverdue ? "Danger" : Task.AckMode == AckMode.Alarm ? "Warning" : "Accent";
+    // E-02a / V2-16: Use ReminderPresentation.IndicatorAccent when an active occurrence exists.
+    public string CheckRingTone => NextPresentation is not null
+        ? NextPresentation.IndicatorAccent.ToToneString()
+        : Task.AckMode == AckMode.Alarm ? "Danger" : "Accent";
 
     public string SubtaskProgressText { get; }
     public bool HasSubtasks => !string.IsNullOrEmpty(SubtaskProgressText);
@@ -342,21 +337,31 @@ public sealed class TaskListDisplayItem
         DateTimeOffset now = nowLocal ?? DateTimeOffset.Now;
         long nowMs = now.ToUnixTimeMilliseconds();
 
-        // N-49: Next fire time MUST consider SnoozeUntilMs and label "(已推迟)" when snoozed.
+        // E-02a / N-49: Derive next occurrence status & summary from ReminderPresentation.
         Occurrence? next = source.NextActiveOccurrence;
         if (next is not null)
         {
-            bool snoozed = next.State == OccurrenceState.Snoozed && next.SnoozeUntilMs.HasValue;
-            long? effectiveMs = snoozed ? next.SnoozeUntilMs : next.ScheduledAtMs;
-            if (effectiveMs.HasValue)
+            string localTzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+            NextPresentation = ReminderPresentation.Of(
+                next,
+                source.Task,
+                nowMs,
+                TimeZoneInfo.Local,
+                timezoneId: localTzId);
+
+            IsNextOverdue = NextPresentation.NeedsAttention ||
+                            NextPresentation.Kind is PresentationKind.Overdue or PresentationKind.PastDueToday or PresentationKind.Missed or PresentationKind.TimerOvertime;
+
+            if (NextPresentation.Kind == PresentationKind.Upcoming)
             {
-                IsNextOverdue = effectiveMs.Value < nowMs && next.State is OccurrenceState.Pending or OccurrenceState.Fired or OccurrenceState.Missed;
-                string rel = RelativeTimeFormatter.FormatRelativeDateTime(effectiveMs.Value, now);
-                NextOccurrenceText = snoozed ? $"{rel}（已推迟）" : rel;
+                long? effMs = next.SnoozeUntilMs ?? next.ScheduledAtMs;
+                NextOccurrenceText = effMs.HasValue
+                    ? ReminderPresentation.FormatRelativeOrShortTime(effMs.Value, nowMs, TimeZoneInfo.Local)
+                    : string.Empty;
             }
             else
             {
-                NextOccurrenceText = string.Empty;
+                NextOccurrenceText = NextPresentation.Subtitle;
             }
         }
         else

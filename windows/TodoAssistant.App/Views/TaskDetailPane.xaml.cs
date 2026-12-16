@@ -15,6 +15,7 @@ using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.System;
 using Windows.UI.Text;
@@ -43,6 +44,7 @@ public sealed partial class TaskDetailPane : UserControl
     private IReadOnlyList<TagItem> _tags = [];
     private ActiveTimerDisplayItem? _runningTimerItem;
     private bool _isEditingNotes;
+    private long _lastNotesBlurCommitTicks;
     private bool _isHostedInDialog;
     private bool _suppressInlineSave;
 
@@ -55,8 +57,10 @@ public sealed partial class TaskDetailPane : UserControl
         set
         {
             _isHostedInDialog = value;
+            HeaderTitleBlock.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             ClosePaneButton.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             PaneSurface.BorderThickness = value ? new Thickness(0) : new Thickness(1, 0, 0, 0);
+            HeaderBar.Padding = value ? new Thickness(0, 0, 0, 8) : new Thickness(20, 14, 16, 12);
         }
     }
 
@@ -730,6 +734,12 @@ public sealed partial class TaskDetailPane : UserControl
         {
             CommitInlineNotesAndExit();
         }
+        else if (Environment.TickCount64 - _lastNotesBlurCommitTicks < 300)
+        {
+            // Clicking "完成" fires NotesEditBox.LostFocus right before Button.Click;
+            // do not immediately bounce back into edit mode.
+            _lastNotesBlurCommitTicks = 0;
+        }
         else
         {
             EnterNotesEditMode();
@@ -748,6 +758,7 @@ public sealed partial class TaskDetailPane : UserControl
     {
         if (_task is null) return;
         _isEditingNotes = true;
+        _lastNotesBlurCommitTicks = 0;
         NotesEditBox.Text = _task.Notes;
         NotesDisplayBorder.Visibility = Visibility.Collapsed;
         NotesEditBox.Visibility = Visibility.Visible;
@@ -760,6 +771,7 @@ public sealed partial class TaskDetailPane : UserControl
     {
         if (_isEditingNotes)
         {
+            _lastNotesBlurCommitTicks = Environment.TickCount64;
             CommitInlineNotesAndExit();
         }
     }
@@ -856,7 +868,7 @@ public sealed partial class TaskDetailPane : UserControl
             OccurrenceActionResult res = await _repository.MarkDoneAsync(occId);
             MainWindow.ShowUndoBanner(
                 ActionCopyCatalog.FormatCompleted(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-                async () => await _repository.ReopenOccurrenceAsync(occId, isUndo: true));
+                res.UndoToken);
             await LoadTaskAsync(taskId, occId);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "完成任务");
@@ -912,7 +924,7 @@ public sealed partial class TaskDetailPane : UserControl
             OccurrenceActionResult res = await _repository.MarkSkippedAsync(occId);
             MainWindow.ShowUndoBanner(
                 ActionCopyCatalog.FormatSkipped(title, res.NextIntervalOccurrence?.ScheduledAtMs),
-                async () => await _repository.ReopenOccurrenceAsync(occId, isUndo: true));
+                res.UndoToken);
             await LoadTaskAsync(taskId, occId);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "跳过任务");
@@ -937,11 +949,8 @@ public sealed partial class TaskDetailPane : UserControl
                 long targetMs = computeTarget();
                 UiSafe.Run(async () =>
                 {
-                    await _repository.SnoozeOccurrenceAsync(prev.Id, targetMs, snoozeMinutes: mins);
-                    MainWindow.ShowUndoBanner(
-                        ActionCopyCatalog.FormatSnoozedTo(targetMs),
-                        async () => await _repository.RestoreSnoozeStateAsync(
-                            prev.Id, prev.State, prev.SnoozeUntilMs, prev.NextFireAtMs, prev.NagCount));
+                    (_, OccurrenceUndoToken? undoToken) = await _repository.SnoozeOccurrenceWithUndoAsync(prev.Id, targetMs, snoozeMinutes: mins);
+                    MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
                     await LoadTaskAsync(taskId, prev.Id);
                     TaskMutated?.Invoke(this, EventArgs.Empty);
                 }, "推迟提醒");
@@ -969,31 +978,8 @@ public sealed partial class TaskDetailPane : UserControl
             Occurrence capturedOcc = _occurrence;
             RescheduleFlyoutHelper.ShowRescheduleFlyout(SnoozeButton, capturedTask, capturedOcc, async (targetMs, alsoUpdateTask) =>
             {
-                OccurrenceState prevState = capturedOcc.State;
-                long? prevSnooze = capturedOcc.SnoozeUntilMs;
-                long? prevNext = capturedOcc.NextFireAtMs;
-                int prevNag = capturedOcc.NagCount;
-                long? prevDue = capturedTask.DueAtMs;
-
-                await _repository.RescheduleOccurrenceAsync(capturedOcc.Id, targetMs, alsoUpdateTask);
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatSnoozedTo(targetMs),
-                    async () =>
-                    {
-                        if (alsoUpdateTask && prevDue.HasValue)
-                        {
-                            TaskItem? cur = await _repository.GetTaskByIdAsync(capturedTask.Id);
-                            if (cur is not null)
-                            {
-                                cur.DueAtMs = prevDue;
-                                await _repository.UpdateTaskAsync(cur, tagIds: null);
-                            }
-                        }
-                        else
-                        {
-                            await _repository.RestoreSnoozeStateAsync(capturedOcc.Id, prevState, prevSnooze, prevNext, prevNag);
-                        }
-                    });
+                UndoToken? undoToken = await _repository.RescheduleOccurrenceWithUndoAsync(capturedOcc.Id, targetMs, alsoUpdateTask);
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatSnoozedTo(targetMs), undoToken);
                 await LoadTaskAsync(capturedTask.Id, alsoUpdateTask ? null : capturedOcc.Id);
                 TaskMutated?.Invoke(this, EventArgs.Empty);
             });
@@ -1029,10 +1015,8 @@ public sealed partial class TaskDetailPane : UserControl
                 string title = _task.Title;
                 UiSafe.Run(async () =>
                 {
-                    await _repository.ScheduleInboxTaskAsync(taskId, capturedMs);
-                    MainWindow.ShowUndoBanner(
-                        ActionCopyCatalog.FormatScheduledInbox(title, capturedMs),
-                        async () => await _repository.RevertTaskToInboxAsync(taskId));
+                    (_, InboxScheduleUndoToken? undoToken) = await _repository.ScheduleInboxTaskWithUndoAsync(taskId, capturedMs);
+                    MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatScheduledInbox(title, capturedMs), undoToken);
                     await LoadTaskAsync(taskId);
                     TaskMutated?.Invoke(this, EventArgs.Empty);
                 }, "安排提醒时间");
@@ -1048,10 +1032,8 @@ public sealed partial class TaskDetailPane : UserControl
             TaskItem capturedTask = _task;
             RescheduleFlyoutHelper.ShowScheduleInboxFlyout(ScheduleInboxButton, capturedTask, async targetMs =>
             {
-                await _repository.ScheduleInboxTaskAsync(capturedTask.Id, targetMs);
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatScheduledInbox(capturedTask.Title, targetMs),
-                    async () => await _repository.RevertTaskToInboxAsync(capturedTask.Id));
+                (_, InboxScheduleUndoToken? undoToken) = await _repository.ScheduleInboxTaskWithUndoAsync(capturedTask.Id, targetMs);
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatScheduledInbox(capturedTask.Title, targetMs), undoToken);
                 await LoadTaskAsync(capturedTask.Id);
                 TaskMutated?.Invoke(this, EventArgs.Empty);
             });
@@ -1071,8 +1053,8 @@ public sealed partial class TaskDetailPane : UserControl
     {
         UiSafe.Run(async () =>
         {
-            await _repository.ExtendOccurrenceMinutesAsync(item.OccurrenceId, minutes);
-            MainWindow.ShowGlobalBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), severity: InfoBarSeverity.Success);
+            (_, OccurrenceUndoToken? undoToken) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(item.OccurrenceId, minutes);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), undoToken);
             await LoadTaskAsync(item.TaskId, item.OccurrenceId);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "延长计时");
@@ -1082,10 +1064,8 @@ public sealed partial class TaskDetailPane : UserControl
     {
         UiSafe.Run(async () =>
         {
-            await _repository.MarkDoneAsync(item.OccurrenceId);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatCompleted(item.Title),
-                async () => await _repository.ReopenOccurrenceAsync(item.OccurrenceId, isUndo: true));
+            OccurrenceActionResult res = await _repository.MarkDoneAsync(item.OccurrenceId);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatCompleted(item.Title), res.UndoToken);
             await LoadTaskAsync(item.TaskId, item.OccurrenceId);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "完成计时");
@@ -1095,14 +1075,15 @@ public sealed partial class TaskDetailPane : UserControl
     {
         UiSafe.Run(async () =>
         {
-            await _repository.MarkSkippedAsync(item.OccurrenceId);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatTimerCancelled(item.Title),
-                async () => await _repository.ReopenOccurrenceAsync(item.OccurrenceId, isUndo: true));
+            OccurrenceActionResult res = await _repository.MarkSkippedAsync(item.OccurrenceId);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatTimerCancelled(item.Title), res.UndoToken);
             await LoadTaskAsync(item.TaskId, item.OccurrenceId);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "取消计时");
     }
+
+    private void ActiveTimerCard_FloatRequested(object? sender, ActiveTimerDisplayItem item) =>
+        App.Services.GetRequiredService<FloatingTimerManager>().ShowForTimer(item);
 
     private void EditRuleButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1124,10 +1105,8 @@ public sealed partial class TaskDetailPane : UserControl
 
         UiSafe.Run(async () =>
         {
-            await _repository.SetTaskArchivedAsync(taskId, nextArchived);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatArchived(title, nextArchived),
-                async () => await _repository.SetTaskArchivedAsync(taskId, !nextArchived));
+            TaskArchiveUndoToken? undoToken = await _repository.SetTaskArchivedWithUndoAsync(taskId, nextArchived);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatArchived(title, nextArchived), undoToken);
             await LoadTaskAsync(taskId, _occurrence?.Id);
             TaskMutated?.Invoke(this, EventArgs.Empty);
         }, "切换归档状态");
@@ -1138,15 +1117,12 @@ public sealed partial class TaskDetailPane : UserControl
         if (_task is null) return;
         string taskId = _task.Id;
         string title = _task.Title;
-        List<string> tagIds = _tags.Select(t => t.Id).ToList();
 
-        // I-10 / I-09a: Single-task deletion is immediately reversible via UndoService (no intrusive confirm dialog).
+        // I-10 / E-02b: Single-task deletion is immediately reversible via snapshot UndoToken.
         UiSafe.Run(async () =>
         {
-            await _repository.SoftDeleteTaskAsync(taskId);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatDeleted(title),
-                async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds));
+            TaskDeleteUndoToken? undoToken = await _repository.SoftDeleteTaskWithUndoAsync(taskId);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatDeleted(title), undoToken);
             ShowEmpty();
             CloseRequested?.Invoke(this, EventArgs.Empty);
             TaskMutated?.Invoke(this, EventArgs.Empty);

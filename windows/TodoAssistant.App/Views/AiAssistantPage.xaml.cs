@@ -118,7 +118,7 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
         if (_aiService.VoiceRecorder.IsRecording)
         {
             StopWaveformVisuals();
-            _aiService.VoiceRecorder.Cancel();
+            _ = _aiService.VoiceRecorder.CancelAsync();
             ViewModel.SetRecordingState(false);
             UpdateVoiceButtonVisualState();
         }
@@ -179,9 +179,16 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
     {
         if (ViewModel.IsRecording)
         {
-            VoiceToggleButton.Background = ThemeResourceLookup.GetBrush(this, "DangerPrimaryBrush");
-            VoiceToggleButton.Foreground = ThemeResourceLookup.GetBrush(this, "TextOnAccentFillColorPrimaryBrush");
+            Brush dangerBg = ThemeResourceLookup.GetBrush(this, "DangerPrimaryBrush");
+            Brush dangerHoverBg = ThemeResourceLookup.GetBrush(this, "DangerSoftFgBrush");
+            Brush onDangerFg = ThemeResourceLookup.GetBrush(this, "TextOnAccentFillColorPrimaryBrush");
+            VoiceToggleButton.Background = dangerBg;
+            VoiceToggleButton.Foreground = onDangerFg;
             VoiceToggleButton.BorderThickness = new Thickness(0);
+            VoiceToggleButton.Resources["ButtonBackgroundPointerOver"] = dangerHoverBg;
+            VoiceToggleButton.Resources["ButtonBackgroundPressed"] = dangerHoverBg;
+            VoiceToggleButton.Resources["ButtonForegroundPointerOver"] = onDangerFg;
+            VoiceToggleButton.Resources["ButtonForegroundPressed"] = onDangerFg;
             VoiceToggleIcon.Glyph = "\uE71A";
         }
         else
@@ -189,6 +196,10 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
             VoiceToggleButton.ClearValue(Control.BackgroundProperty);
             VoiceToggleButton.ClearValue(Control.ForegroundProperty);
             VoiceToggleButton.ClearValue(Control.BorderThicknessProperty);
+            VoiceToggleButton.Resources.Remove("ButtonBackgroundPointerOver");
+            VoiceToggleButton.Resources.Remove("ButtonBackgroundPressed");
+            VoiceToggleButton.Resources.Remove("ButtonForegroundPointerOver");
+            VoiceToggleButton.Resources.Remove("ButtonForegroundPressed");
             VoiceToggleIcon.Glyph = "\uE720";
         }
     }
@@ -262,9 +273,9 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
         {
             if (_aiService.VoiceRecorder.IsRecording)
             {
-                byte[] wav = _aiService.VoiceRecorder.StopAndGetWav();
                 ViewModel.SetRecordingState(false);
                 StopWaveformVisuals();
+                byte[] wav = await _aiService.VoiceRecorder.StopAndGetWavAsync();
                 await ViewModel.TranscribeAndParseAudioAsync(wav);
                 return;
             }
@@ -314,9 +325,9 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
 
     private void CancelRecording(bool silent = false)
     {
-        _aiService.VoiceRecorder.Cancel();
         ViewModel.SetRecordingState(false);
         StopWaveformVisuals();
+        _ = _aiService.VoiceRecorder.CancelAsync();
         if (!silent)
         {
             MainWindow.ShowGlobalBanner("已取消本次录音。");
@@ -341,6 +352,30 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
         {
             ViewModel.ApplyExamplePrompt(prompt);
             await ViewModel.ParseInputAsync();
+        }
+    }
+
+    private void QueryMatchRow_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is UIElement el)
+        {
+            ThemeResourceLookup.SetHandCursor(el);
+        }
+    }
+
+    private void QueryMatchRow_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = ThemeResourceLookup.GetBrush(this, "HoverFillBrush");
+        }
+    }
+
+    private void QueryMatchRow_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         }
     }
 
@@ -400,21 +435,13 @@ public sealed partial class AiAssistantPage : Page, IRefreshablePage, IInitialFo
                 Brush dangerBrush = ThemeResourceLookup.GetBrush(this, "DangerSoftFgBrush");
                 foreach (AiOperation del in destructiveOps)
                 {
-                    // N-42: Resolve actual task title from repository so we NEVER display a raw GUID!
-                    string displayTitle = del.TaskTitleHint ?? string.Empty;
-                    if (!string.IsNullOrWhiteSpace(del.TaskId))
-                    {
-                        TaskItem? resolved = await _repository.GetTaskByIdAsync(del.TaskId, includeDeleted: false);
-                        if (resolved is not null)
-                        {
-                            displayTitle = resolved.Title;
-                        }
-                    }
-
-                    if (string.IsNullOrWhiteSpace(displayTitle))
-                    {
-                        displayTitle = "目标任务";
-                    }
+                    // N-42 / P2-16: Resolve actual matched task title via executor's fuzzy matcher (works for both LLM taskId and offline taskTitleHint).
+                    TaskItem? resolved = await _aiService.ResolveTargetTaskAsync(del.TaskId, del.TaskTitleHint, includeArchived: true);
+                    string displayTitle = resolved is not null
+                        ? resolved.Title
+                        : (!string.IsNullOrWhiteSpace(del.TaskTitleHint)
+                            ? $"未找到精确匹配（指令关键词：{del.TaskTitleHint}）"
+                            : "目标任务");
 
                     listPanel.Children.Add(new TextBlock
                     {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -67,6 +68,7 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
     private bool _hasPendingBroadcast;
     private string? _pendingBroadcastOrigin;
     private volatile bool _closing;
+    private int _stoppedOnce;
     private long _quickPullCounter;
     private WebApplication? _webApp;
     private int _boundPort;
@@ -152,6 +154,7 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
         PreferredPort = preferredPort;
         UsedFallbackPort = usedFallbackPort;
         _closing = false;
+        Interlocked.Exchange(ref _stoppedOnce, 0);
 
         _broadcastDebounceTimer?.Dispose();
         _broadcastDebounceTimer = new Timer(OnBroadcastDebounceElapsed, null, Timeout.Infinite, Timeout.Infinite);
@@ -212,6 +215,11 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _stoppedOnce, 1) != 0)
+        {
+            return;
+        }
+
         // S-25: Mark closing BEFORE cancelling debounce & closing sockets so no stale broadcasts fire during shutdown.
         _closing = true;
         UnhookSyncEvents();
@@ -376,6 +384,39 @@ public sealed class LanSyncServerService : IHostedService, IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json; charset=utf-8";
             return context.Response.WriteAsync(json);
+        });
+
+        // GET /api/v1/calendar.ics?token=<hex> (F-16: read-only localhost ICS subscription, spec/protocol.md §5.8)
+        app.MapGet("/api/v1/calendar.ics", async (HttpContext context) =>
+        {
+            if (!_settings.CalendarSubscriptionEnabled || string.IsNullOrWhiteSpace(_settings.CalendarSubscriptionToken))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            IPAddress? remoteIp = context.Connection.RemoteIpAddress;
+            if (remoteIp is null || !IPAddress.IsLoopback(remoteIp))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            string provided = context.Request.Query["token"].ToString();
+            byte[] expectedBytes = Encoding.UTF8.GetBytes(_settings.CalendarSubscriptionToken);
+            byte[] providedBytes = Encoding.UTF8.GetBytes(provided);
+            if (providedBytes.Length != expectedBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+
+            string ics = await _repository.ExportUpcomingIcsAsync(daysAhead: 60, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "text/calendar; charset=utf-8";
+            context.Response.Headers["Cache-Control"] = "no-store";
+            await context.Response.WriteAsync(ics, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
         });
 
         // POST /api/v1/pair (encrypted + signed with QR secret, spec/protocol.md §5.2)

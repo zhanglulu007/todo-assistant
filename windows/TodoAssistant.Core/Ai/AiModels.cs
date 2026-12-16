@@ -1,4 +1,5 @@
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Core.Settings;
 
 namespace TodoAssistant.Core.Ai;
@@ -163,7 +164,8 @@ public sealed record AiExecutionItemResult(
     string Message,
     string? AffectedTaskId = null,
     string? AffectedOccurrenceId = null,
-    IReadOnlyList<AiQueryMatch>? QueryMatches = null);
+    IReadOnlyList<AiQueryMatch>? QueryMatches = null,
+    UndoToken? UndoToken = null);
 
 public sealed record AiExecutionSummary(
     IReadOnlyList<AiExecutionItemResult> Items)

@@ -86,32 +86,22 @@
                     </Border>
                 </Grid>
 
-                <!-- Compact Search + Filters Card -->
+                <!-- Compact Search + Responsive Filters Card -->
                 <Border Style="{StaticResource IosCardStyle}" Padding="14,11">
                     <StackPanel Spacing="10">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <AutoSuggestBox
+                            x:Name="SearchBox"
+                            PlaceholderText="搜索标题、备注、子任务或标签…"
+                            QueryIcon="Find"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            AutomationProperties.Name="搜索计划任务"
+                            TextChanged="SearchBox_TextChanged"
+                            QuerySubmitted="SearchBox_QuerySubmitted" />
 
-                            <AutoSuggestBox
-                                x:Name="SearchBox"
-                                Grid.Column="0"
-                                PlaceholderText="搜索标题、备注、子任务或标签…"
-                                QueryIcon="Find"
-                                CornerRadius="{StaticResource RadiusControl}"
-                                AutomationProperties.Name="搜索计划任务"
-                                TextChanged="SearchBox_TextChanged"
-                                QuerySubmitted="SearchBox_QuerySubmitted" />
-
+                        <controls:FlowWrapPanel x:Name="FilterControlsPanel" HorizontalSpacing="8" VerticalSpacing="8">
                             <!-- Tag Filter + Manage Tags (All & Inbox segments) -->
                             <ComboBox
                                 x:Name="TagFilterCombo"
-                                Grid.Column="1"
                                 MinWidth="136"
                                 MaxWidth="180"
                                 ItemsSource="{x:Bind ViewModel.TagOptions}"
@@ -136,7 +126,6 @@
                             <!-- F-07: 4-Option Sort Order (All segment only) -->
                             <ComboBox
                                 x:Name="SortOrderCombo"
-                                Grid.Column="2"
                                 MinWidth="112"
                                 SelectedIndex="{x:Bind ViewModel.SortOrderIndex, Mode=TwoWay}"
                                 CornerRadius="{StaticResource RadiusControl}"
@@ -151,7 +140,6 @@
 
                             <!-- Active / Archived Switch (All segment only) -->
                             <Border
-                                Grid.Column="3"
                                 Style="{StaticResource IosSegmentContainerStyle}"
                                 Visibility="{x:Bind BoolToVis(ViewModel.IsAllSegment), Mode=OneWay}">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
@@ -175,22 +163,22 @@
                             </Border>
 
                             <!-- Multi-select Toggle + Clear Filters -->
-                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <ToggleButton
-                                    x:Name="MultiSelectToggle"
-                                    Content="多选"
-                                    Style="{StaticResource IosChipToggleStyle}"
-                                    Visibility="{x:Bind BoolToVis(ViewModel.IsAllSegment), Mode=OneWay}"
-                                    AutomationProperties.Name="开启或关闭批量多选模式"
-                                    Click="MultiSelectToggle_Click" />
-                                <Button
-                                    Content="清除筛选"
-                                    Style="{StaticResource IosChipButtonStyle}"
-                                    Visibility="{x:Bind BoolToVis(ViewModel.HasActiveFilters), Mode=OneWay}"
-                                    AutomationProperties.Name="清除所有筛选条件"
-                                    Click="ClearFilters_Click" />
-                            </StackPanel>
-                        </Grid>
+                            <ToggleButton
+                                x:Name="MultiSelectToggle"
+                                Content="多选"
+                                Style="{StaticResource IosChipToggleStyle}"
+                                VerticalAlignment="Center"
+                                Visibility="{x:Bind BoolToVis(ViewModel.IsAllSegment), Mode=OneWay}"
+                                AutomationProperties.Name="开启或关闭批量多选模式"
+                                Click="MultiSelectToggle_Click" />
+                            <Button
+                                Content="清除筛选"
+                                Style="{StaticResource IosChipButtonStyle}"
+                                VerticalAlignment="Center"
+                                Visibility="{x:Bind BoolToVis(ViewModel.HasActiveFilters), Mode=OneWay}"
+                                AutomationProperties.Name="清除所有筛选条件"
+                                Click="ClearFilters_Click" />
+                        </controls:FlowWrapPanel>
 
                         <!-- Windows-exclusive Trigger Type Filter Chips (All segment) -->
                         <controls:FlowWrapPanel
@@ -248,7 +236,7 @@
                             AccentTone="Danger"
                             ShowDot="True"
                             Visibility="{x:Bind BoolToVis(ViewModel.HasUpcomingOverdue), Mode=OneWay}">
-                            <ItemsRepeater ItemsSource="{x:Bind ViewModel.UpcomingOverdue}">
+                            <ItemsRepeater ItemsSource="{x:Bind ViewModel.UpcomingOverdue}" ElementPrepared="UpcomingRepeater_ElementPrepared">
                                 <ItemsRepeater.ItemTemplate>
                                     <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
                                         <controls:TaskRow
@@ -289,7 +277,7 @@
                                                 <FontIcon Glyph="&#xE710;" FontSize="12" />
                                             </Button>
                                         </controls:GroupedSection.HeaderAction>
-                                        <ItemsRepeater ItemsSource="{x:Bind Items}">
+                                        <ItemsRepeater ItemsSource="{x:Bind Items}" ElementPrepared="UpcomingRepeater_ElementPrepared">
                                             <ItemsRepeater.ItemTemplate>
                                                 <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
                                                     <controls:TaskRow
@@ -316,13 +304,14 @@
 
                     <!-- SEGMENT 2: INBOX (收件箱) -->
                     <controls:GroupedSection
-                        Visibility="{x:Bind BoolToVis(ViewModel.IsInboxSegment), Mode=OneWay}">
+                        Visibility="{x:Bind BoolAndNotEmptyToVis(ViewModel.IsInboxSegment, ViewModel.IsEmpty), Mode=OneWay}">
                         <ListView
                             x:Name="InboxListView"
                             ItemsSource="{x:Bind ViewModel.InboxTasks}"
                             ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                             SelectionMode="Single"
                             IsItemClickEnabled="False"
+                            ContainerContentChanging="PlanListView_ContainerContentChanging"
                             SelectionChanged="PlanTasksListView_SelectionChanged">
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="vm:TaskListDisplayItem">
@@ -344,13 +333,14 @@
 
                     <!-- SEGMENT 3: ALL TASKS (全部 — Supports Multi-Select + Highlight + Sort) -->
                     <controls:GroupedSection
-                        Visibility="{x:Bind BoolToVis(ViewModel.IsAllSegment), Mode=OneWay}">
+                        Visibility="{x:Bind BoolAndNotEmptyToVis(ViewModel.IsAllSegment, ViewModel.IsEmpty), Mode=OneWay}">
                         <ListView
                             x:Name="PlanTasksListView"
                             ItemsSource="{x:Bind ViewModel.Tasks}"
                             ItemContainerStyle="{StaticResource TaskListViewItemStyle}"
                             SelectionMode="Single"
                             IsItemClickEnabled="False"
+                            ContainerContentChanging="PlanListView_ContainerContentChanging"
                             SelectionChanged="PlanTasksListView_SelectionChanged">
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="vm:TaskListDisplayItem">
@@ -376,19 +366,73 @@
                         </ListView>
                     </controls:GroupedSection>
 
-                    <!-- SEGMENT 4: COMPLETED (已完成 30 天) -->
+                    <!-- SEGMENT 4: COMPLETED (已完成 30 天 + F-19 完成统计与趋势图) -->
                     <StackPanel
                         Spacing="12"
                         Visibility="{x:Bind BoolToVis(ViewModel.IsCompletedSegment), Mode=OneWay}">
+
+                        <!-- F-19: 30-Day Completion Statistics & Trend Card -->
+                        <Border
+                            Style="{StaticResource IosCardStyle}"
+                            Padding="16,14"
+                            Visibility="{x:Bind BoolToVis(ViewModel.HasCompletionStats), Mode=OneWay}">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" Spacing="2">
+                                        <TextBlock Text="近 30 天完成" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.StatsThirtyDayText, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Spacing="2">
+                                        <TextBlock Text="本周完成" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.StatsWeekText, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource AccentPrimaryBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" Spacing="2">
+                                        <TextBlock Text="连续完成" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.StatsStreakText, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource SuccessSoftFgBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="3" Spacing="2">
+                                        <TextBlock Text="按期完成率" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextSecondaryBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.StatsOnTimeRateText, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Spacing="6">
+                                    <Grid x:Name="CompletionTrendBarsGrid" Height="56" ColumnSpacing="3" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="30 天前" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextTertiaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="今天" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextTertiaryBrush}" />
+                                    </Grid>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <controls:GroupedSection Visibility="{x:Bind BoolToInverseVis(ViewModel.IsEmpty), Mode=OneWay}">
                             <ItemsRepeater ItemsSource="{x:Bind ViewModel.CompletedItems}">
                                 <ItemsRepeater.ItemTemplate>
                                     <DataTemplate x:DataType="vm:OccurrenceDisplayItem">
                                         <Border
+                                            Background="Transparent"
                                             Padding="16,11"
                                             BorderBrush="{ThemeResource DividerBrush}"
                                             BorderThickness="0,0,0,1"
                                             Tag="{x:Bind}"
+                                            Loaded="CompletedItem_Loaded"
+                                            PointerEntered="CompletedItem_PointerEntered"
+                                            PointerExited="CompletedItem_PointerExited"
                                             Tapped="CompletedItem_Tapped">
                                             <Grid ColumnSpacing="10">
                                                 <Grid.ColumnDefinitions>

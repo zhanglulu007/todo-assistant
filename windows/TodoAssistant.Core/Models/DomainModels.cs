@@ -126,6 +126,34 @@ public sealed class TaskItem
         var list = subtasks.Select((s, idx) => s with { SortOrder = idx }).ToList();
         SubtasksJson = JsonSerializer.Serialize(list, DomainJsonContext.Default.ListSubtaskItem);
     }
+
+    public TaskItem Clone() => new()
+    {
+        Id = Id,
+        Title = Title,
+        Notes = Notes,
+        TriggerType = TriggerType,
+        RRule = RRule,
+        IntervalDays = IntervalDays,
+        TimerMinutes = TimerMinutes,
+        DueAtMs = DueAtMs,
+        TimeOfDayMinutes = TimeOfDayMinutes,
+        Timezone = Timezone,
+        LeadRemindersJson = LeadRemindersJson,
+        LunarMonth = LunarMonth,
+        LunarDay = LunarDay,
+        LunarIsLeap = LunarIsLeap,
+        AckMode = AckMode,
+        NagPolicyJson = NagPolicyJson,
+        CalendarMode = CalendarMode,
+        SubtasksJson = SubtasksJson,
+        Archived = Archived,
+        CreatedAtMs = CreatedAtMs,
+        UpdatedAtMs = UpdatedAtMs,
+        Hlc = Hlc,
+        Deleted = Deleted,
+        LocalSeq = LocalSeq
+    };
 }
 
 public sealed class Occurrence
@@ -209,8 +237,8 @@ public static class TagPalette
         "#34C759", // Green
         "#FF9500", // Orange
         "#FF3B30", // Red
-        "#06B6D4", // Cyan
-        "#EC4899", // Pink
+        "#32ADE6", // Cyan (aligned with docs/ui-design-system.md §7.2)
+        "#FF2D55", // Pink (aligned with docs/ui-design-system.md §7.2)
         "#8E8E93"  // Gray
     ];
 
@@ -264,6 +292,16 @@ public sealed class TagItem
     public string Hlc { get; set; } = string.Empty;
     public bool Deleted { get; set; }
     public long LocalSeq { get; set; }
+
+    public TagItem Clone() => new()
+    {
+        Id = Id,
+        Name = Name,
+        ColorHex = ColorHex,
+        Hlc = Hlc,
+        Deleted = Deleted,
+        LocalSeq = LocalSeq
+    };
 }
 
 public sealed class TaskTag

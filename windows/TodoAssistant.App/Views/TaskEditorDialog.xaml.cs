@@ -18,6 +18,7 @@ using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.System;
 using Windows.UI;
@@ -82,7 +83,8 @@ public sealed partial class TaskEditorDialog : ContentDialog
         string? initialTitle = null,
         string? initialNotes = null,
         long? initialDueAtMs = null,
-        AckMode? initialAckMode = null)
+        AckMode? initialAckMode = null,
+        InlineQuickAddPreview? initialNlPreview = null)
     {
         _repository = repository;
         _settings = settings;
@@ -121,6 +123,10 @@ public sealed partial class TaskEditorDialog : ContentDialog
         if (existingTask is not null)
         {
             PopulateFromExisting(existingTask);
+        }
+        else if (initialNlPreview is not null)
+        {
+            ApplyNlPreview(initialNlPreview, animate: false);
         }
 
         _isInitializing = false;
@@ -550,7 +556,11 @@ public sealed partial class TaskEditorDialog : ContentDialog
     private void ApplyNlPreviewButton_Click(object sender, RoutedEventArgs e)
     {
         if (_pendingNlPreview is not InlineQuickAddPreview p) return;
+        ApplyNlPreview(p, animate: true);
+    }
 
+    private void ApplyNlPreview(InlineQuickAddPreview p, bool animate)
+    {
         TimeZoneInfo localTz = TimeZoneInfo.Local;
         _isInitializing = true;
         try
@@ -628,7 +638,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
 
         _pendingNlPreview = null;
         NlPreviewBar.Visibility = Visibility.Collapsed;
-        UpdateIntentVisuals(animate: true);
+        UpdateIntentVisuals(animate: animate);
         UpdateAckVisuals();
         UpdateRRulePanelsAndPreview();
         UpdatePastTimeValidation();
@@ -1351,6 +1361,26 @@ public sealed partial class TaskEditorDialog : ContentDialog
             contentPanel.Children.Add(dot);
             contentPanel.Children.Add(textBlock);
 
+            bool isDark = ThemeResourceLookup.ResolveEffectiveIsDark(ActualTheme);
+            Color readableTagFg = isDark
+                ? Color.FromArgb(
+                    255,
+                    (byte)Math.Round(tagColor.R + (255 - tagColor.R) * 0.36),
+                    (byte)Math.Round(tagColor.G + (255 - tagColor.G) * 0.36),
+                    (byte)Math.Round(tagColor.B + (255 - tagColor.B) * 0.36))
+                : Color.FromArgb(
+                    255,
+                    (byte)Math.Round(tagColor.R + (20 - tagColor.R) * 0.34),
+                    (byte)Math.Round(tagColor.G + (20 - tagColor.G) * 0.34),
+                    (byte)Math.Round(tagColor.B + (24 - tagColor.B) * 0.34));
+            var checkedBg = new SolidColorBrush(Color.FromArgb(isDark ? (byte)64 : (byte)42, tagColor.R, tagColor.G, tagColor.B));
+            var checkedHoverBg = new SolidColorBrush(Color.FromArgb(isDark ? (byte)86 : (byte)62, tagColor.R, tagColor.G, tagColor.B));
+            var checkedPressedBg = new SolidColorBrush(Color.FromArgb(isDark ? (byte)102 : (byte)78, tagColor.R, tagColor.G, tagColor.B));
+            var checkedBorder = new SolidColorBrush(tagColor);
+            var checkedFg = new SolidColorBrush(readableTagFg);
+
+            checkIcon.Foreground = checkedFg;
+
             var tb = new ToggleButton
             {
                 Content = contentPanel,
@@ -1358,6 +1388,16 @@ public sealed partial class TaskEditorDialog : ContentDialog
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10, 4, 10, 4)
             };
+            // Override WinUI ToggleButton Checked visual state resources so Accent blue fill never obscures colored tag text!
+            tb.Resources["ToggleButtonBackgroundChecked"] = checkedBg;
+            tb.Resources["ToggleButtonBackgroundCheckedPointerOver"] = checkedHoverBg;
+            tb.Resources["ToggleButtonBackgroundCheckedPressed"] = checkedPressedBg;
+            tb.Resources["ToggleButtonBorderBrushChecked"] = checkedBorder;
+            tb.Resources["ToggleButtonBorderBrushCheckedPointerOver"] = checkedBorder;
+            tb.Resources["ToggleButtonBorderBrushCheckedPressed"] = checkedBorder;
+            tb.Resources["ToggleButtonForegroundChecked"] = checkedFg;
+            tb.Resources["ToggleButtonForegroundCheckedPointerOver"] = checkedFg;
+            tb.Resources["ToggleButtonForegroundCheckedPressed"] = checkedFg;
             AutomationProperties.SetName(tb, $"标签：{tag.Name}");
 
             void ApplyTagToggleVisual(bool selected)
@@ -1366,10 +1406,11 @@ public sealed partial class TaskEditorDialog : ContentDialog
                 dot.Visibility = selected ? Visibility.Collapsed : Visibility.Visible;
                 if (selected)
                 {
-                    tb.Background = new SolidColorBrush(Color.FromArgb(46, tagColor.R, tagColor.G, tagColor.B));
-                    tb.BorderBrush = new SolidColorBrush(tagColor);
+                    tb.Background = checkedBg;
+                    tb.BorderBrush = checkedBorder;
                     tb.BorderThickness = new Thickness(1.5);
-                    textBlock.Foreground = new SolidColorBrush(tagColor);
+                    textBlock.Foreground = checkedFg;
+                    textBlock.FontWeight = FontWeights.SemiBold;
                 }
                 else
                 {
@@ -1377,6 +1418,7 @@ public sealed partial class TaskEditorDialog : ContentDialog
                     tb.BorderBrush = ThemeResourceLookup.GetBrush(this, "CardBorderBrush");
                     tb.BorderThickness = new Thickness(1);
                     textBlock.Foreground = ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
+                    textBlock.FontWeight = FontWeights.Normal;
                 }
             }
 
@@ -1693,10 +1735,8 @@ public sealed partial class TaskEditorDialog : ContentDialog
         string title = _existingTask.Title;
         UiSafe.Run(async () =>
         {
-            await _repository.SetTaskArchivedAsync(taskId, nextArchived);
-            MainWindow.ShowUndoBanner(
-                ActionCopyCatalog.FormatArchived(title, nextArchived),
-                async () => await _repository.SetTaskArchivedAsync(taskId, !nextArchived));
+            TaskArchiveUndoToken? undoToken = await _repository.SetTaskArchivedWithUndoAsync(taskId, nextArchived);
+            MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatArchived(title, nextArchived), undoToken);
             WasArchiveToggled = true;
             Hide();
         }, "切换归档状态");
@@ -1707,7 +1747,6 @@ public sealed partial class TaskEditorDialog : ContentDialog
         if (_existingTask is null) return;
         string taskId = _existingTask.Id;
         string title = _existingTask.Title;
-        List<string> tagIds = _selectedTagIds.ToList();
 
         ConfirmFlyoutHelper.ShowDestructiveConfirm(
             DeleteButton,
@@ -1716,10 +1755,8 @@ public sealed partial class TaskEditorDialog : ContentDialog
             confirmText: "确认删除",
             onConfirmedAsync: async () =>
             {
-                await _repository.SoftDeleteTaskAsync(taskId);
-                MainWindow.ShowUndoBanner(
-                    ActionCopyCatalog.FormatDeleted(title),
-                    async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds));
+                TaskDeleteUndoToken? undoToken = await _repository.SoftDeleteTaskWithUndoAsync(taskId);
+                MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatDeleted(title), undoToken);
                 WasDeleted = true;
                 Hide();
             });

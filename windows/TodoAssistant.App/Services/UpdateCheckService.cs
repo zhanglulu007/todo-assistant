@@ -24,12 +24,12 @@ public sealed class UpdateCheckService : IDisposable
     private readonly Lock _syncLock = new();
 
     private Timer? _timer;
-    private bool _isChecking;
+    private int _isChecking;
     private bool _disposed;
 
     public LatestReleaseInfo? AvailableUpdate { get; private set; }
     public string StatusText { get; private set; } = "尚未检查更新";
-    public bool IsChecking => _isChecking;
+    public bool IsChecking => Volatile.Read(ref _isChecking) != 0;
 
     public event EventHandler? StateChanged;
 
@@ -114,12 +114,12 @@ public sealed class UpdateCheckService : IDisposable
             return (false, false, "服务已停止");
         }
 
-        if (_isChecking)
+        if (Interlocked.CompareExchange(ref _isChecking, 1, 0) != 0)
         {
             return (false, AvailableUpdate is not null, "正在检查更新，请稍候…");
         }
 
-        _isChecking = true;
+        string previousStatus = StatusText;
         StatusText = "正在检查 GitHub 最新版本…";
         StateChanged?.Invoke(this, EventArgs.Empty);
 
@@ -136,7 +136,7 @@ public sealed class UpdateCheckService : IDisposable
             if (!resp.IsSuccessStatusCode)
             {
                 string msg = $"检查更新暂不可用（HTTP {(int)resp.StatusCode}），请稍后重试。";
-                StatusText = msg;
+                StatusText = isManual ? msg : previousStatus;
                 return (false, AvailableUpdate is not null, msg);
             }
 
@@ -144,7 +144,7 @@ public sealed class UpdateCheckService : IDisposable
             if (!UpdateVersionComparer.TryParseGitHubReleaseJson(json, out LatestReleaseInfo? release) || release is null)
             {
                 string msg = "未能识别远端发布信息。";
-                StatusText = msg;
+                StatusText = isManual ? msg : previousStatus;
                 return (false, AvailableUpdate is not null, msg);
             }
 
@@ -154,32 +154,37 @@ public sealed class UpdateCheckService : IDisposable
                 try { _settingsStore.Save(_settings); } catch { }
             }
 
+            // P2-1: _diagnostics.AppVersion already starts with 'v' (e.g. "v1.6.0"); avoid "vv1.6.0".
+            string currentDisplayVer = _diagnostics.AppVersion.StartsWith('v') || _diagnostics.AppVersion.StartsWith('V')
+                ? _diagnostics.AppVersion
+                : $"v{_diagnostics.AppVersion}";
+
             if (UpdateVersionComparer.IsNewerVersion(_diagnostics.AppVersion, release.TagName))
             {
                 AvailableUpdate = release;
-                StatusText = $"发现新版本 {release.TagName}（当前 v{_diagnostics.AppVersion}）";
+                StatusText = $"发现新版本 {release.TagName}（当前 {currentDisplayVer}）";
                 return (true, true, StatusText);
             }
 
             AvailableUpdate = null;
-            StatusText = $"当前已是最新版本（v{_diagnostics.AppVersion}）";
+            StatusText = $"当前已是最新版本（{currentDisplayVer}）";
             return (true, false, StatusText);
         }
         catch (OperationCanceledException)
         {
             string msg = "检查更新超时，请检查网络连接后重试。";
-            StatusText = isManual ? msg : StatusText;
+            StatusText = isManual ? msg : previousStatus;
             return (false, AvailableUpdate is not null, msg);
         }
         catch
         {
             string msg = "无法连接到 GitHub 检查更新，请检查网络或代理设置。";
-            StatusText = isManual ? msg : StatusText;
+            StatusText = isManual ? msg : previousStatus;
             return (false, AvailableUpdate is not null, msg);
         }
         finally
         {
-            _isChecking = false;
+            Volatile.Write(ref _isChecking, 0);
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }

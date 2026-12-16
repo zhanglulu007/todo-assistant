@@ -25,6 +25,19 @@ public static class ToastPayloadBuilder
         ("Default", "系统默认单次提示音")
     ];
 
+    public static bool ShouldEnforceAlarmRingDuration(
+        bool silent,
+        bool isLeadReminder,
+        AckMode ackMode,
+        string? alarmLoopSound) =>
+        !silent &&
+        !isLeadReminder &&
+        ackMode == AckMode.Alarm &&
+        !string.Equals(alarmLoopSound?.Trim(), "Default", StringComparison.Ordinal);
+
+    public static TimeSpan ResolveAlarmRingDuration(int configuredSeconds) =>
+        TimeSpan.FromSeconds(Math.Clamp(configuredSeconds, 5, 180));
+
     public static string ResolveAudioNode(bool silent, bool isLeadReminder, AckMode ackMode, string? alarmLoopSound)
     {
         if (silent)
@@ -151,6 +164,15 @@ public static class ToastPayloadBuilder
 
         if (task.TriggerType == TriggerType.Timer)
         {
+            // Decision D3: Notify-mode timers auto-complete on fire; omit no-op +5/+10 extend buttons.
+            if (task.AckMode == AckMode.Notify)
+            {
+                return
+                    $"""
+                        <action content="知道了" arguments="action=occ_ack;id={escapedIdArg}" activationType="foreground" />
+                    """;
+            }
+
             return
                 $"""
                     <action content="完成" arguments="action=occ_done;id={escapedIdArg}" activationType="foreground" />

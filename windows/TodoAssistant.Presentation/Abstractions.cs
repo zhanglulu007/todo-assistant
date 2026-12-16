@@ -31,12 +31,23 @@ public enum CatchUpReason
 {
     SleepResume,
     AppNotRunning,
-    QuietHoursEnded
+    QuietHoursEnded,
+    SimultaneousDue
 }
 
 public interface INotificationSink
 {
     void SetOccurrenceActionHandler(Func<string, string, bool, Task<bool>> handler);
+
+    /// <summary>
+    /// P2-17: Binds the occurrence action handler and awaits replay of any queued cold-start
+    /// Toast activations before startup catch-up runs.
+    /// </summary>
+    Task BindOccurrenceActionHandlerAndReplayAsync(Func<string, string, bool, Task<bool>> handler)
+    {
+        SetOccurrenceActionHandler(handler);
+        return Task.CompletedTask;
+    }
 
     Task<bool> SendOccurrenceNotificationAsync(
         Occurrence occurrence,

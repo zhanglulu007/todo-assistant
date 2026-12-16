@@ -225,45 +225,83 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
             : Visibility.Collapsed;
     }
 
-    private static void RestoreAllRowsInSection(DependencyObject root)
+    private void RestoreAllRowsInSection(DependencyObject root)
     {
+        foreach (GroupedSection gs in EnumerateDescendants<GroupedSection>(root))
+        {
+            gs.Visibility = Visibility.Visible;
+        }
+
         foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(root))
         {
-            row.Visibility = Visibility.Visible;
+            if (ReferenceEquals(row, OpenAiAsrSettingsRow))
+            {
+                // Preserve conditional visibility binding driven by ViewModel.IsOpenAiAsrSelected.
+                row.Visibility = BoolToVisibility(ViewModel.IsOpenAiAsrSelected);
+            }
+            else
+            {
+                row.Visibility = Visibility.Visible;
+            }
         }
     }
 
     private static bool FilterRowsInSection(DependencyObject root, string query)
     {
-        bool any = false;
-        foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(root))
+        bool anyInSection = false;
+        var handledRows = new HashSet<SettingsRow>();
+
+        foreach (GroupedSection gs in EnumerateDescendants<GroupedSection>(root))
         {
-            bool match = row.MatchesQuery(query);
-            row.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
-            if (match) any = true;
+            bool anyInGroup = false;
+            foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(gs))
+            {
+                handledRows.Add(row);
+                bool match = row.MatchesQuery(query);
+                row.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+                if (match)
+                {
+                    anyInGroup = true;
+                    anyInSection = true;
+                }
+            }
+
+            gs.Visibility = anyInGroup ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        return any;
+        foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(root))
+        {
+            if (!handledRows.Add(row)) continue;
+            bool match = row.MatchesQuery(query);
+            row.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+            if (match) anyInSection = true;
+        }
+
+        return anyInSection;
     }
 
-    private static IEnumerable<T> EnumerateDescendants<T>(DependencyObject root) where T : DependencyObject
+    private static IEnumerable<T> EnumerateDescendants<T>(DependencyObject root) where T : DependencyObject =>
+        EnumerateDescendantsCore<T>(root, new HashSet<DependencyObject>(ReferenceEqualityComparer.Instance));
+
+    private static IEnumerable<T> EnumerateDescendantsCore<T>(DependencyObject root, HashSet<DependencyObject> visited) where T : DependencyObject
     {
         int count = VisualTreeHelper.GetChildrenCount(root);
         for (int i = 0; i < count; i++)
         {
             DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (!visited.Add(child)) continue;
             if (child is T target) yield return target;
-            foreach (T nested in EnumerateDescendants<T>(child))
+            foreach (T nested in EnumerateDescendantsCore<T>(child, visited))
             {
                 yield return nested;
             }
         }
 
-        // Also walk logical Content of GroupedSection before visual tree expansion.
-        if (root is GroupedSection gs && gs.SectionContent is DependencyObject contentObj)
+        // Also walk logical Content of GroupedSection / Panel children before visual tree expansion.
+        if (root is GroupedSection gs && gs.SectionContent is DependencyObject contentObj && visited.Add(contentObj))
         {
             if (contentObj is T target) yield return target;
-            foreach (T nested in EnumerateDescendants<T>(contentObj))
+            foreach (T nested in EnumerateDescendantsCore<T>(contentObj, visited))
             {
                 yield return nested;
             }
@@ -272,8 +310,9 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
         {
             foreach (UIElement child in panel.Children)
             {
+                if (!visited.Add(child)) continue;
                 if (child is T target) yield return target;
-                foreach (T nested in EnumerateDescendants<T>(child))
+                foreach (T nested in EnumerateDescendantsCore<T>(child, visited))
                 {
                     yield return nested;
                 }
@@ -553,6 +592,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
         finally
         {
             countdownTimer.Stop();
+            App.Services.GetRequiredService<PairingSessionManager>().ClearSession();
             if (ReferenceEquals(_activePairingDialog, dialog)) _activePairingDialog = null;
         }
     }
@@ -788,6 +828,27 @@ public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocus
             await backup.ExportCsvAsync(targetPath);
             MainWindow.ShowGlobalBanner($"已导出 CSV 任务表格至：{Path.GetFileName(targetPath)}", severity: InfoBarSeverity.Success);
         }, "导出 CSV 表格");
+    }
+
+    private void ExportCalendarIcs_Click(object sender, RoutedEventArgs e)
+    {
+        IntPtr hwnd = App.MainWindowInstance?.WindowHandle ?? IntPtr.Zero;
+        string defaultName = $"todo-assistant-calendar-{DateTime.Now:yyyyMMdd}.ics";
+        string? targetPath = NativeFileDialogHelper.ShowSaveFileDialog(
+            hwnd,
+            "导出日历日程（ICS，未来 60 天）",
+            defaultName,
+            "iCalendar 日历文件 (*.ics)\0*.ics\0所有文件 (*.*)\0*.*\0\0",
+            "ics");
+
+        if (string.IsNullOrWhiteSpace(targetPath)) return;
+
+        UiSafe.Run(async () =>
+        {
+            BackupAndSnapshotService backup = App.Services.GetRequiredService<BackupAndSnapshotService>();
+            await backup.ExportIcsAsync(targetPath, daysAhead: 60);
+            MainWindow.ShowGlobalBanner($"已导出未来 60 天 ICS 日历至：{Path.GetFileName(targetPath)}", severity: InfoBarSeverity.Success);
+        }, "导出 ICS 日历");
     }
 
     private void ManageSnapshots_Click(object sender, RoutedEventArgs e)

@@ -68,7 +68,8 @@ public static class UiSafe
     private static void ReportError(Exception ex, string context, Action<string>? onError, ILogger? logger)
     {
         logger?.LogError(ex, "UI action failed in {Context}.", context);
-        App.WriteCrashLog($"UiSafe:{context}", ex);
+        // P1-14: Write to a valid Windows filename (never "UiSafe:{context}" with ':', which creates an NTFS ADS).
+        App.WriteCrashLog("ui-errors", new InvalidOperationException($"[Context={context}] {ex.Message}", ex));
         UserFacingErrorInfo mapped = UserFacingError.From(ex, context);
         if (onError is not null)
         {

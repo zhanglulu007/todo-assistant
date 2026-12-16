@@ -85,9 +85,9 @@ public sealed partial class SettingsRow : UserControl
         }
 
         string q = query.Trim();
-        return Header.Contains(q, StringComparison.OrdinalIgnoreCase)
-               || Description.Contains(q, StringComparison.OrdinalIgnoreCase)
-               || SearchKeywords.Contains(q, StringComparison.OrdinalIgnoreCase);
+        return (Header ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase)
+               || (Description ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase)
+               || (SearchKeywords ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void OnVisualChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)

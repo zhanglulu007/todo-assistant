@@ -16,6 +16,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.Graphics;
 using Windows.System;
@@ -407,9 +408,9 @@ public sealed partial class QuickAddWindow : Window
         string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
         QuietHoursPolicy qh = _settings.GetQuietHoursPolicy();
 
-        var (_, _, oneHourLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetOneHour, nowMs, tzId, qh);
-        var (_, _, tonightLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTonight, nowMs, tzId, qh);
-        var (_, _, tomorrowLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTomorrow, nowMs, tzId, qh);
+        var (_, oneHourDueMs, oneHourLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetOneHour, nowMs, tzId, qh);
+        var (_, tonightDueMs, tonightLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTonight, nowMs, tzId, qh);
+        var (_, tomorrowDueMs, tomorrowLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetTomorrow, nowMs, tzId, qh);
         var (_, _, weekendLabel) = DefaultScheduleCalculator.ComputeQuickAddPreset(DefaultScheduleCalculator.PresetWeekend, nowMs, tzId, qh);
 
         PresetOneHourBtn.Content = oneHourLabel;
@@ -417,11 +418,22 @@ public sealed partial class QuickAddWindow : Window
         PresetTomorrowBtn.Content = tomorrowLabel;
         PresetWeekendBtn.Content = weekendLabel;
 
-        bool hideTomorrow = tonightLabel.StartsWith("明早", StringComparison.Ordinal);
+        // Deduplicate preset chips when late-evening 1h / tonight / tomorrow roll onto the same morning slot.
+        bool hideTonight = oneHourDueMs.HasValue && tonightDueMs.HasValue && oneHourDueMs.Value == tonightDueMs.Value;
+        bool hideTomorrow = tonightLabel.StartsWith("明早", StringComparison.Ordinal) ||
+            (tomorrowDueMs.HasValue &&
+             ((oneHourDueMs.HasValue && tomorrowDueMs.Value == oneHourDueMs.Value) ||
+              (tonightDueMs.HasValue && tomorrowDueMs.Value == tonightDueMs.Value)));
+        PresetTonightBtn.Visibility = hideTonight ? Visibility.Collapsed : Visibility.Visible;
         PresetTomorrowBtn.Visibility = hideTomorrow ? Visibility.Collapsed : Visibility.Visible;
-        if (hideTomorrow && _selectedPresetKey == DefaultScheduleCalculator.PresetTomorrow)
+        if (hideTonight && _selectedPresetKey == DefaultScheduleCalculator.PresetTonight)
         {
-            _selectedPresetKey = DefaultScheduleCalculator.PresetTonight;
+            _selectedPresetKey = DefaultScheduleCalculator.PresetOneHour;
+            SyncPresetButtonsUi();
+        }
+        else if (hideTomorrow && _selectedPresetKey == DefaultScheduleCalculator.PresetTomorrow)
+        {
+            _selectedPresetKey = hideTonight ? DefaultScheduleCalculator.PresetOneHour : DefaultScheduleCalculator.PresetTonight;
             SyncPresetButtonsUi();
         }
 
@@ -534,10 +546,18 @@ public sealed partial class QuickAddWindow : Window
 
     private void MoreOptionsButton_Click(object sender, RoutedEventArgs e)
     {
+        // P2-8: Flush any pending 300ms NL debounce so parsed schedule/repeat/ack carries into full editor.
+        if (_nlDebounceTimer.IsEnabled)
+        {
+            _nlDebounceTimer.Stop();
+            EvaluateLiveNlPreview();
+        }
+
         string draftTitle = TitleBox.Text?.Trim() ?? string.Empty;
         string draftNotes = NotesBox.Text?.Trim() ?? string.Empty;
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        InlineQuickAddPreview? nlPreview = HasActiveNlSchedule ? _livePreview : null;
         var (trigger, dueMs, _) = DefaultScheduleCalculator.ComputeQuickAddPreset(_selectedPresetKey, nowMs, tzId, _settings.GetQuietHoursPolicy());
         AckMode ack = trigger == TriggerType.Inbox ? AckMode.Notify : GetSelectedAckMode();
 
@@ -546,11 +566,12 @@ public sealed partial class QuickAddWindow : Window
         if (App.MainWindowInstance is MainWindow mw)
         {
             UiSafe.Run(() => mw.OpenNewTaskDialogAsync(
-                initialTriggerType: trigger,
+                initialTriggerType: nlPreview?.TriggerType ?? trigger,
                 initialTitle: string.IsNullOrEmpty(draftTitle) ? null : draftTitle,
                 initialNotes: string.IsNullOrEmpty(draftNotes) ? null : draftNotes,
-                initialDueAtMs: dueMs,
-                initialAckMode: ack), "打开完整编辑器");
+                initialDueAtMs: nlPreview?.DueAtMs ?? dueMs,
+                initialAckMode: nlPreview?.DetectedAckMode ?? ack,
+                initialNlPreview: nlPreview), "打开完整编辑器");
         }
     }
 
@@ -744,7 +765,22 @@ public sealed partial class QuickAddWindow : Window
             if (summary.AllSucceeded)
             {
                 string msg = $"已执行 {summary.SuccessCount} 项操作";
-                MainWindow.ShowGlobalBanner(msg, severity: InfoBarSeverity.Success);
+                List<UndoToken> undoTokens = summary.Items
+                    .Where(r => r.Success && r.UndoToken is not null)
+                    .Select(r => r.UndoToken!)
+                    .ToList();
+                if (undoTokens.Count > 0)
+                {
+                    UndoToken combined = undoTokens.Count == 1
+                        ? undoTokens[0]
+                        : new BatchUndoToken(undoTokens);
+                    MainWindow.ShowUndoBanner(msg, combined);
+                }
+                else
+                {
+                    MainWindow.ShowGlobalBanner(msg, severity: InfoBarSeverity.Success);
+                }
+
                 NotifyIfMainWindowHidden("速记已完成", msg);
                 if (closeAfter)
                 {
@@ -779,6 +815,13 @@ public sealed partial class QuickAddWindow : Window
     private async Task SaveTaskAsync(bool closeAfter)
     {
         if (_isSaving || _isAiParsing) return;
+
+        // Flush any pending 300ms NL debounce synchronously so fast Enter never drops parsed schedule/ack!
+        if (_nlDebounceTimer.IsEnabled)
+        {
+            _nlDebounceTimer.Stop();
+            EvaluateLiveNlPreview();
+        }
 
         string rawTitle = TitleBox.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(rawTitle))
@@ -858,7 +901,8 @@ public sealed partial class QuickAddWindow : Window
 
             TaskItem created = await _repository.CreateTaskAsync(task, nowMs: nowMs);
             string savedMsg = ActionCopyCatalog.FormatSaved(created.Title, created.TriggerType, isEdit: false);
-            _undoService.Push(savedMsg, async () => await _repository.SoftDeleteTaskAsync(created.Id).ConfigureAwait(false));
+            var createUndo = new TaskCreateUndoToken(created.Id);
+            _undoService.Push(savedMsg, () => _repository.UndoAsync(createUndo));
             NotifyIfMainWindowHidden("速记已保存", savedMsg);
 
             if (closeAfter)

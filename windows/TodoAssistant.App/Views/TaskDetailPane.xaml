@@ -30,7 +30,7 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <TextBlock Text="任务详情" Style="{StaticResource SectionTitleStyle}" />
+                    <TextBlock x:Name="HeaderTitleBlock" Text="任务详情" Style="{StaticResource SectionTitleStyle}" />
                     <controls:SemanticBadge x:Name="ArchivedBadge" Text="已归档" Tone="Neutral" Visibility="Collapsed" />
                 </StackPanel>
 
@@ -89,10 +89,12 @@
                         <!-- Active Timer Card (if running) -->
                         <controls:TimerCard
                             x:Name="ActiveTimerCard"
+                            IsCompact="True"
                             Visibility="Collapsed"
                             ExtendFiveRequested="ActiveTimerCard_ExtendFiveRequested"
                             ExtendTenRequested="ActiveTimerCard_ExtendTenRequested"
                             CompleteRequested="ActiveTimerCard_CompleteRequested"
+                            FloatRequested="ActiveTimerCard_FloatRequested"
                             CancelRequested="ActiveTimerCard_CancelRequested" />
 
                         <!-- Primary Action Bar -->
@@ -214,7 +216,7 @@
                                 <TextBlock
                                     x:Name="TimezoneDiffBlock"
                                     Style="{StaticResource CaptionTextStyle}"
-                                    Foreground="{ThemeResource WarningPrimaryBrush}"
+                                    Foreground="{ThemeResource WarningSoftFgBrush}"
                                     TextWrapping="Wrap"
                                     Visibility="Collapsed" />
                             </StackPanel>

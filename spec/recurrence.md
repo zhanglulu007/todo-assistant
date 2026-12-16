@@ -33,6 +33,12 @@ expand(task, windowStartMs, windowEndMs, holidays) -> List<int64 scheduledAtMs>
 
 All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEndMs`, sorted ascending with no duplicates. Timezone conversions use `task.timezone` (IANA ID, e.g. `Asia/Shanghai`; Windows maps IANA IDs via `TimeZoneInfo.FindSystemTimeZoneById` which supports IANA natively on .NET 10).
 
+### 2.0 DST Resolution Policy (v1.6.0 / E-02c)
+When resolving a wall-clock local date-time in an IANA timezone with Daylight Saving Time transitions (e.g. `America/New_York`), BOTH Android (`java.time.ZonedDateTime.of`) and Windows (`TimeZoneHelper.LocalDateTimeToUtcMs`) MUST apply identical JSR-310 rules:
+- **Spring-forward gap** (non-existent local wall time, e.g. `2026-03-08 02:30` in `America/New_York` where clocks jump `02:00 -> 03:00`): shift forward by the **full transition gap duration** (`+1h` → `2026-03-08T03:30:00-04:00`), never clamping to gap-start or arbitrary fixed steps.
+- **Fall-back overlap** (ambiguous local wall time, e.g. `2026-11-01 01:30` in `America/New_York` occurring twice in EDT `-04:00` and EST `-05:00`): select the **earlier UTC instant** (larger UTC offset, i.e. `2026-11-01T01:30:00-04:00`).
+- Verified cross-platform by the `dst_new_york_*` golden vectors in `spec/vectors/recurrence_vectors.json`.
+
 ### 2.1 `once`
 - If `dueAtMs != null` and `windowStartMs <= dueAtMs <= windowEndMs`: return `[dueAtMs]`.
 - Otherwise `[]`.
@@ -115,7 +121,7 @@ All returned timestamps MUST satisfy `windowStartMs <= scheduledAtMs <= windowEn
   "graceMinutes": 120
 }
 ```
-- `intervalMinutes`: repeat interval (`>= 1`, default `10`).
+- `intervalMinutes`: repeat interval (`>= 1`, default `10`). Both Android and Windows UI editors clamp interactive input to `1..180` minutes; synced out-of-range values `>= 1` remain honored verbatim by the state machine.
 - `maxCount`: total reminder deliveries including the initial due fire (`>= 1`; `0` = unlimited until `graceMinutes` or manual action).
 - `graceMinutes`: if `maxCount == 0`, time after `scheduledAtMs` before auto-marking `missed` (default `120`; `0` = never auto-miss).
 

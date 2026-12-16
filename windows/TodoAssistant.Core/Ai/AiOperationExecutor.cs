@@ -3,6 +3,7 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Identity;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
+using TodoAssistant.Core.Undo;
 
 namespace TodoAssistant.Core.Ai;
 
@@ -185,7 +186,8 @@ public sealed class AiOperationExecutor
             Success: true,
             Message: $"已创建待办「{created.Title}」（{created.TriggerType.ToDisplayName()}）",
             AffectedTaskId: created.Id,
-            AffectedOccurrenceId: firstOccId);
+            AffectedOccurrenceId: firstOccId,
+            UndoToken: new TaskCreateUndoToken(created.Id));
     }
 
     // =========================================================================
@@ -299,7 +301,8 @@ public sealed class AiOperationExecutor
             Success: true,
             Message: $"已{verb}「{target.Task.Title}」{nextNote}",
             AffectedTaskId: target.Task.Id,
-            AffectedOccurrenceId: result.UpdatedOccurrence.Id);
+            AffectedOccurrenceId: result.UpdatedOccurrence.Id,
+            UndoToken: result.UndoToken);
     }
 
     // =========================================================================
@@ -322,11 +325,12 @@ public sealed class AiOperationExecutor
 
         TimeZoneInfo tz = TimeZoneHelper.ResolveTimeZone(tzId);
         Occurrence updated;
+        OccurrenceUndoToken? snoozeUndo;
 
         if (op.SnoozeMinutes.HasValue && op.SnoozeMinutes.Value > 0)
         {
-            // Uses ExtendOccurrenceMinutesAsync so active countdown timers extend from max(now, currentDue).
-            updated = await _repository.ExtendOccurrenceMinutesAsync(
+            // Uses ExtendOccurrenceMinutesWithUndoAsync so active countdown timers extend from max(now, currentDue).
+            (updated, snoozeUndo) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(
                 target.Occurrence.Id,
                 op.SnoozeMinutes.Value,
                 nowMs: nowMs,
@@ -334,7 +338,7 @@ public sealed class AiOperationExecutor
         }
         else if (ParseIsoToUtcMs(op.SnoozeUntilIso) is long explicitUntilMs)
         {
-            updated = await _repository.SnoozeOccurrenceAsync(
+            (updated, snoozeUndo) = await _repository.SnoozeOccurrenceWithUndoAsync(
                 target.Occurrence.Id,
                 explicitUntilMs,
                 nowMs: nowMs,
@@ -346,25 +350,25 @@ public sealed class AiOperationExecutor
             switch (preset)
             {
                 case "10m":
-                    updated = await _repository.ExtendOccurrenceMinutesAsync(target.Occurrence.Id, 10, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    (updated, snoozeUndo) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(target.Occurrence.Id, 10, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
                 case "1h":
-                    updated = await _repository.ExtendOccurrenceMinutesAsync(target.Occurrence.Id, 60, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    (updated, snoozeUndo) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(target.Occurrence.Id, 60, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
                 case "tonight":
                 {
                     long tonightMs = ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tzId);
-                    updated = await _repository.SnoozeOccurrenceAsync(target.Occurrence.Id, tonightMs, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    (updated, snoozeUndo) = await _repository.SnoozeOccurrenceWithUndoAsync(target.Occurrence.Id, tonightMs, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
                 }
                 case "tomorrow_morning":
                 {
                     long tomorrowMs = ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tzId);
-                    updated = await _repository.SnoozeOccurrenceAsync(target.Occurrence.Id, tomorrowMs, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    (updated, snoozeUndo) = await _repository.SnoozeOccurrenceWithUndoAsync(target.Occurrence.Id, tomorrowMs, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
                 }
                 default:
-                    updated = await _repository.ExtendOccurrenceMinutesAsync(target.Occurrence.Id, 10, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    (updated, snoozeUndo) = await _repository.ExtendOccurrenceMinutesWithUndoAsync(target.Occurrence.Id, 10, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
                     break;
             }
         }
@@ -378,7 +382,8 @@ public sealed class AiOperationExecutor
             Success: true,
             Message: $"已将「{target.Task.Title}」推迟至 {formattedUntil}",
             AffectedTaskId: target.Task.Id,
-            AffectedOccurrenceId: updated.Id);
+            AffectedOccurrenceId: updated.Id,
+            UndoToken: snoozeUndo);
     }
 
     // =========================================================================
@@ -474,12 +479,13 @@ public sealed class AiOperationExecutor
             return new AiExecutionItemResult(op, false, $"未找到要删除的待办「{op.TaskTitleHint ?? op.TaskId}」。");
         }
 
-        await _repository.SoftDeleteTaskAsync(target.Id, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+        TaskDeleteUndoToken? deleteUndo = await _repository.SoftDeleteTaskWithUndoAsync(target.Id, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new AiExecutionItemResult(
             Operation: op,
             Success: true,
             Message: $"已删除待办「{target.Title}」",
-            AffectedTaskId: target.Id);
+            AffectedTaskId: target.Id,
+            UndoToken: deleteUndo);
     }
 
     // =========================================================================
@@ -606,11 +612,11 @@ public sealed class AiOperationExecutor
     // Target Resolution & Helpers
     // =========================================================================
 
-    private async Task<TaskItem?> ResolveTaskAsync(
+    public async Task<TaskItem?> ResolveTaskAsync(
         string? taskId,
         string? titleHint,
         bool includeArchived,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(taskId))
         {

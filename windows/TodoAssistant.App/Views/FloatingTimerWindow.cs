@@ -11,6 +11,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.Graphics;
 using WinRT.Interop;
@@ -307,10 +308,8 @@ public sealed class FloatingTimerManager : IDisposable
             {
                 UiSafe.Run(async () =>
                 {
-                    await _repository.MarkDoneAsync(target.OccurrenceId);
-                    MainWindow.ShowUndoBanner(
-                        ActionCopyCatalog.FormatCompleted(target.Title),
-                        async () => await _repository.ReopenOccurrenceAsync(target.OccurrenceId, isUndo: true));
+                    OccurrenceActionResult res = await _repository.MarkDoneAsync(target.OccurrenceId);
+                    MainWindow.ShowUndoBanner(ActionCopyCatalog.FormatCompleted(target.Title), res.UndoToken);
                 }, "完成悬浮计时");
             };
 

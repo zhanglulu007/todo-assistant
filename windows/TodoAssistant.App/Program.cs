@@ -70,9 +70,9 @@ public static class Program
         AppInstance mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
         if (!mainInstance.IsCurrent)
         {
-            // When launched via COM toast activation while the primary instance already exists,
-            // COM routes Activate directly to the primary instance; avoid forcing the window open.
-            if (StartedFromToast)
+            // When launched via COM toast activation or --background while primary instance already exists,
+            // avoid forcing the existing window open.
+            if (StartedFromToast || (StartInBackground && string.IsNullOrWhiteSpace(InitialAction)))
             {
                 return 0;
             }

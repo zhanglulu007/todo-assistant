@@ -11,16 +11,20 @@
             x:Name="CardBorder"
             Style="{StaticResource IosGroupedCardStyle}"
             Padding="18,16">
-            <Grid ColumnSpacing="16">
+            <Grid x:Name="CardContentGrid" ColumnSpacing="16" RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="ReadoutColumn" Width="Auto" />
+                    <ColumnDefinition x:Name="ActionsColumn" Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- 72px Circular Progress Ring -->
-                <Grid Grid.Column="0" Width="72" Height="72" VerticalAlignment="Center">
+                <!-- 72px (52px in compact) Circular Progress Ring -->
+                <Grid x:Name="RingContainer" Grid.Row="0" Grid.Column="0" Width="72" Height="72" VerticalAlignment="Center">
                     <ProgressRing
                         x:Name="NormalRing"
                         Width="72"
@@ -51,7 +55,7 @@
                 </Grid>
 
                 <!-- Title + Status + Target Time -->
-                <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center">
+                <StackPanel x:Name="InfoStack" Grid.Row="0" Grid.Column="1" Spacing="5" VerticalAlignment="Center">
                     <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="4">
                         <TextBlock
                             x:Name="TitleText"
@@ -72,12 +76,19 @@
                 <!-- 36px Tabular Countdown Readout -->
                 <TextBlock
                     x:Name="RemainingBlock"
+                    Grid.Row="0"
                     Grid.Column="2"
                     Style="{StaticResource TimerHeroStyle}"
                     VerticalAlignment="Center" />
 
-                <!-- Unified Action Buttons: +5 / +10 / 完成 / ✕取消 -->
-                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <!-- Unified Action Buttons: +5 / +10 / 完成 / 悬浮 / ✕取消 -->
+                <controls:FlowWrapPanel
+                    x:Name="ActionsPanel"
+                    Grid.Row="0"
+                    Grid.Column="3"
+                    HorizontalSpacing="6"
+                    VerticalSpacing="6"
+                    VerticalAlignment="Center">
                     <Button
                         x:Name="Extend5Button"
                         Content="+5 分"
@@ -111,7 +122,7 @@
                         Click="Cancel_Click">
                         <FontIcon Glyph="&#xE711;" FontSize="13" Foreground="{ThemeResource DangerSoftFgBrush}" />
                     </Button>
-                </StackPanel>
+                </controls:FlowWrapPanel>
             </Grid>
         </Border>
 

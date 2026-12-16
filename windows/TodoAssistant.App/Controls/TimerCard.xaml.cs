@@ -20,6 +20,13 @@ public sealed partial class TimerCard : UserControl
             typeof(TimerCard),
             new PropertyMetadata(null, OnTimerItemChanged));
 
+    public static readonly DependencyProperty IsCompactProperty =
+        DependencyProperty.Register(
+            nameof(IsCompact),
+            typeof(bool),
+            typeof(TimerCard),
+            new PropertyMetadata(false, OnIsCompactChanged));
+
     public event EventHandler<ActiveTimerDisplayItem>? ExtendFiveRequested;
     public event EventHandler<ActiveTimerDisplayItem>? ExtendTenRequested;
     public event EventHandler<ActiveTimerDisplayItem>? CompleteRequested;
@@ -35,15 +42,83 @@ public sealed partial class TimerCard : UserControl
         set => SetValue(TimerItemProperty, value);
     }
 
+    public bool IsCompact
+    {
+        get => (bool)GetValue(IsCompactProperty);
+        set => SetValue(IsCompactProperty, value);
+    }
+
     public TimerCard()
     {
         InitializeComponent();
         ActualThemeChanged += (_, _) => SyncFromItem();
+        SizeChanged += (_, _) => ApplyCompactLayout();
+        Loaded += (_, _) =>
+        {
+            AttachItemIfNeeded();
+            ApplyCompactLayout();
+            SyncFromItem();
+        };
         Unloaded += (_, _) =>
         {
             DetachItem();
             StopBreathingIfNeeded();
         };
+    }
+
+    private static void OnIsCompactChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is TimerCard card)
+        {
+            card.ApplyCompactLayout();
+        }
+    }
+
+    private void ApplyCompactLayout()
+    {
+        bool useCompact = IsCompact || (ActualWidth > 0 && ActualWidth < 640);
+        if (useCompact)
+        {
+            CardBorder.Padding = new Thickness(14, 12, 14, 12);
+            CardContentGrid.ColumnSpacing = 12;
+            RingContainer.Width = 52;
+            RingContainer.Height = 52;
+            NormalRing.Width = 52;
+            NormalRing.Height = 52;
+            OverdueRing.Width = 52;
+            OverdueRing.Height = 52;
+            RingGlyph.FontSize = 16;
+
+            RemainingBlock.FontSize = 24;
+            Grid.SetRow(RemainingBlock, 0);
+            Grid.SetColumn(RemainingBlock, 2);
+            Grid.SetColumnSpan(RemainingBlock, 2);
+
+            Grid.SetRow(ActionsPanel, 1);
+            Grid.SetColumn(ActionsPanel, 0);
+            Grid.SetColumnSpan(ActionsPanel, 4);
+        }
+        else
+        {
+            CardBorder.Padding = new Thickness(18, 16, 18, 16);
+            CardContentGrid.ColumnSpacing = 16;
+            RingContainer.Width = 72;
+            RingContainer.Height = 72;
+            NormalRing.Width = 72;
+            NormalRing.Height = 72;
+            OverdueRing.Width = 72;
+            OverdueRing.Height = 72;
+            RingGlyph.FontSize = 20;
+
+            RemainingBlock.ClearValue(TextBlock.FontSizeProperty);
+            Grid.SetRow(RemainingBlock, 0);
+            Grid.SetColumn(RemainingBlock, 2);
+            Grid.SetColumnSpan(RemainingBlock, 1);
+
+            Grid.SetRow(ActionsPanel, 0);
+            Grid.SetColumn(ActionsPanel, 3);
+            Grid.SetColumnSpan(ActionsPanel, 1);
+        }
     }
 
     private static void OnTimerItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -58,6 +133,15 @@ public sealed partial class TimerCard : UserControl
             }
 
             card.SyncFromItem();
+        }
+    }
+
+    private void AttachItemIfNeeded()
+    {
+        if (_subscribedItem is null && TimerItem is ActiveTimerDisplayItem item)
+        {
+            _subscribedItem = item;
+            item.PropertyChanged += OnItemPropertyChanged;
         }
     }
 

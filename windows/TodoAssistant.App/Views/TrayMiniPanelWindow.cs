@@ -12,8 +12,10 @@ using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Ai;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Presentation;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Core.Undo;
 using TodoAssistant.Presentation;
 using Windows.Graphics;
 using Windows.System;
@@ -48,9 +50,10 @@ public sealed class TrayMiniPanelWindow : Window
     private readonly TextBlock _emptyText;
     private readonly TextBox _quickAddBox;
 
-    private readonly List<(ActiveTimerDisplayItem Item, TextBlock TimeBlock)> _activeTimerRows = [];
+    private readonly List<(ActiveTimerDisplayItem Item, Border Card, TextBlock TimeBlock)> _activeTimerRows = [];
     private DateTimeOffset _lastShownUtc = DateTimeOffset.MinValue;
     private bool _isVisible;
+    private bool _isSubmittingQuickAdd;
     private bool _allowClose;
 
     public bool IsPanelVisible => _isVisible;
@@ -256,10 +259,16 @@ public sealed class TrayMiniPanelWindow : Window
             }
 
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            foreach (var (item, block) in _activeTimerRows)
+            foreach (var (item, card, block) in _activeTimerRows)
             {
+                bool wasOverdue = item.IsOverdue;
                 item.UpdateTick(nowMs);
                 block.Text = item.RemainingText;
+                if (item.IsOverdue != wasOverdue)
+                {
+                    card.BorderBrush = ThemeResourceLookup.GetBrush(_rootGrid, item.IsOverdue ? "DangerBorderBrush" : "CardBorderBrush");
+                    block.Foreground = ThemeResourceLookup.GetBrush(_rootGrid, item.IsOverdue ? "DangerSoftFgBrush" : "WarningSoftFgBrush");
+                }
             }
         };
 
@@ -377,7 +386,7 @@ public sealed class TrayMiniPanelWindow : Window
                     {
                         Text = disp.RemainingText,
                         Style = Application.Current.Resources["ItemTitleStyle"] as Style,
-                        Foreground = ThemeResourceLookup.GetBrush(_rootGrid, disp.IsOverdue ? "DangerPrimaryBrush" : "WarningPrimaryBrush"),
+                        Foreground = ThemeResourceLookup.GetBrush(_rootGrid, disp.IsOverdue ? "DangerSoftFgBrush" : "WarningSoftFgBrush"),
                         VerticalAlignment = VerticalAlignment.Center
                     };
                     Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(timeBlock, FontNumeralAlignment.Tabular);
@@ -394,7 +403,8 @@ public sealed class TrayMiniPanelWindow : Window
                     AutomationProperties.SetName(doneBtn, $"完成计时「{timerTitle}」");
                     doneBtn.Click += (_, _) => UiSafe.Run(async () =>
                     {
-                        await _repository.MarkDoneAsync(occId);
+                        OccurrenceActionResult result = await _repository.MarkDoneAsync(occId);
+                        MainWindow.ShowUndoBanner($"已完成「{timerTitle}」", result.UndoToken);
                         await RefreshDataAsync();
                     }, "完成计时");
                     Grid.SetColumn(doneBtn, 2);
@@ -404,7 +414,7 @@ public sealed class TrayMiniPanelWindow : Window
                     g.Children.Add(doneBtn);
                     card.Child = g;
                     _timersContainer.Children.Add(card);
-                    _activeTimerRows.Add((disp, timeBlock));
+                    _activeTimerRows.Add((disp, card, timeBlock));
                 }
 
                 if (_isVisible && !_tickTimer.IsEnabled)
@@ -427,9 +437,18 @@ public sealed class TrayMiniPanelWindow : Window
 
             _emptyText.Visibility = combined.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+            long nowMs = nowLocal.ToUnixTimeMilliseconds();
+            string localTzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
             foreach (var (occ, isOverdue) in combined)
             {
                 OccurrenceWithTask captured = occ;
+                PresentationModel pres = ReminderPresentation.Of(
+                    captured.Occurrence,
+                    captured.Task,
+                    nowMs,
+                    TimeZoneInfo.Local,
+                    timezoneId: localTzId);
+
                 var rowBorder = new Border
                 {
                     Background = ThemeResourceLookup.GetBrush(_rootGrid, "CardSurfaceBrush"),
@@ -446,13 +465,14 @@ public sealed class TrayMiniPanelWindow : Window
 
                 var checkBtn = new CircleCheckButton
                 {
-                    Tone = isOverdue ? "Danger" : "Accent",
+                    Tone = pres.IndicatorAccent.ToToneString(),
                     TaskTitle = captured.Task.Title,
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 checkBtn.Click += (_, _) => UiSafe.Run(async () =>
                 {
-                    await _repository.MarkDoneAsync(captured.Occurrence.Id);
+                    OccurrenceActionResult result = await _repository.MarkDoneAsync(captured.Occurrence.Id);
+                    MainWindow.ShowUndoBanner($"已完成「{captured.Task.Title}」", result.UndoToken);
                     await RefreshDataAsync();
                 }, "完成待办");
                 Grid.SetColumn(checkBtn, 0);
@@ -466,17 +486,17 @@ public sealed class TrayMiniPanelWindow : Window
                     TextTrimming = TextTrimming.CharacterEllipsis
                 });
 
-                long? effMs = captured.Occurrence.SnoozeUntilMs ?? captured.Occurrence.ScheduledAtMs;
-                string timeText = effMs.HasValue
-                    ? (isOverdue
-                        ? RelativeTimeFormatter.FormatOverdueDuration(effMs.Value, nowLocal.ToUnixTimeMilliseconds())
-                        : RelativeTimeFormatter.FormatRelativeDateTime(effMs.Value, nowLocal))
-                    : "未设时间";
+                string subtitleBrush = pres.Accent switch
+                {
+                    PresentationAccent.Danger => "DangerSoftFgBrush",
+                    PresentationAccent.Warning => "WarningSoftFgBrush",
+                    _ => "TextSecondaryBrush"
+                };
                 info.Children.Add(new TextBlock
                 {
-                    Text = timeText,
+                    Text = pres.Subtitle,
                     Style = Application.Current.Resources["CaptionTextStyle"] as Style,
-                    Foreground = ThemeResourceLookup.GetBrush(_rootGrid, isOverdue ? "DangerSoftFgBrush" : "TextSecondaryBrush")
+                    Foreground = ThemeResourceLookup.GetBrush(_rootGrid, subtitleBrush)
                 });
                 Grid.SetColumn(info, 1);
 
@@ -511,7 +531,11 @@ public sealed class TrayMiniPanelWindow : Window
             var mi = new MenuFlyoutItem { Text = label };
             mi.Click += (_, _) => UiSafe.Run(async () =>
             {
+                Occurrence prev = target.Occurrence.Clone();
                 await _repository.SnoozeOccurrenceAsync(target.Occurrence.Id, untilMs, nowMs, mins);
+                MainWindow.ShowUndoBanner(
+                    $"已推迟「{target.Task.Title}」至 {label}",
+                    new OccurrenceUndoToken(prev, "snooze"));
                 await RefreshDataAsync();
             }, "推迟提醒");
             menu.Items.Add(mi);
@@ -525,50 +549,75 @@ public sealed class TrayMiniPanelWindow : Window
 
     private async Task SubmitQuickAddAsync()
     {
+        if (_isSubmittingQuickAdd) return;
         string raw = _quickAddBox.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw)) return;
 
-        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        string tz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
-        AckMode defaultAck = EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode);
-
-        InlineQuickAddPreview? parsed = QuickAddInlineParser.TryParse(raw, nowMs, tz, defaultAck);
-        TaskItem task;
-        if (parsed is not null)
+        _isSubmittingQuickAdd = true;
+        try
         {
-            task = new TaskItem
-            {
-                Title = parsed.CleanedTitle,
-                TriggerType = parsed.TriggerType,
-                DueAtMs = parsed.DueAtMs,
-                RRule = parsed.RRule,
-                IntervalDays = parsed.IntervalDays,
-                TimerMinutes = parsed.TimerMinutes,
-                TimeOfDayMinutes = parsed.TimeOfDayMinutes,
-                Timezone = tz,
-                AckMode = parsed.DetectedAckMode ?? defaultAck,
-                NagPolicyJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson(),
-                CalendarMode = EnumWireExtensions.ParseCalendarMode(_settings.DefaultCalendarMode)
-            };
-        }
-        else
-        {
-            var (trigger, dueMs, _) = DefaultScheduleCalculator.ComputeQuickAddPreset(_settings.QuickAddDefaultPreset, nowMs, tz);
-            task = new TaskItem
-            {
-                Title = raw,
-                TriggerType = trigger,
-                DueAtMs = dueMs,
-                Timezone = tz,
-                AckMode = defaultAck,
-                NagPolicyJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson(),
-                CalendarMode = EnumWireExtensions.ParseCalendarMode(_settings.DefaultCalendarMode)
-            };
-        }
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string tz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+            AckMode defaultAck = EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode);
+            QuietHoursPolicy qh = _settings.GetQuietHoursPolicy();
 
-        await _repository.CreateTaskAsync(task).ConfigureAwait(false);
-        _diagnostics.RunOnUi(() => _quickAddBox.Text = string.Empty);
-        await RefreshDataAsync().ConfigureAwait(false);
+            InlineQuickAddPreview? parsed = QuickAddInlineParser.TryParse(raw, nowMs, tz, defaultAck);
+            TaskItem task;
+            if (parsed is not null)
+            {
+                bool isInbox = parsed.TriggerType == TriggerType.Inbox;
+                task = new TaskItem
+                {
+                    Title = parsed.CleanedTitle,
+                    TriggerType = parsed.TriggerType,
+                    DueAtMs = parsed.DueAtMs,
+                    RRule = parsed.RRule,
+                    IntervalDays = parsed.IntervalDays,
+                    TimerMinutes = parsed.TimerMinutes,
+                    TimeOfDayMinutes = parsed.TimeOfDayMinutes,
+                    LunarMonth = parsed.LunarMonth,
+                    LunarDay = parsed.LunarDay,
+                    LunarIsLeap = parsed.LunarIsLeap,
+                    Timezone = tz,
+                    AckMode = isInbox ? AckMode.Notify : (parsed.DetectedAckMode ?? defaultAck),
+                    NagPolicyJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson(),
+                    CalendarMode = isInbox ? CalendarMode.Off : EnumWireExtensions.ParseCalendarMode(_settings.DefaultCalendarMode)
+                };
+                if (parsed.LeadReminders.Count > 0)
+                {
+                    task.SetLeadReminders(parsed.LeadReminders);
+                }
+            }
+            else
+            {
+                var (trigger, dueMs, _) = DefaultScheduleCalculator.ComputeQuickAddPreset(_settings.QuickAddDefaultPreset, nowMs, tz, qh);
+                bool isInbox = trigger == TriggerType.Inbox;
+                task = new TaskItem
+                {
+                    Title = raw,
+                    TriggerType = trigger,
+                    DueAtMs = dueMs,
+                    Timezone = tz,
+                    AckMode = isInbox ? AckMode.Notify : defaultAck,
+                    NagPolicyJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson(),
+                    CalendarMode = isInbox ? CalendarMode.Off : EnumWireExtensions.ParseCalendarMode(_settings.DefaultCalendarMode)
+                };
+            }
+
+            TaskItem created = await _repository.CreateTaskAsync(task).ConfigureAwait(false);
+            _diagnostics.RunOnUi(() =>
+            {
+                _quickAddBox.Text = string.Empty;
+                MainWindow.ShowUndoBanner(
+                    ActionCopyCatalog.FormatSaved(created.Title, created.TriggerType, isEdit: false),
+                    new TaskCreateUndoToken(created.Id));
+            });
+            await RefreshDataAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _isSubmittingQuickAdd = false;
+        }
     }
 
     [DllImport("user32.dll")]

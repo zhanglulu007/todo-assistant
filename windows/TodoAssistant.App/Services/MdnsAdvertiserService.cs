@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Makaretu.Dns;
 using Microsoft.Extensions.Logging;
@@ -35,6 +36,13 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
     private ServiceDiscovery? _serviceDiscovery;
     private ServiceProfile? _serviceProfile;
     private bool _makaretuActive;
+    private bool _networkSubscribed;
+    private Timer? _networkDebounceTimer;
+    private string? _makaretuInstanceName;
+    private string? _makaretuDeviceId;
+    private string? _makaretuDeviceName;
+    private int _makaretuPort;
+    private HashSet<string> _makaretuAdvertisedIps = new(StringComparer.OrdinalIgnoreCase);
 
     public string BackendName { get; private set; } = "未启动";
     public bool IsRegistered { get; private set; }
@@ -118,6 +126,8 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
         int port,
         CancellationToken cancellationToken)
     {
+        GCHandle callbackPin = default;
+        bool deferFreeUntilCallback = false;
         try
         {
             string serviceName = $"{instanceName}.{ProtocolConstants.MdnsServiceType}.local";
@@ -143,10 +153,8 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
             }
 
             var tcs = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
-            GCHandle callbackPin = default;
             int callbackInvoked = 0;
             IntPtr capturedInstancePtr = instancePtr;
-            bool deferFreeUntilCallback = false;
 
             NativeMdnsInterop.DnsServiceRegisterCompleteCallback callback = (status, _, callbackInstance) =>
             {
@@ -210,50 +218,53 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                 return (false, $"DnsServiceRegister 返回错误码 {rc}");
             }
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            uint callbackStatus = NativeMdnsInterop.ErrorSuccess;
+            if (rc == NativeMdnsInterop.DnsRequestPending)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
 
-            uint callbackStatus;
-            try
-            {
-                callbackStatus = await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // S-11: Cancel pending native registration and wait up to 2s for callback drain.
                 try
                 {
-                    _ = NativeMdnsInterop.DnsServiceRegisterCancel(ref _nativeCancel);
-                    await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                    callbackStatus = await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Callback still pending.
-                }
-
-                lock (_sync)
-                {
-                    if (Volatile.Read(ref callbackInvoked) == 1)
+                    // S-11: Cancel pending native registration and wait up to 2s for callback drain.
+                    try
                     {
-                        if (callbackPin.IsAllocated)
+                        _ = NativeMdnsInterop.DnsServiceRegisterCancel(ref _nativeCancel);
+                        await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Callback still pending.
+                    }
+
+                    lock (_sync)
+                    {
+                        if (Volatile.Read(ref callbackInvoked) == 1)
                         {
-                            callbackPin.Free();
+                            if (callbackPin.IsAllocated)
+                            {
+                                callbackPin.Free();
+                            }
+
+                            CleanupNativeInstanceOnly();
                         }
+                        else
+                        {
+                            // Leave callback pinned and instance pointer intact until late callback arrives (or process exit)
+                            // so native dnsapi worker thread can never jump to freed delegate/memory.
+                            deferFreeUntilCallback = true;
+                            _nativeInstancePtr = IntPtr.Zero;
+                            _registerCallback = null;
+                            _registerTcs = null;
+                        }
+                    }
 
-                        CleanupNativeInstanceOnly();
-                    }
-                    else
-                    {
-                        // Leave callback pinned and instance pointer intact until late callback arrives (or process exit)
-                        // so native dnsapi worker thread can never jump to freed delegate/memory.
-                        deferFreeUntilCallback = true;
-                        _nativeInstancePtr = IntPtr.Zero;
-                        _registerCallback = null;
-                        _registerTcs = null;
-                    }
+                    return (false, "DnsServiceRegister 回调超时 (5s)");
                 }
-
-                return (false, "DnsServiceRegister 回调超时 (5s)");
             }
 
             if (callbackPin.IsAllocated)
@@ -276,12 +287,51 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            if (callbackPin.IsAllocated && !deferFreeUntilCallback)
+            {
+                callbackPin.Free();
+            }
+
             CleanupNativeInstanceOnly();
             return (false, ex.Message);
         }
     }
 
     private void StartMakaretuFallback(string instanceName, string deviceId, string deviceName, int port)
+    {
+        IPAddress[] preferredAddresses = ResolvePreferredLanAddresses();
+        ServiceProfile profile = BuildMakaretuProfile(instanceName, deviceId, deviceName, port, preferredAddresses);
+
+        var mdns = new MulticastService();
+        var sd = new ServiceDiscovery(mdns);
+
+        mdns.Start();
+        sd.Advertise(profile);
+        sd.Announce(profile);
+
+        bool shouldSubscribe;
+        lock (_sync)
+        {
+            _multicastService = mdns;
+            _serviceDiscovery = sd;
+            _serviceProfile = profile;
+            _makaretuInstanceName = instanceName;
+            _makaretuDeviceId = deviceId;
+            _makaretuDeviceName = deviceName;
+            _makaretuPort = port;
+            _makaretuAdvertisedIps = preferredAddresses.Select(a => a.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _makaretuActive = true;
+            shouldSubscribe = !_networkSubscribed;
+            _networkSubscribed = true;
+        }
+
+        if (shouldSubscribe)
+        {
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        }
+    }
+
+    private static IPAddress[] ResolvePreferredLanAddresses()
     {
         IReadOnlyList<LanAddressInfo> lanIps = NetworkInfoHelper.GetActiveIpv4Addresses();
         IPAddress[] preferredAddresses = lanIps
@@ -296,27 +346,108 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                 .ToArray();
         }
 
-        var profile = preferredAddresses.Length > 0
-            ? new ServiceProfile(instanceName, ProtocolConstants.MdnsServiceType, checked((ushort)port), preferredAddresses)
+        return preferredAddresses;
+    }
+
+    private static ServiceProfile BuildMakaretuProfile(
+        string instanceName,
+        string deviceId,
+        string deviceName,
+        int port,
+        IPAddress[] addresses)
+    {
+        var profile = addresses.Length > 0
+            ? new ServiceProfile(instanceName, ProtocolConstants.MdnsServiceType, checked((ushort)port), addresses)
             : new ServiceProfile(instanceName, ProtocolConstants.MdnsServiceType, checked((ushort)port));
 
         profile.AddProperty("id", deviceId);
         profile.AddProperty("v", ProtocolConstants.ProtocolVersion.ToString());
         profile.AddProperty("name", deviceName);
+        return profile;
+    }
 
-        var mdns = new MulticastService();
-        var sd = new ServiceDiscovery(mdns);
-
-        mdns.Start();
-        sd.Advertise(profile);
-        sd.Announce(profile);
-
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
         lock (_sync)
         {
-            _multicastService = mdns;
-            _serviceDiscovery = sd;
-            _serviceProfile = profile;
-            _makaretuActive = true;
+            if (!_makaretuActive)
+            {
+                return;
+            }
+
+            _networkDebounceTimer?.Dispose();
+            _networkDebounceTimer = new Timer(
+                _ => RefreshMakaretuAddressesAfterNetworkChange(),
+                null,
+                dueTime: TimeSpan.FromMilliseconds(1500),
+                period: Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void RefreshMakaretuAddressesAfterNetworkChange()
+    {
+        try
+        {
+            IPAddress[] nextAddresses = ResolvePreferredLanAddresses();
+            if (nextAddresses.Length == 0)
+            {
+                return;
+            }
+
+            HashSet<string> nextSet = nextAddresses.Select(a => a.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            ServiceDiscovery? sd;
+            ServiceProfile? oldProfile;
+            string? instanceName;
+            string? deviceId;
+            string? deviceName;
+            int port;
+
+            lock (_sync)
+            {
+                if (!_makaretuActive || _serviceDiscovery is null || _makaretuInstanceName is null ||
+                    _makaretuDeviceId is null || _makaretuDeviceName is null)
+                {
+                    return;
+                }
+
+                if (_makaretuAdvertisedIps.SetEquals(nextSet))
+                {
+                    return;
+                }
+
+                sd = _serviceDiscovery;
+                oldProfile = _serviceProfile;
+                instanceName = _makaretuInstanceName;
+                deviceId = _makaretuDeviceId;
+                deviceName = _makaretuDeviceName;
+                port = _makaretuPort;
+            }
+
+            ServiceProfile updatedProfile = BuildMakaretuProfile(instanceName, deviceId, deviceName, port, nextAddresses);
+            if (oldProfile is not null)
+            {
+                try { sd.Unadvertise(oldProfile); } catch { }
+            }
+
+            sd.Advertise(updatedProfile);
+            sd.Announce(updatedProfile);
+
+            lock (_sync)
+            {
+                if (_makaretuActive && ReferenceEquals(_serviceDiscovery, sd))
+                {
+                    _serviceProfile = updatedProfile;
+                    _makaretuAdvertisedIps = nextSet;
+                }
+            }
+
+            string ipList = string.Join(", ", nextSet.OrderBy(x => x, StringComparer.Ordinal));
+            _logger.LogInformation("Refreshed Makaretu mDNS addresses after network change: {Ips}", ipList);
+            _ = RecordEventAsync("mdns_network_refreshed", "网络切换后已刷新 mDNS 广播地址", ipList);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to refresh Makaretu mDNS profile after network address change.");
         }
     }
 
@@ -417,9 +548,16 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
         ServiceDiscovery? sd;
         ServiceProfile? profile;
         MulticastService? mdns;
+        Timer? debounceTimer;
+        bool shouldUnsubscribe;
 
         lock (_sync)
         {
+            debounceTimer = _networkDebounceTimer;
+            _networkDebounceTimer = null;
+            shouldUnsubscribe = _networkSubscribed;
+            _networkSubscribed = false;
+
             if (!_makaretuActive)
             {
                 sd = null;
@@ -435,8 +573,16 @@ public sealed class MdnsAdvertiserService : IAsyncDisposable
                 _serviceDiscovery = null;
                 _serviceProfile = null;
                 _multicastService = null;
+                _makaretuAdvertisedIps.Clear();
             }
         }
+
+        if (shouldUnsubscribe)
+        {
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        }
+
+        debounceTimer?.Dispose();
 
         try
         {

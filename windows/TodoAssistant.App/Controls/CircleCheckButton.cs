@@ -161,6 +161,7 @@ public sealed class CircleCheckButton : Button
         "warning" => "WarningPrimaryBrush",
         "success" => "SuccessPrimaryBrush",
         "ai" => "AiAccentBrush",
+        "neutral" => "TextTertiaryBrush",
         _ => "AccentPrimaryBrush"
     };
 
@@ -170,6 +171,7 @@ public sealed class CircleCheckButton : Button
         "warning" => "WarningSoftBgBrush",
         "success" => "SuccessSoftBgBrush",
         "ai" => "AiSoftBgBrush",
+        "neutral" => "InputFillBrush",
         _ => "AccentSoftBgBrush"
     };
 

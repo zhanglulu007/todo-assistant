@@ -198,6 +198,38 @@
       "windowStartIso": "2026-12-01T00:00:00+08:00",
       "windowEndIso": "2026-12-31T23:59:59+08:00",
       "expectedIso": []
+    },
+    {
+      "name": "dst_new_york_spring_forward_gap_shifts_full_hour",
+      "task": {
+        "triggerType": "rrule",
+        "dueAtIso": "2026-03-07T02:30:00-05:00",
+        "rrule": "FREQ=DAILY;COUNT=3",
+        "timezone": "America/New_York"
+      },
+      "windowStartIso": "2026-03-07T00:00:00-05:00",
+      "windowEndIso": "2026-03-09T23:59:59-04:00",
+      "expectedIso": [
+        "2026-03-07T02:30:00-05:00",
+        "2026-03-08T03:30:00-04:00",
+        "2026-03-09T02:30:00-04:00"
+      ]
+    },
+    {
+      "name": "dst_new_york_fall_back_overlap_picks_earlier_offset",
+      "task": {
+        "triggerType": "rrule",
+        "dueAtIso": "2026-10-31T01:30:00-04:00",
+        "rrule": "FREQ=DAILY;COUNT=3",
+        "timezone": "America/New_York"
+      },
+      "windowStartIso": "2026-10-31T00:00:00-04:00",
+      "windowEndIso": "2026-11-02T23:59:59-05:00",
+      "expectedIso": [
+        "2026-10-31T01:30:00-04:00",
+        "2026-11-01T01:30:00-04:00",
+        "2026-11-02T01:30:00-05:00"
+      ]
     }
   ],
   "intervalNextCases": [
@@ -216,6 +248,22 @@
       "timezone": "Asia/Shanghai",
       "completedAtIso": "2026-12-25T14:20:00+08:00",
       "expectedNextIso": "2027-01-08T09:00:00+08:00"
+    },
+    {
+      "name": "dst_new_york_interval_lands_in_spring_gap",
+      "intervalDays": 1,
+      "timeOfDayMinutes": 150,
+      "timezone": "America/New_York",
+      "completedAtIso": "2026-03-07T10:00:00-05:00",
+      "expectedNextIso": "2026-03-08T03:30:00-04:00"
+    },
+    {
+      "name": "dst_new_york_interval_lands_in_fall_overlap",
+      "intervalDays": 1,
+      "timeOfDayMinutes": 90,
+      "timezone": "America/New_York",
+      "completedAtIso": "2026-10-31T10:00:00-04:00",
+      "expectedNextIso": "2026-11-01T01:30:00-04:00"
     }
   ],
   "deadlineLeadCases": [

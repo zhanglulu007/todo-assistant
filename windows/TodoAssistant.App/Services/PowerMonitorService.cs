@@ -155,9 +155,11 @@ public sealed class PowerMonitorService : IPowerEvents, IDisposable
             return;
         }
 
-        // Skip if a real WM_POWERBROADCAST resume already signaled within the last 10 seconds.
+        // Skip if a real WM_POWERBROADCAST resume already signaled within the last 10 seconds
+        // (guard >= 0 so backward wall-clock jumps are never suppressed).
         long lastResume = Interlocked.Read(ref _lastResumeSignaledUtcMs);
-        if (nowWallMs - lastResume < 10_000L)
+        long sinceLastResume = nowWallMs - lastResume;
+        if (sinceLastResume >= 0 && sinceLastResume < 10_000L)
         {
             return;
         }

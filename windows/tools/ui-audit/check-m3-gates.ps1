@@ -19,7 +19,7 @@ $violations = [System.Collections.Generic.List[string]]::new()
 
 Write-Host "[M3-GATE] Scanning $appRoot ..."
 
-# 1. I-19: Zero forbidden terminology drift in user-facing App XAML/CS (excluding DiagnosticsPage legacy fallback)
+# 1. I-19: Zero forbidden terminology drift in user-facing App XAML/CS
 $forbiddenCopy = @(
     @{ Pattern = '快速记录'; Reason = 'Use canonical term 速记 (I-19)' },
     @{ Pattern = '快速添加待办'; Reason = 'Use canonical term 速记 / 新建待办 (I-19)' },
@@ -29,8 +29,7 @@ $forbiddenCopy = @(
 
 $uiFiles = Get-ChildItem -Path $appRoot -Recurse -Include *.xaml,*.cs |
     Where-Object {
-        $_.FullName -notmatch '\\(bin|obj)\\' -and
-        $_.FullName -notmatch '\\Views\\DiagnosticsPage\.'
+        $_.FullName -notmatch '\\(bin|obj)\\'
     }
 
 foreach ($file in $uiFiles) {
@@ -90,8 +89,7 @@ foreach ($file in $errFiles) {
 }
 
 # 4. U-04: Views/*.xaml must use canonical Typography styles on TextBlocks (zero hardcoded TextBlock FontSize=)
-$viewXamls = Get-ChildItem -Path (Join-Path $appRoot "Views") -Filter *.xaml |
-    Where-Object { $_.Name -ne 'DiagnosticsPage.xaml' }
+$viewXamls = Get-ChildItem -Path (Join-Path $appRoot "Views") -Filter *.xaml
 
 $hardcodedTextBlockFontSizes = 0
 foreach ($file in $viewXamls) {
