@@ -4,6 +4,42 @@
 
 ---
 
+## [1.5.2] - 2026-12-16
+
+面向 Windows 端的 **稳定性、低功耗、安全加固与跨端语义对齐** 版本（涵盖升级路线 M2 全部事项）：新增 SQLite 版本化迁移框架（v2–v5）、零污染临时倒计时、DPAPI 同步密钥加密、滚转文件日志与脱敏诊断包导出、现代待机与托盘自愈，并同步更新共享规范与 Android 端。
+
+### 新功能
+- **临时倒计时与旧模板清理（`F-23` / `N-28`）**：计时页快捷倒计时芯片改用本地 `adhoc_timer_tasks` 表（v4 迁移），不生成永久计时模板、不污染「全部」列表和配对手机端，完成后自动软删除；设置页新增「清理旧快速计时模板」预览与一键安全清理工具。
+- **滚转文件日志与诊断包导出（`E-08`）**：日志自动写入 `%LOCALAPPDATA%\TodoAssistant\logs\app-YYYYMMDD.log`（单文件 5 MB、保留 5 份，诊断页支持运行时切换 `Info / Debug` 级别）；新增「导出诊断包」一键打包日志、`startup-trace.log`、脱敏配置与状态摘要（严格排除数据库与密钥文件）。
+- **SQLite Schema 版本化迁移框架（`E-03`）**：支持自动 `VACUUM INTO backups/pre-migrate-v{n}.db` 迁移前备份与失败只读保护降级，新增 v2（`sync_peers.shared_secret_enc`）、v3（`auto_vacuum=INCREMENTAL`）、v4（`adhoc_timer_tasks`）、v5（`timer_template_meta`）。
+
+### 体验改进
+- **后台能耗与常驻内存优化（`S-13` / `N-14` / `S-14` / `S-15` / `S-16` / `S-17`）**：窗口隐藏至托盘时彻底停止 1s 页面计时器（后台 Tick 归零）；后台启动延迟首屏导航、隐藏 5 分钟自动卸载页面并回收工作集；`spike_event_log` 改为 30s 批量落库与 6 小时定期裁剪（保留最近 2000 条且 30 天内 + `wal_checkpoint` + 7 天增量清理）；UDP 唤醒广播 3s 防抖并将网卡枚举移出 UI 线程。
+- **跨午夜自动刷新与凌晨预设修正（`N-08` / `N-21`）**：新增 `DayChanged` 午夜切换自动刷新；同步修改 `spec/recurrence.md`、`nag_policy_vectors.json` 及 Android/Windows 双端逻辑——凌晨 `00:00–04:59` 时「明早 / 明天 09:00」解析为当天 09:00，「今晚」标签显示为「今天 20:00」。
+- **Windows 系统集成增强（`S-34`–`S-38` / `N-56`–`N-58`）**：支持 S0ix 现代待机 `RegisterSuspendResumeNotification` + 60s 时钟跳变兜底；监听 `TaskbarCreated` 在 Explorer 重启后自动重建托盘图标并保留缓存计数；准确区分“静默中（至 HH:mm）”与计数去重；托盘启计时失败发送 Toast 提醒；检测 `StartupApproved\Run` 系统禁用状态并提供跳转系统设置入口；精细校验防火墙端口/方向/动作及 `-Program` 限定；跨屏拖动时响应 `WM_DPICHANGED` 重算最小窗口尺寸。
+
+### 问题修复
+- **数据与同步安全（`S-18`–`S-26` / `S-29`）**：SQLite 改为 `Cache=Private` 并统一连接 PRAGMA；`SettingsStore` 增加 `IOException` 退避重试与损坏 JSON 备份并保留原 `DeviceId`；同步推送外键违例返回 `400 orphan_reference` 且 HLC 改在事务提交后推进；搜索 `LIKE` 正确转义 `% _ \`；禁止直接启动已归档计时模板；同步对端密钥改为 DPAPI 加密存储（读到旧明文自动加密回写）；修复 WebSocket 同设备替换竞态、`hello` 帧乱序、300ms 尾沿合并防回发以及 10 分钟 LRU 升级防重放。
+- **AI 与离线解析修复（`S-27` / `S-28` / `S-30`–`S-33` / `N-43`）**：DeepSeek ASR 强制使用 `LlmBaseUrl`，OpenAI 兼容 ASR 绝不回退泄露 `llmApiKey`；部分执行失败时仅移除已勾选且成功项；录音前预检 ASR 配置并提示 `Win+H` 系统听写；窗口隐藏自动取消录音；显式口述时长仅作用于本次计时不修改模板；同步双端及 `nl_parser_vectors.json`（34 条）补齐「明晚」、行首锚点、`二十[一-九]`、「零」、单字「分」边界用例。
+- **交互与可靠性修复（`S-09` / `S-10` / `N-19` / `N-20` / `N-23` / `N-25` / `N-26` / `N-29` / `N-32` / `N-35` / `N-53`）**：编辑器按任务自身时区回显与保存；撤销已过期「完成」后恢复催办间隔；提前提醒 Toast 改为「知道了」按钮；修正计时 Toast 实际时长文案；速记、计时、编辑器全面加入防重复提交与并发确认；隐藏态速记补充 Toast 确认；设置页数字/时间项 600ms 防抖保存；`async void` 与剪贴板重试统一由 `UiSafe` / `ClipboardHelper` 兜底。
+- **双端版本同步与随包产物**：Android 端同步升级至 **`v1.5.2`（`versionCode 10502`）**，合入 `S-03` 墓碑复活、`S-32` 34 条离线解析向量与 `N-21` 凌晨预设对齐；发布目录继续随包附带官方原版 **`shizuku-v13.6.0-release.apk`**。
+
+---
+
+## [1.5.1] - 2026-12-16
+
+Windows 端 **核心提醒可靠性与视觉主题热修复** 版本（涵盖升级路线 M0 与 M1 全部事项）：抽出独立可测试的 `TodoAssistant.Presentation` 层，彻底修复全部 P0 提醒/线程/互操作/主题缺陷，并补齐自动化测试与 UI 像素审计基线。
+
+### 新功能与工程化
+- **工程基建与测试隔离（`E-04` / `E-05` / `E-06` / `E-01a` / `E-07a`）**：新增 `--data-dir` 与 `--no-tray` 隔离启动参数及脱敏演示库生成工具；建立 `windows/tools/ui-audit` 自动化截图、UIA 导出、像素断言与性能基线采集脚本；抽出无 WinUI 依赖的 `TodoAssistant.Presentation` 与测试工程；CI 增补 Presentation 测试与 Windows App Release x64 编译门禁。
+
+### 问题修复
+- **提醒链路与跨端一致（`S-01`–`S-06` / `N-17` / `N-18` / `N-24`）**：Toast 冷启动动作排队并带 30s 过期重放；按 `spec/recurrence.md` D5 完整落地夜间静默（`SuppressPopup` 静默投递 + 推迟后续催办 + 汇总推迟 + 结束后合并）；修复取消归档、改期对账、保留截止前推迟，并将 A→B→A 墓碑复活规则写入 `spec/recurrence.md` 同步双端及 `SyncFuzzer`；本地状态变化同步撤销旧 Toast 并补齐状态机终态守卫与完成/跳过幂等；修复唤醒补发抢锁与文案区分、Toast 原子去重、Deadline 误唤醒写库以及 emoji 代理对安全截断。
+- **UI 线程、弹窗与原生互操作安全（`S-07` / `S-08` / `S-11` / `S-12` / `N-36` / `N-37`）**：语音转写后在 UI 线程同步文本并解析；新增 `DialogService` 非排队互斥门禁并迁移全部弹窗调用点；修复 Win32 mDNS 超时回调悬空与 `winmm` 录音 `waveInReset` / 停止竞态；补齐启动失败原生弹窗与非致命 UI 异常全局兜底。
+- **设计系统与主题生效（`U-01` / `U-02` / `N-09`）**：将 `App.xaml` 拆分为 `Themes/{Colors,FluentOverrides,Typography,Controls}.xaml` 并置于 `XamlControlsResources` 之后，补齐 `SystemAccentColor` 色阶与 `DefaultContentDialogStyle` / 遮罩令牌覆盖，修复浅/深色强调色、iOS 绿开关、深色成功 InfoBar 与浅色系统下深色弹窗亮灰遮罩问题（像素断言 10/10 通过）。
+
+---
+
 ## [1.5.0] - 2026-12-14
 
 针对支持独立实体 AI 键的小米 **HyperOS 4.0（Android 17）** 机型（如小米 18）推出 **免 Root AI 实体键深度接管**、**顶部通知栏样式语音悬浮卡片** 与 **X 轴线性马达硬件预置震感体系**，实现「双击直达快捷方式/小程序扫一扫、长按原位语音记待办」的全链路快捷体验（技术方案见 [docs/hyperos4-ai-key-design.md](docs/hyperos4-ai-key-design.md)）。
@@ -159,8 +195,8 @@ Android 端系统集成界面与交互易用性全面升级，并同步更新双
 ### Android 交互与易用性改造
 - 信息架构升级为 **4 个主 Tab（今天 / 计划 / 计时 / 设置）**：「计划」整合即将到来、收件箱、全部任务与已完成；全链路统一 `LaunchRequest` 深链跳转（含跨日期自动切换今日页目标日期）。
 - 新增 `TaskDetailSheet` 详情半弹窗、`UndoToken` 全链路快照级撤销（恢复 HLC/催办进度/撤销自动生成的下一次间隔实例）与悬浮在 FAB 上方的 Root Snackbar。
-- 全面升级 **快速添加（`QuickAddSheet`）与任务编辑器（`TaskEditorScreen`）**：支持离线/AI 自然语言实时解析预览、底部操作栏紧贴键盘悬浮、渐进式折叠高级选项、催办次数支持「不限次数」与「自定义…」步进对话框，并修复编辑/改期时误补出过去实例与 RRULE 往返丢失问题。
-- 新增 3 步首次启动引导（`OnboardingScreen`）与 7 项 **提醒可靠性中心**（`ReliabilityScreen` + 一键 `TestReminderReceiver` 10 秒链路自测 + 正确跳转系统 `ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`）。
+- 全面升级 **快速添加（Android `QuickAddSheet`）与任务编辑器（`TaskEditorScreen`）**：Android 速记支持离线/AI 自然语言实时解析预览、底部操作栏紧贴键盘悬浮、渐进式折叠高级选项、催办次数支持「不限次数」与「自定义…」步进对话框，并修复编辑/改期时误补出过去实例与 RRULE 往返丢失问题。
+- 新增 4 步首次启动引导（`OnboardingScreen`）与 7 项 **提醒可靠性中心**（`ReliabilityScreen` + 一键 `TestReminderReceiver` 10 秒链路自测 + 正确跳转系统 `ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`）。
 - 计时页支持快速临时倒计时（Room v5 标记，完成后自动软删除，不污染同步协议）、模板编辑与稳定顶部锚点滚动；助手页补齐模板填充光标定位；完成 1.5× 大字号无障碍适配及全局语义配色清理。
 
 ---

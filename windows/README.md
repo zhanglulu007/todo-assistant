@@ -1,51 +1,44 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.2`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
-- **M0 (Spikes)**: Unpackaged WinUI 3 shell with Mica & tray icon (`H.NotifyIcon.WinUI`), single-instance activation, WinRT `ToastNotificationManager` with short AUMID (`TodoAssistant.App`) & COM cold-start callbacks, embedded Kestrel `/api/v1/ping`, Win32 `DnsServiceRegister` mDNS (with `Makaretu.Dns.Multicast.New` fallback), and elevated firewall helper (`add-firewall-rule.ps1`).
-- **M1 (Single-Device Core)**: `TodoAssistant.Core` domain (`HlcClock`, `RecurrenceEngine` with `Ical.Net` + `lunar-csharp` + 2026–2027 Chinese workdays/holidays, `ReminderStateMachine`, SQLite WAL repository), `ReminderOrchestratorService` (6-hour rolling expansion + sleep-resume catch-up summary), `Alt+Shift+Space` global hotkey Quick-Add window, and Fluent UI (`今天` / `全部` / `计时` / `设置` / `诊断`).
+- **M0 (Spikes & QA Infrastructure)**: Unpackaged WinUI 3 shell with Mica & tray icon (`H.NotifyIcon.WinUI`), single-instance activation, WinRT `ToastNotificationManager` with short AUMID (`TodoAssistant.App`) & COM cold-start callbacks, embedded Kestrel `/api/v1/ping`, Win32 `DnsServiceRegister` mDNS (with `Makaretu.Dns.Multicast.New` fallback), elevated firewall helper (`add-firewall-rule.ps1`), `--data-dir` / `--no-tray` isolated test launches, sanitized demo DB fixture generator (`windows/tools/fixtures/`), and UI pixel/UIA audit harness (`windows/tools/ui-audit/`).
+- **M1 (Single-Device Core)**: `TodoAssistant.Core` domain (`HlcClock`, `RecurrenceEngine` with `Ical.Net` + `lunar-csharp` + 2026–2027 Chinese workdays/holidays, `ReminderStateMachine`, SQLite WAL repository), `TodoAssistant.Presentation` testable orchestrator & coordinator layer, `ReminderOrchestratorService` (6-hour rolling expansion + sleep-resume catch-up summary + midnight `DayChanged` rollover), `Alt+Shift+Space` global hotkey Quick-Add window, and Fluent UI (`今天` / `全部` / `计时` / `智能助手` / `系统诊断` / `设置`).
 - **M2 (LAN Bidirectional Sync)**:
-  - **Crypto & Merge Engine** (`TodoAssistant.Core/Sync/`): `SyncCrypto` (HMAC-SHA256, AES-256-GCM, `PairingUri`), `SyncMergeEngine` (LWW + canonical SHA-256 digest), `PairingSessionManager` (5-minute single-use sessions), `SyncProtocolProcessor`, and SQLite `sync_peers` table.
-  - **Server, WebSocket & UDP Discovery**: Authenticated encrypted `POST /api/v1/pair`, `/api/v1/sync/pull`, `/api/v1/sync/push`, `GET /api/v1/ws` (live `data_changed` push + `ping`/`pong`), UDP `52818` `TODOASSIST_DISCOVER 1` responder & `TODOASSIST_ONLINE` announcer on startup / sleep wake / network change, and automatic local Toast/scheduler cancellation when occurrences are completed/snoozed on Android.
+  - **Crypto & Merge Engine** (`TodoAssistant.Core/Sync/`): `SyncCrypto` (HMAC-SHA256, AES-256-GCM, `PairingUri`), `SyncMergeEngine` (LWW + canonical SHA-256 digest), `PairingSessionManager` (5-minute single-use sessions), `SyncProtocolProcessor` (including FK `400 orphan_reference` handling and 10-minute WS upgrade replay cache), and DPAPI-encrypted `sync_peers` secrets (`shared_secret_enc`).
+  - **Server, WebSocket & UDP Discovery**: Authenticated encrypted `POST /api/v1/pair`, `/api/v1/sync/pull`, `/api/v1/sync/push`, `GET /api/v1/ws` (ordered `hello`, 300ms coalesced `data_changed` without origin echo, atomic per-device socket replacement), UDP `52818` `TODOASSIST_DISCOVER 1` responder & debounced `TODOASSIST_ONLINE` announcer, and automatic local Toast/scheduler cancellation on both local and remote mutations.
   - **QR Pairing UI**: Pure-C# QR code dialog (`Net.Codecrete.QrCodeGenerator`) in **设置 → 局域网同步与配对** with countdown timer, copyable pairing URI, paired device list, and instant auto-close on pairing completion.
 - **M3 (System Integration)**:
-  - **Quiet Hours & Daily Missed Summary** (`QuietHoursEngine` + `ReminderOrchestratorService`): Configurable overnight quiet hours with optional `alarm` bypass (silently logs fires without disturbing), plus daily missed/unconfirmed digest Toast on scheduled time, startup, and sleep resume.
-  - **Enhanced System Tray**: One-click timer template submenu (`一键开始计时`) and live DND toggle (`免打扰模式`) right from the taskbar tray icon, synchronized with Settings UI.
+  - **Quiet Hours & Daily Missed Summary (D5 Full Integration)**: Configurable overnight 「夜间静默时段」 with optional `alarm` bypass; suppressed notifications deliver silently (`SuppressPopup = true`) into Action Center, defer subsequent nag cycles to quiet-hours end via `QuietHoursEngine.ComputeDeferredNextFireMs`, defer digest delivery if scheduled inside quiet hours, and coalesce post-quiet bursts into a single summary Toast.
+  - **Enhanced System Tray**: One-click timer template submenu (`一键开始计时`), live 「夜间静默时段」 toggle, `TaskbarCreated` auto-recreation preserving cached counts, active-window-only quiet tooltip (`静默中（至 HH:mm）`), deduplicated overtime timer counts, and Toast failure feedback.
 - **M4 (DeepSeek Natural Language & Voice Assistant)**:
-  - **LLM Function Calling & Offline Fallback** (`TodoAssistant.Core/Ai/`): `LlmTodoClient` (`deepseek-flash` default, 7 tools + lunar/holiday/active-task context), `OfflineNaturalLanguageParser` (100% pass on all 31 shared M4 vectors), and `AiOperationExecutor`.
-  - **Voice Input (ASR)**: Pure Win32 `winmm.dll` 16kHz 16-bit mono WAV recorder (`VoiceRecorderService`) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (shared key) and optional OpenAI-compatible `/v1/audio/transcriptions`.
+  - **LLM Function Calling & Offline Fallback** (`TodoAssistant.Core/Ai/`): `LlmTodoClient` (`deepseek-flash` default, 7 tools + lunar/holiday/active-task context), `OfflineNaturalLanguageParser` (100% pass on all 34 shared offline parse vectors + 3 normalization vectors), and `AiOperationExecutor`.
+  - **Voice Input (ASR)**: Pure Win32 `winmm.dll` 16kHz 16-bit mono WAV recorder (`VoiceRecorderService`) + `AsrClient` supporting DeepSeek native `POST /v1/tools/asr` (strictly using `LlmBaseUrl`) and optional OpenAI-compatible `/v1/audio/transcriptions` (strictly isolated `asrApiKey`), plus pre-recording ASR configuration checks and `Win+H` system dictation hint.
   - **Fluent UI & DPAPI Security**: Dedicated `智能助手` page (`AiAssistantPage`), `QuickAddWindow` (`Alt+Shift+Space`) inline AI parse, per-operation preview checkboxes + `ContentDialog` double-confirmation for `delete_task`, and Windows DPAPI (`CryptProtectData`, CurrentUser) encryption in `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json` (never synced).
-- **v1.1 (Cross-Platform Spec & State Machine Alignment)**:
-  - Synchronized `ReminderStateMachine` with v1.1 shared spec (`spec/recurrence.md` & `spec/vectors/nag_policy_vectors.json`): deadline lead-reminder snooze semantics (preserving `PENDING` and remaining lead/due triggers), terminal state guards, and D3 `notify` timer auto-completion on due.
-  - Synchronized `QuietHoursEngine.ComputeDeferredNextFireMs` with D5 quiet-hours nag deferral (`spec/vectors/dnd_summary_vectors.json`).
-- **v1.2 (Unified Attention Semantics & Quiet Hours Terminology)**:
-  - Added `AttentionRules` (`TodoAssistant.Core/Recurrence/AttentionRules.cs`) passing all 9 shared golden vector suites including `spec/vectors/attention_vectors.json` (Decision D11: `notify`-only tasks never inflate overdue counts or daily summaries).
-  - Unified in-app quiet-hours terminology to 「夜间静默时段」 across Settings and tray UI (Decision D18, 100% wire-compatible).
-- **v1.3 (Unified "05 琉璃叠卡" Brand Icon Sync)**:
-  - Synchronized `Assets/app.png` (256×256) and multi-DPI `Assets/app.ico` (16/24/32/48/64/128/256) to match Android's layered frosted-glass "05 琉璃叠卡" icon across title bar, taskbar, system tray, Toast notifications, and Start Menu shortcut.
-- **v1.4 (Release Baseline Alignment)**:
-  - Aligned Windows release version (`v1.4.0`) and verification gates (`TodoAssistant.Tests` + `SyncFuzzer`) with the Android `v1.4.0` HyperOS 4 stacking widget & Super Island release, maintaining 100% LAN sync wire compatibility.
-- **v1.5 (Release Baseline Alignment)**:
-  - Aligned Windows release version (`v1.5.0`) and verification gates (`TodoAssistant.Tests` + `SyncFuzzer`) with the Android `v1.5.0` HyperOS 4 physical AI Key & floating voice card release, maintaining 100% LAN sync wire compatibility.
+- **v1.5.1 (Hotfix — Reliability, Presentation Layer & Design System)**:
+  - Extracted `TodoAssistant.Presentation` & `TodoAssistant.Presentation.Tests`; fixed Toast cold-start activation queuing (`S-01`), D5 quiet-hours silent delivery & nag deferral (`S-02`), unarchive / schedule reconciliation / `A → B → A` tombstone resurrection synced with `spec/recurrence.md` and Android (`S-03`), wake catch-up coalescing & atomic dedup (`S-04/S-05/S-06`), local Toast cancellation + terminal/idempotency guards (`N-17/N-18`), UI-thread ASR parsing (`S-07`), centralized `DialogService` (`S-08`), mDNS & `winmm` interop safety (`S-11/S-12`), startup/global crash recovery (`N-36/N-37`), and full Light/Dark theme + dark dialog smoke overrides (`U-01/U-02/N-09`, 10/10 pixel assertions).
+- **v1.5.2 (Stability, Energy, Security & Correctness)**:
+  - Added versioned SQLite schema migrations (`v2`–`v5`) with automatic pre-migrate `VACUUM INTO backups/` and read-only fallback (`E-03`), `Cache=Private` unified PRAGMAs (`S-18`), `SettingsStore` IO retry & corrupt backup preserving `deviceId` (`S-19`), DPAPI-encrypted `sync_peers` (`S-29`), batched sync event logging & periodic pruning/checkpoint/vacuum (`S-14/S-15`), zero-idle tray timers & hidden-to-tray working-set reclamation (`S-13/N-14/S-17`), local-only ad-hoc timers + legacy quick-timer cleanup (`F-23/N-28`), Modern Standby S0ix + clock-jump resume detection (`S-34`), Task Manager `StartupApproved\Run` check (`S-36`), per-monitor DPI min-size updates (`S-38`), rolling file logs + sanitized diagnostic ZIP bundle (`E-08`), task-timezone editor round-trip (`N-19`), reopen nag resumption (`N-20`), and cross-platform pre-05:00 preset & NL parser edge-case alignment (`N-21/S-32`).
 
 ## Build, Test & Run
 
 From the repository root (`todo-assistant/`):
 
 ```powershell
-# Unit & golden-vector tests
-dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj
+# Unit & golden-vector tests (Core + Presentation)
+dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
+dotnet test windows/TodoAssistant.Presentation.Tests/TodoAssistant.Presentation.Tests.csproj -c Release
 
-# Build Debug / Release & Publish self-contained x64 bundle
-dotnet build windows/TodoAssistant.sln -c Debug
-dotnet build windows/TodoAssistant.sln -c Release
+# Build Release x64 & Publish self-contained x64 bundle
+dotnet build windows/TodoAssistant.sln -c Release -p:Platform=x64
 dotnet publish windows/TodoAssistant.App/TodoAssistant.App.csproj -c Release -p:Platform=x64 -o "$env:LOCALAPPDATA\Programs\TodoAssistant"
 
-# Launch installed Release build (normal window / background tray)
+# Launch installed Release build (normal window / background tray / isolated test directory)
 & "$env:LOCALAPPDATA\Programs\TodoAssistant\TodoAssistant.App.exe"
 & "$env:LOCALAPPDATA\Programs\TodoAssistant\TodoAssistant.App.exe" --background
+& "$env:LOCALAPPDATA\Programs\TodoAssistant\TodoAssistant.App.exe" --data-dir "$env:TEMP\todoassistant-test" --no-tray
 ```
 
 ## Windows Firewall Rule
@@ -59,5 +52,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\add-firewall
 ## Local Data Paths
 
 - Settings & persistent `deviceId` (UUIDv7): `%LOCALAPPDATA%\TodoAssistant\settings.json`
-- SQLite database (WAL mode): `%LOCALAPPDATA%\TodoAssistant\todoassistant.db`
-- Crash logs (if any): `%LOCALAPPDATA%\TodoAssistant\*.log`
+- SQLite database (WAL mode, schema v5): `%LOCALAPPDATA%\TodoAssistant\todoassistant.db`
+- Encrypted AI API keys (DPAPI CurrentUser, never synced): `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json`
+- Rolling application logs (5 MB × 5 files): `%LOCALAPPDATA%\TodoAssistant\logs\app-YYYYMMDD.log`
+- Pre-migration DB snapshots & exported diagnostic bundles: `%LOCALAPPDATA%\TodoAssistant\backups\`
+- Startup & crash diagnostics: `%LOCALAPPDATA%\TodoAssistant\startup-trace.log`, `*.log`

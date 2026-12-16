@@ -2,7 +2,7 @@
 
 > 一句话定位：**「不会漏掉的提醒」** —— 闹钟级可靠提醒、确认追办机制、双端私有局域网无感双向同步、深度原生系统集成，外加可选的 DeepSeek 自然语言与语音助手。
 
-当前基线版本：**`v1.5.0`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
+当前基线版本：**`v1.5.2`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
 
 ---
 

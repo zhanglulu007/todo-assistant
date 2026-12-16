@@ -2,13 +2,13 @@
 .SYNOPSIS
     Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP + optional Shizuku APK).
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.0
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.0 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.0 -DeployWindows
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.2
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.2 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.2 -DeployWindows
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.5.0",
+    [string]$Version = "1.5.2",
     [string]$ShizukuApkPath = "",
     [switch]$SkipTests,
     [switch]$DeployWindows,
@@ -27,9 +27,12 @@ $checksumPath = Join-Path $releaseDir "SHA256SUMS.txt"
 Push-Location $repoRoot
 try {
     if (-not $SkipTests) {
-        Write-Host "=== [1/5] Running Windows Unit Tests & SyncFuzzer ===" -ForegroundColor Cyan
+        Write-Host "=== [1/5] Running Windows Core & Presentation Tests & SyncFuzzer ===" -ForegroundColor Cyan
         dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
-        if ($LASTEXITCODE -ne 0) { throw "Windows unit tests failed." }
+        if ($LASTEXITCODE -ne 0) { throw "Windows Core unit tests failed." }
+
+        dotnet test windows/TodoAssistant.Presentation.Tests/TodoAssistant.Presentation.Tests.csproj -c Release
+        if ($LASTEXITCODE -ne 0) { throw "Windows Presentation unit tests failed." }
 
         dotnet run --project tools/sync-fuzzer/SyncFuzzer.csproj -c Release -- --seed 20261128 --rounds 250 --clients 2
         if ($LASTEXITCODE -ne 0) { throw "SyncFuzzer failed." }
