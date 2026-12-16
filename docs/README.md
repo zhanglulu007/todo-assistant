@@ -6,11 +6,11 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design.md](design.md) | 整体产品定位、双原生技术架构、数据模型、局域网同步、系统集成与 AI 助手设计总览（`v1.5.3`） |
+| [design.md](design.md) | 整体产品定位、双原生技术架构、数据模型、局域网同步、系统集成与 AI 助手设计总览（`v1.5.4`） |
 | [ui-design-system.md](ui-design-system.md) | 双端统一 iOS 风格界面设计系统（色彩、排版、组件、交互、动效、品牌图标与超级岛卡片视觉规范） |
 | [hyperos4-widget-stack-and-island-plan.md](hyperos4-widget-stack-and-island-plan.md) | HyperOS 4 免 Root 原生小组件堆叠（`miuiWidget` 双轨架构）与国行超级岛白名单（Shizuku 路径 A）真机调研与 `v1.4.0` 实现验收 |
 | [hyperos4-ai-key-design.md](hyperos4-ai-key-design.md) | HyperOS 4 物理 AI 键免 Root 接管（evdev 守护 + 瞬时自动点击）、X 轴硬件 Prebaked 震感与顶部语音悬浮卡片设计（`v1.5.0`） |
-| [../CHANGELOG.md](../CHANGELOG.md) | `v1.0.0` – `v1.5.3` 完整版本更新日志 |
+| [../CHANGELOG.md](../CHANGELOG.md) | `v1.0.0` – `v1.5.4` 完整版本更新日志 |
 
 ## 跨端协议规范与测试向量（`spec/`）
 

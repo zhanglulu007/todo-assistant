@@ -247,6 +247,6 @@ public sealed partial class DiagnosticsState : ObservableObject, IUiDispatcher
         }
 
         Version? version = assembly.GetName().Version;
-        return version is null ? "v1.5.3" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+        return version is null ? "v1.5.4" : $"v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
     }
 }

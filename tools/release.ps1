@@ -2,13 +2,13 @@
 .SYNOPSIS
     Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP + optional Shizuku APK).
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.3
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.3 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.3 -DeployWindows
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4 -DeployWindows
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.5.3",
+    [string]$Version = "1.5.4",
     [string]$ShizukuApkPath = "",
     [switch]$SkipTests,
     [switch]$DeployWindows,

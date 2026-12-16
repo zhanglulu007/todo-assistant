@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.3`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.4`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -26,6 +26,13 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - **Master-Detail & Progressive Editor**: 420px right-hand `TaskDetailPane` (with inline edit, clickable URLs, next-5 fire preview, device-attributed history timeline, skipped occurrence recovery) and progressive 5-intent `TaskEditorDialog` (smart night-avoiding default time, 300ms live offline NL preview, past-time warnings, subtask rename/reorder, colored 8-palette tag toggles, draft discard protection).
   - **Refactored Pages & QuickAdd**: Today 7-day date strip, merged recurring overdue rows (`已错过 N 次`) + one-click batch complete/snooze with atomic undo, Upcoming (`接下来`) preview, shared `TimerCard` (`+5/+10/完成/取消`), Plan persisted filters & next-fire default sort, AI 20-turn local conversation history (`ai_turns.json`) + per-item outcome badges + 60s failed-audio retry, categorized searchable Settings, and continuous-entry `速记` (`Enter` stays open, `Shift+Enter` closes).
   - **Quality Gates**: Added `windows/tools/ui-audit/check-m3-gates.ps1` enforcing copy consistency, `RelativeTimeFormatter` usage, `UserFacingError` sanitization, typography tokens, and theme color hygiene in CI.
+- **v1.5.4 (M4 Feature Parity & Desktop-Native Productivity)**:
+  - **4-Segment Plan Page & Sorting (`F-01` / `F-07`)**: `即将到来` (14-day grouped timeline + pinned overdue), `收件箱`, `全部` (with `进行中/已归档` switch & 4 persisted sort orders: `下次提醒` / `创建时间` / `标题` / `类型`, archived always last), and `已完成` (30-day history + load more), with midnight rollover.
+  - **Arbitrary Date/Time Reschedule (`F-03`)**: Unified `RescheduleFlyoutHelper` (`改到…` / `安排…`) with `CalendarView`, quick time chips (`09:00/12:00/15:00/18:00/20:00`), custom `TimePicker`, live offline NL parser (`ParseRescheduleTargetMs`), optional task due-time update for `Once`/`Deadline`, and `R` keyboard shortcut.
+  - **Multi-Select Batch Operations & Rich Search (`F-04` / `F-08`)**: Multi-select mode (`Ctrl+A` / `Ctrl+Click` / row context menu) with floating batch action bar (`完成 / 推迟 / 打标签 / 归档 / 删除 / 取消`) backed by single-transaction repository APIs & atomic `Ctrl+Z` undo; Plan search spans title, notes, subtasks (`json_each`), and tag names with match highlighting; TitleBar Global Search (`Ctrl+F`) groups top 8 hits (`今天 / 即将到来 / 其他 / 已归档`).
+  - **Tag Manager & Timer Enhancements (`F-05` / `N-15` / `F-15` / `F-25`)**: `TagManagerDialog` (usage-count sort, rename with HLC advance, same-name merge, 8-color edit, soft-delete + undo, color reassignment); timer template emoji (`TimerEmojiGuesser` 1:1 Android port) & local `timer_template_meta` custom ordering, duplicate/icon/reorder context menu, and always-on-top draggable `FloatingTimerWindow` (up to 3 stacked).
+  - **Tray Mini-Panel, Taskbar Integration & Type-Differentiated Toasts (`F-09` / `N-12` / `F-10` / `N-11` / `F-21` / `F-30` / `F-32`)**: 368×492 auto-hide `TrayMiniPanelWindow`, tray `今天待办（N）` submenu, 3-state dynamic tray icon (normal / overdue red dot / active timer orange ring), Win32 Jump List (`--action=quickadd|new|timer:<id>`) + `ITaskbarList3` overlay badge; per-type Toast action buttons (`alarm`/`confirm`/`notify`/`timer +5/+10`/`lead`), looping alarm sounds (`Notification.Looping.Alarm*`), multi-window extra quiet hours (`QuietHoursExtraWindowsJson`), and lockscreen/Toast privacy mode (`PrivacyHideToastTitle`).
+  - **Onboarding, Cross-Platform Backup/Restore & Update Checker (`F-11` / `F-22` / `F-14` / `F-17`)**: 4-step first-launch `OnboardingDialog` (4-state notification & `StartupApproved` reachability + Focus Assist guidance + QR pairing + starter timers), Android-interoperable JSON `LocalBackupBundle` export/import, Excel-ready UTF-8 BOM CSV export, daily automatic SQLite `VACUUM INTO` snapshots (7-day retention) with safe `.pre-restore` recovery, and weekly read-only GitHub Releases update check.
 
 ## Build, Test & Run
 
@@ -62,5 +69,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\add-firewall
 - Encrypted AI API keys (DPAPI CurrentUser, never synced): `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json`
 - Local-only AI conversation history (last 20 turns, never synced): `%LOCALAPPDATA%\TodoAssistant\ai_turns.json`
 - Rolling application logs (5 MB × 5 files): `%LOCALAPPDATA%\TodoAssistant\logs\app-YYYYMMDD.log`
-- Pre-migration DB snapshots & exported diagnostic bundles: `%LOCALAPPDATA%\TodoAssistant\backups\`
+- Daily automatic SQLite snapshots (7-day retention), pre-migration backups & exported diagnostic bundles: `%LOCALAPPDATA%\TodoAssistant\backups\`
 - Startup & crash diagnostics: `%LOCALAPPDATA%\TodoAssistant\startup-trace.log`, `*.log`
