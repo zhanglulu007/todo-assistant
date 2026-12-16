@@ -1,7 +1,11 @@
 package com.todoassistant.platform
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
 import com.todoassistant.calendar.CalendarSyncManager
@@ -18,6 +22,7 @@ import com.todoassistant.reminder.TimerLiveUpdateController
 import com.todoassistant.reminder.notify.DigestNotifier
 import com.todoassistant.reminder.notify.ReminderHapticsPlayer
 import com.todoassistant.reminder.notify.ReminderNotifier
+import com.todoassistant.reminder.notify.TimerNotifier
 import com.todoassistant.tile.QuickAddTileService
 import com.todoassistant.tile.QuickTimerTileService
 import com.todoassistant.widget.WidgetUpdater
@@ -27,18 +32,20 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Coordinates M3 + v1.2 Android system integrations on startup and whenever local or remote synced data changes:
+ * Coordinates M3 + v1.2 Android system integrations on data changes and screen wake transitions:
  * - Dedicated local CalendarContract sync
- * - Jetpack Glance home screen widgets
- * - Android 16/17 Live Updates countdown service
+ * - Pure native home screen widgets
+ * - Android 16/17 Live Updates countdown notifications
  * - Quick Settings Tile state refresh
- * - Daily Missed Summary Digest scheduling
+ * - Daily Missed Summary Digest auto-cancel
  * - Peer-fired sync alert delivery (P0-3)
  * - System DND end -> N13 DND Digest + resolution cleanup (v1.2 Decision D14)
+ * - Screen ON/OFF power gating for active countdown widgets & progress alarms
  */
 @OptIn(FlowPreview::class)
 @Singleton
@@ -47,6 +54,7 @@ class SystemIntegrationCoordinator @Inject constructor(
     private val todoRepository: TodoRepository,
     private val preferencesRepository: DevicePreferencesRepository,
     private val systemDndMonitor: SystemDndMonitor,
+    private val screenStateTracker: ScreenStateTracker,
     private val dndSilencedLogDao: DndSilencedLogDao,
     private val digestNotifier: DigestNotifier,
     private val reminderNotifier: ReminderNotifier,
@@ -54,26 +62,43 @@ class SystemIntegrationCoordinator @Inject constructor(
     private val calendarSyncManager: CalendarSyncManager,
     private val widgetUpdater: WidgetUpdater,
     private val timerLiveUpdateController: TimerLiveUpdateController,
+    private val timerNotifier: TimerNotifier,
     private val missedSummaryScheduler: MissedSummaryScheduler,
     private val dailyMaintenanceScheduler: DailyMaintenanceScheduler,
     private val localFireAlertDispatcher: LocalFireAlertDispatcher,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val started = AtomicBoolean(false)
+    private val lastScreenWakeHandledElapsedMs = AtomicLong(0L)
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenStateTracker.onScreenOff()
+                    appScope.launch {
+                        runCatching { timerNotifier.rescheduleProgressForScreenState() }
+                    }
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenStateTracker.onScreenOn()
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val prev = lastScreenWakeHandledElapsedMs.get()
+                    if (nowElapsed - prev < SCREEN_WAKE_DEDUP_MS) return
+                    if (!lastScreenWakeHandledElapsedMs.compareAndSet(prev, nowElapsed)) return
+                    appScope.launch {
+                        handleScreenWakeCatchUp()
+                    }
+                }
+            }
+        }
+    }
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
         Log.i(TAG, "Starting M3 SystemIntegrationCoordinator")
 
-        // Initial pass on startup (after CE unlock)
-        appScope.launch {
-            runCatching {
-                missedSummaryScheduler.checkAndScheduleOnStartup()
-            }.onFailure { err ->
-                Log.w(TAG, "STARTUP_MISSED_SUMMARY_ERROR err=${err.message}")
-            }
-            refreshAllIntegrations("startup")
-        }
+        registerScreenStateReceiver()
 
         // P0-3: Deliver local notification / strong alarm immediately when PC fires first and pushes via sync.
         appScope.launch {
@@ -152,6 +177,31 @@ class SystemIntegrationCoordinator @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun registerScreenStateReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            context.registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        }.onFailure { err ->
+            Log.w(TAG, "SCREEN_RECEIVER_REGISTER_ERROR err=${err.message}")
+        }
+    }
+
+    private suspend fun handleScreenWakeCatchUp() {
+        val dirtyWidgets = screenStateTracker.consumeTimerWidgetsDirtyWhileScreenOff()
+        val hasActiveTimers = runCatching { todoRepository.getActiveTimersSnapshot().isNotEmpty() }.getOrDefault(false)
+        if (!hasActiveTimers && !dirtyWidgets) return
+        if (hasActiveTimers) {
+            runCatching { timerNotifier.sync(isProgressTick = true) }
+                .onFailure { err -> Log.w(TAG, "SCREEN_WAKE_TIMER_SYNC_ERROR err=${err.message}") }
+        }
+        runCatching { widgetUpdater.updateActiveTimerWidgets() }
+            .onFailure { err -> Log.w(TAG, "SCREEN_WAKE_WIDGET_ERROR err=${err.message}") }
     }
 
     private val dndDigestLastSignature = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -252,5 +302,6 @@ class SystemIntegrationCoordinator @Inject constructor(
     companion object {
         private const val TAG = "TodoSystemIntegration"
         private const val CHANGE_DEBOUNCE_MS = 500L
+        private const val SCREEN_WAKE_DEDUP_MS = 2_000L
     }
 }

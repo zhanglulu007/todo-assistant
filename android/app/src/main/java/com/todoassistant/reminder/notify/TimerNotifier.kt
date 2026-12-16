@@ -24,6 +24,7 @@ import com.todoassistant.domain.presentation.PresentationModel
 import com.todoassistant.domain.presentation.ReminderPresentation
 import com.todoassistant.platform.LiveUpdateDiagnostics
 import com.todoassistant.platform.LockscreenPrivacy
+import com.todoassistant.platform.ScreenStateTracker
 import com.todoassistant.platform.dnd.SystemDndMonitor
 import com.todoassistant.platform.hyperos.HyperIslandActionSpec
 import com.todoassistant.platform.hyperos.HyperIslandParamBuilder
@@ -38,6 +39,7 @@ import com.todoassistant.reminder.delivery.DeliveryPlan
 import com.todoassistant.reminder.delivery.DeliveryPlanner
 import com.todoassistant.reminder.delivery.DeliveryTriggerKind
 import com.todoassistant.ui.components.TodoFormatting
+import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -45,6 +47,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
@@ -62,23 +65,67 @@ class TimerNotifier @Inject constructor(
     private val todoRepository: TodoRepository,
     private val preferencesRepository: DevicePreferencesRepository,
     private val systemDndMonitor: SystemDndMonitor,
+    private val screenStateTracker: ScreenStateTracker,
     private val progressScheduler: TimerProgressScheduler,
     private val liveUpdateDiagnostics: LiveUpdateDiagnostics,
     private val reminderNotifier: ReminderNotifier,
     private val xmsfFirewallController: XmsfFirewallController,
+    private val widgetUpdaterProvider: Provider<WidgetUpdater>,
 ) {
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
     private val syncMutex = Mutex()
     private val postedTimerIds = LinkedHashSet<Int>()
 
+    @Volatile
+    private var lastPostedPathASignature: String? = null
+
     fun canPostPromotedNotifications(): Boolean =
         liveUpdateDiagnostics.canPostPromotedNotifications()
+
+    /**
+     * Re-evaluates the next progress alarm when screen turns OFF/ON without reposting notifications,
+     * immediately cancelling 1-minute RTC wakeups on lock and restoring them on unlock.
+     */
+    suspend fun rescheduleProgressForScreenState(nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val activeTimers = todoRepository.getActiveTimersSnapshot()
+            if (activeTimers.isEmpty()) {
+                progressScheduler.cancel()
+                return@withLock
+            }
+            val liveDisplayMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                preferencesRepository.getLiveDisplayMode()
+            } else {
+                DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+            }
+            val usesPromotedCapsule = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                liveDisplayMode != DevicePreferencesRepository.LIVE_DISPLAY_MODE_CUSTOM
+            val canUsePathA = usesPromotedCapsule &&
+                preferencesRepository.isHyperIslandEnabled() &&
+                HyperIslandSupport.inspect(context).isAvailable &&
+                xmsfFirewallController.isAvailable()
+            val startedAtMap = todoRepository.getTimerStartedAtMsMap(activeTimers.map { it.occurrence.id })
+            val isInteractive = screenStateTracker.isInteractive
+            val hasPinnedWidgets = runCatching { widgetUpdaterProvider.get().hasAnyPinnedWidgets() }.getOrDefault(false)
+            val needsMinuteWhenInteractive = hasPinnedWidgets || (usesPromotedCapsule && !canUsePathA)
+            val plan = computeAggregateStepPlan(
+                activeTimers = activeTimers,
+                startedAtMap = startedAtMap,
+                nowMs = nowMs,
+                isScreenInteractive = isInteractive,
+                needsMinuteTickWhenInteractive = needsMinuteWhenInteractive,
+                canUsePathA = canUsePathA,
+            )
+            progressScheduler.scheduleNextStep(plan.triggerAtMs, preferExact = plan.preferExact)
+        }
+    }
 
     suspend fun sync(
         nowMs: Long = System.currentTimeMillis(),
         alertOccurrenceId: String? = null,
         suppressAlertSound: Boolean = false,
         overtimeDeliveryPlan: com.todoassistant.reminder.delivery.DeliveryPlan? = null,
+        isProgressTick: Boolean = false,
     ): TimerLiveUpdateStatus = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             NotificationChannelRegistry.ensureChannels(context)
@@ -91,6 +138,7 @@ class TimerNotifier @Inject constructor(
                 com.todoassistant.reminder.TimerLiveForegroundService.stop(context)
                 notificationManager.cancel(NotificationIds.TIMER_LIVE_CAPSULE)
                 cancelAllPostedTimers()
+                lastPostedPathASignature = null
                 progressScheduler.cancel()
                 runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
                 Log.i(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_SYNC_EMPTY canPromoted=$canPromoted")
@@ -125,6 +173,7 @@ class TimerNotifier @Inject constructor(
                 HyperIslandSupport.inspect(context).isAvailable &&
                 xmsfFirewallController.isAvailable()
             if (!canUsePathA) {
+                lastPostedPathASignature = null
                 runCatching { xmsfFirewallController.releaseActiveSessionIfNeeded() }
             }
             val quietPolicy = preferencesRepository.getQuietHoursPolicy()
@@ -146,12 +195,12 @@ class TimerNotifier @Inject constructor(
             }
 
             val currentNotifIds = LinkedHashSet<Int>()
-            var earliestNextStepMs: Long? = null
             var primaryVerified = false
             var primaryUsedFgs = false
 
-            val needsMinuteCapsuleTick = usesPromotedCapsule ||
-                HyperIslandSupport.usesStaticWidgetTimerCountdown(context)
+            val isInteractive = screenStateTracker.isInteractive
+            val hasPinnedWidgets = runCatching { widgetUpdaterProvider.get().hasAnyPinnedWidgets() }.getOrDefault(false)
+            val needsMinuteWhenInteractive = hasPinnedWidgets || (usesPromotedCapsule && !canUsePathA)
 
             activeTimers.forEachIndexed { idx, item ->
                 val occ = item.occurrence
@@ -209,51 +258,78 @@ class TimerNotifier @Inject constructor(
                 val timerTotalMs = startedAtMs?.let { (dueForTotal - it).coerceAtLeast(1_000L) }
                     ?: task.timerMinutes?.let { it * 60_000L }
 
-                val postedNotification = if (isNativePromotedMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                val postedNotification: Notification? = if (isNativePromotedMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                     if (canUsePathA && idx == 0) {
-                        val outcome = xmsfFirewallController.postWithGuard(
-                            strategy = xmsfStrategy,
-                            postWithParamV2 = {
-                                val n = buildPromotedTimerNotification(
-                                    item = item,
-                                    model = model,
-                                    nowMs = nowMs,
-                                    timerTotalMs = timerTotalMs,
-                                    isOvertime = isOvertime,
-                                    shouldAlert = shouldAlert,
-                                    privacyMode = privacyMode,
-                                    attachHyperIslandParam = true,
-                                    openOverlayOnTap = !isIslandOnlyMode,
-                                    zone = zone,
-                                    overtimeDeliveryPlan = effectiveOvertimePlan,
-                                )
-                                notificationManager.notify(notifId, n)
-                                n
-                            },
-                            postFallbackPathB = {
-                                val n = buildPromotedTimerNotification(
-                                    item = item,
-                                    model = model,
-                                    nowMs = nowMs,
-                                    timerTotalMs = timerTotalMs,
-                                    isOvertime = isOvertime,
-                                    shouldAlert = shouldAlert,
-                                    privacyMode = privacyMode,
-                                    attachHyperIslandParam = false,
-                                    openOverlayOnTap = !isIslandOnlyMode,
-                                    zone = zone,
-                                    overtimeDeliveryPlan = effectiveOvertimePlan,
-                                )
-                                notificationManager.notify(notifId, n)
-                                n
-                            },
+                        val pathASig = buildPathASignature(
+                            notifId = notifId,
+                            occurrenceId = occ.id,
+                            title = task.title,
+                            dueAtMs = dueForTotal,
+                            isOvertime = isOvertime,
+                            privacyMode = privacyMode,
+                            liveDisplayMode = liveDisplayMode,
+                            totalActiveCount = activeTimers.size,
+                            shouldAlert = shouldAlert,
                         )
-                        Log.i(
-                            AlarmConstants.LIVE_TIMER_LOG_TAG,
-                            "TIMER_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
-                        )
-                        postedTimerIds.add(notifId)
-                        outcome.result
+                        if (shouldSkipPathARepost(
+                                isProgressTick = isProgressTick,
+                                shouldAlert = shouldAlert,
+                                isOvertime = isOvertime,
+                                previousSignature = lastPostedPathASignature,
+                                currentSignature = pathASig,
+                                isCurrentlyPosted = isNotificationActive(notifId),
+                            )
+                        ) {
+                            postedTimerIds.add(notifId)
+                            primaryVerified = true
+                            Log.d(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_PATH_A_TICK_SKIPPED occId=${occ.id}")
+                            null
+                        } else {
+                            val outcome = xmsfFirewallController.postWithGuard(
+                                strategy = xmsfStrategy,
+                                postWithParamV2 = {
+                                    val n = buildPromotedTimerNotification(
+                                        item = item,
+                                        model = model,
+                                        nowMs = nowMs,
+                                        timerTotalMs = timerTotalMs,
+                                        isOvertime = isOvertime,
+                                        shouldAlert = shouldAlert,
+                                        privacyMode = privacyMode,
+                                        attachHyperIslandParam = true,
+                                        openOverlayOnTap = !isIslandOnlyMode,
+                                        zone = zone,
+                                        overtimeDeliveryPlan = effectiveOvertimePlan,
+                                    )
+                                    notificationManager.notify(notifId, n)
+                                    n
+                                },
+                                postFallbackPathB = {
+                                    val n = buildPromotedTimerNotification(
+                                        item = item,
+                                        model = model,
+                                        nowMs = nowMs,
+                                        timerTotalMs = timerTotalMs,
+                                        isOvertime = isOvertime,
+                                        shouldAlert = shouldAlert,
+                                        privacyMode = privacyMode,
+                                        attachHyperIslandParam = false,
+                                        openOverlayOnTap = !isIslandOnlyMode,
+                                        zone = zone,
+                                        overtimeDeliveryPlan = effectiveOvertimePlan,
+                                    )
+                                    notificationManager.notify(notifId, n)
+                                    n
+                                },
+                            )
+                            Log.i(
+                                AlarmConstants.LIVE_TIMER_LOG_TAG,
+                                "TIMER_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
+                            )
+                            postedTimerIds.add(notifId)
+                            lastPostedPathASignature = if (outcome.usedShizukuFirewall) pathASig else null
+                            outcome.result
+                        }
                     } else {
                         val n = buildPromotedTimerNotification(
                             item = item,
@@ -322,46 +398,73 @@ class TimerNotifier @Inject constructor(
                 // alongside the custom shade card(s).
                 if (idx == 0 && isCoexistMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                     currentNotifIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
-                    val capsuleNotif = if (canUsePathA) {
-                        val outcome = xmsfFirewallController.postWithGuard(
-                            strategy = xmsfStrategy,
-                            postWithParamV2 = {
-                                val n = buildCompactPromotedCapsuleNotification(
-                                    item = item,
-                                    model = model,
-                                    totalActiveCount = activeTimers.size,
-                                    nowMs = nowMs,
-                                    timerTotalMs = timerTotalMs,
-                                    isOvertime = isOvertime,
-                                    privacyMode = privacyMode,
-                                    attachHyperIslandParam = true,
-                                    zone = zone,
-                                )
-                                notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
-                                n
-                            },
-                            postFallbackPathB = {
-                                val n = buildCompactPromotedCapsuleNotification(
-                                    item = item,
-                                    model = model,
-                                    totalActiveCount = activeTimers.size,
-                                    nowMs = nowMs,
-                                    timerTotalMs = timerTotalMs,
-                                    isOvertime = isOvertime,
-                                    privacyMode = privacyMode,
-                                    attachHyperIslandParam = false,
-                                    zone = zone,
-                                )
-                                notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
-                                n
-                            },
+                    val capsuleNotif: Notification? = if (canUsePathA) {
+                        val pathASig = buildPathASignature(
+                            notifId = NotificationIds.TIMER_LIVE_CAPSULE,
+                            occurrenceId = occ.id,
+                            title = task.title,
+                            dueAtMs = dueForTotal,
+                            isOvertime = isOvertime,
+                            privacyMode = privacyMode,
+                            liveDisplayMode = liveDisplayMode,
+                            totalActiveCount = activeTimers.size,
+                            shouldAlert = false,
                         )
-                        Log.i(
-                            AlarmConstants.LIVE_TIMER_LOG_TAG,
-                            "TIMER_CAPSULE_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
-                        )
-                        postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
-                        outcome.result
+                        if (shouldSkipPathARepost(
+                                isProgressTick = isProgressTick,
+                                shouldAlert = false,
+                                isOvertime = isOvertime,
+                                previousSignature = lastPostedPathASignature,
+                                currentSignature = pathASig,
+                                isCurrentlyPosted = isNotificationActive(NotificationIds.TIMER_LIVE_CAPSULE),
+                            )
+                        ) {
+                            postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
+                            primaryVerified = true
+                            Log.d(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_CAPSULE_PATH_A_TICK_SKIPPED occId=${occ.id}")
+                            null
+                        } else {
+                            val outcome = xmsfFirewallController.postWithGuard(
+                                strategy = xmsfStrategy,
+                                postWithParamV2 = {
+                                    val n = buildCompactPromotedCapsuleNotification(
+                                        item = item,
+                                        model = model,
+                                        totalActiveCount = activeTimers.size,
+                                        nowMs = nowMs,
+                                        timerTotalMs = timerTotalMs,
+                                        isOvertime = isOvertime,
+                                        privacyMode = privacyMode,
+                                        attachHyperIslandParam = true,
+                                        zone = zone,
+                                    )
+                                    notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
+                                    n
+                                },
+                                postFallbackPathB = {
+                                    val n = buildCompactPromotedCapsuleNotification(
+                                        item = item,
+                                        model = model,
+                                        totalActiveCount = activeTimers.size,
+                                        nowMs = nowMs,
+                                        timerTotalMs = timerTotalMs,
+                                        isOvertime = isOvertime,
+                                        privacyMode = privacyMode,
+                                        attachHyperIslandParam = false,
+                                        zone = zone,
+                                    )
+                                    notificationManager.notify(NotificationIds.TIMER_LIVE_CAPSULE, n)
+                                    n
+                                },
+                            )
+                            Log.i(
+                                AlarmConstants.LIVE_TIMER_LOG_TAG,
+                                "TIMER_CAPSULE_PATH_A occId=${occ.id} usedShizuku=${outcome.usedShizukuFirewall} err=${outcome.error}",
+                            )
+                            postedTimerIds.add(NotificationIds.TIMER_LIVE_CAPSULE)
+                            lastPostedPathASignature = if (outcome.usedShizukuFirewall) pathASig else null
+                            outcome.result
+                        }
                     } else {
                         val n = buildCompactPromotedCapsuleNotification(
                             item = item,
@@ -382,39 +485,13 @@ class TimerNotifier @Inject constructor(
                         }
                         n
                     }
-                    if (!primaryVerified) {
+                    if (!primaryVerified && capsuleNotif != null) {
                         primaryVerified = true
                         liveUpdateDiagnostics.verifyPostedNotification(NotificationIds.TIMER_LIVE_CAPSULE, capsuleNotif)
                     }
-                } else if (idx == 0 && !primaryVerified) {
+                } else if (idx == 0 && !primaryVerified && postedNotification != null) {
                     primaryVerified = true
                     liveUpdateDiagnostics.verifyPostedNotification(notifId, postedNotification)
-                }
-
-                val due = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
-                val tenPctStep = if (!isOvertime) {
-                    val effectiveStart = startedAtMs ?: (due - ((task.timerMinutes ?: 1) * 60_000L))
-                    TimerProgressScheduler.computeNextTenPercentBoundaryMs(
-                        startedAtMs = effectiveStart,
-                        dueAtMs = due,
-                        nowMs = nowMs,
-                    )
-                } else {
-                    null
-                }
-                val minuteStep = if (needsMinuteCapsuleTick) {
-                    TimerProgressScheduler.computeNextMinuteTransitionMs(
-                        dueAtMs = due,
-                        nowMs = nowMs,
-                        isOvertime = isOvertime,
-                    )
-                } else {
-                    null
-                }
-                val nextStep = listOfNotNull(tenPctStep, minuteStep).minOrNull()
-                val currentEarliest = earliestNextStepMs
-                if (nextStep != null && (currentEarliest == null || nextStep < currentEarliest)) {
-                    earliestNextStepMs = nextStep
                 }
             }
 
@@ -437,12 +514,20 @@ class TimerNotifier @Inject constructor(
                 }
             }
 
-            progressScheduler.scheduleNextStep(earliestNextStepMs)
+            val stepPlan = computeAggregateStepPlan(
+                activeTimers = activeTimers,
+                startedAtMap = startedAtMap,
+                nowMs = nowMs,
+                isScreenInteractive = isInteractive,
+                needsMinuteTickWhenInteractive = needsMinuteWhenInteractive,
+                canUsePathA = canUsePathA,
+            )
+            progressScheduler.scheduleNextStep(stepPlan.triggerAtMs, preferExact = stepPlan.preferExact)
 
             val primary = activeTimers.first()
             Log.i(
                 AlarmConstants.LIVE_TIMER_LOG_TAG,
-                "TIMER_SYNC_OK count=${activeTimers.size} primary=${primary.occurrence.id} canPromoted=$canPromoted nextStep=$earliestNextStepMs",
+                "TIMER_SYNC_OK count=${activeTimers.size} primary=${primary.occurrence.id} canPromoted=$canPromoted interactive=$isInteractive nextStep=${stepPlan.triggerAtMs} exact=${stepPlan.preferExact}",
             )
             TimerLiveUpdateStatus(
                 active = true,
@@ -543,6 +628,43 @@ class TimerNotifier @Inject constructor(
             postedTimerIds.remove(notifId)
             Log.i(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_AUTO_DONE_NOTIFIED occId=${occurrence.id} quiet=false")
         }
+    }
+
+    private fun isNotificationActive(notifId: Int): Boolean =
+        runCatching { notificationManager.activeNotifications.any { it.id == notifId } }.getOrDefault(false)
+
+    private fun computeAggregateStepPlan(
+        activeTimers: List<OccurrenceWithTask>,
+        startedAtMap: Map<String, Long>,
+        nowMs: Long,
+        isScreenInteractive: Boolean,
+        needsMinuteTickWhenInteractive: Boolean,
+        canUsePathA: Boolean,
+    ): com.todoassistant.reminder.TimerStepPlan {
+        var earliestAt: Long? = null
+        var earliestExact = false
+        for (item in activeTimers) {
+            val occ = item.occurrence
+            val task = item.task
+            val due = occ.snoozeUntilMs ?: occ.scheduledAtMs ?: nowMs
+            val isOvertime = due <= nowMs
+            val effectiveStart = startedAtMap[occ.id] ?: (due - ((task.timerMinutes ?: 1) * 60_000L))
+            val plan = TimerProgressScheduler.computeNextSchedulePlan(
+                isScreenInteractive = isScreenInteractive,
+                needsMinuteTickWhenInteractive = needsMinuteTickWhenInteractive,
+                usesPathANativeChronometer = canUsePathA,
+                startedAtMs = effectiveStart,
+                dueAtMs = due,
+                nowMs = nowMs,
+                isOvertime = isOvertime,
+            )
+            val candidate = plan.triggerAtMs ?: continue
+            if (earliestAt == null || candidate < earliestAt || (candidate == earliestAt && plan.preferExact)) {
+                earliestAt = candidate
+                earliestExact = plan.preferExact
+            }
+        }
+        return com.todoassistant.reminder.TimerStepPlan(earliestAt, earliestExact)
     }
 
     private fun cancelAllPostedTimers() {
@@ -1179,5 +1301,35 @@ class TimerNotifier @Inject constructor(
             val ceilMinutes = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
             return "剩${ceilMinutes}分"
         }
+
+        internal fun buildPathASignature(
+            notifId: Int,
+            occurrenceId: String,
+            title: String,
+            dueAtMs: Long,
+            isOvertime: Boolean,
+            privacyMode: String,
+            liveDisplayMode: String,
+            totalActiveCount: Int,
+            shouldAlert: Boolean,
+        ): String = "$notifId|$occurrenceId|$title|$dueAtMs|$isOvertime|$privacyMode|$liveDisplayMode|$totalActiveCount|$shouldAlert"
+
+        /**
+         * Avoids re-invoking HyperOS Path A (`XmsfFirewallController`, 450ms MiPush blackout) on
+         * routine minute ticks while native `HyperChronometer` is already counting down unchanged.
+         */
+        internal fun shouldSkipPathARepost(
+            isProgressTick: Boolean,
+            shouldAlert: Boolean,
+            isOvertime: Boolean,
+            previousSignature: String?,
+            currentSignature: String,
+            isCurrentlyPosted: Boolean,
+        ): Boolean = isProgressTick &&
+            !shouldAlert &&
+            !isOvertime &&
+            isCurrentlyPosted &&
+            previousSignature != null &&
+            previousSignature == currentSignature
     }
 }

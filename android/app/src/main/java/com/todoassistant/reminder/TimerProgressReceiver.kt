@@ -6,8 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.service.quicksettings.TileService
 import com.todoassistant.data.ApplicationScope
+import com.todoassistant.platform.ScreenStateTracker
 import com.todoassistant.reminder.notify.TimerNotifier
-import com.todoassistant.tile.QuickAddTileService
 import com.todoassistant.tile.QuickTimerTileService
 import com.todoassistant.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
@@ -25,6 +25,9 @@ class TimerProgressReceiver : BroadcastReceiver() {
     lateinit var widgetUpdater: WidgetUpdater
 
     @Inject
+    lateinit var screenStateTracker: ScreenStateTracker
+
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -33,21 +36,23 @@ class TimerProgressReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         appScope.launch {
             try {
-                android.util.Log.d(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_PROGRESS_TICK_FIRED")
-                timerNotifier.sync()
-                widgetUpdater.updateAllWidgets()
-                val appCtx = context.applicationContext
-                runCatching {
-                    TileService.requestListeningState(
-                        appCtx,
-                        ComponentName(appCtx, QuickTimerTileService::class.java),
-                    )
-                }
-                runCatching {
-                    TileService.requestListeningState(
-                        appCtx,
-                        ComponentName(appCtx, QuickAddTileService::class.java),
-                    )
+                val interactive = screenStateTracker.isInteractive
+                android.util.Log.d(
+                    AlarmConstants.LIVE_TIMER_LOG_TAG,
+                    "TIMER_PROGRESS_TICK_FIRED interactive=$interactive",
+                )
+                timerNotifier.sync(isProgressTick = true)
+                if (interactive) {
+                    widgetUpdater.updateActiveTimerWidgets()
+                    val appCtx = context.applicationContext
+                    runCatching {
+                        TileService.requestListeningState(
+                            appCtx,
+                            ComponentName(appCtx, QuickTimerTileService::class.java),
+                        )
+                    }
+                } else {
+                    screenStateTracker.markTimerWidgetsDirtyWhileScreenOff()
                 }
             } finally {
                 pendingResult.finish()

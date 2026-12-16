@@ -57,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.nlf.calendar.Solar
 import com.todoassistant.domain.AckMode
 import com.todoassistant.domain.OccurrenceWithTask
@@ -342,10 +345,13 @@ fun ActiveTimerCard(
 ) {
     val colors = TodoTheme.colors
     val haptics = rememberTodoHaptics()
-    val liveNowMs by produceState(initialValue = nowMs, key1 = item.occurrence.id) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(1_000L)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val liveNowMs by produceState(initialValue = nowMs, key1 = item.occurrence.id, key2 = lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = System.currentTimeMillis()
+                delay(1_000L)
+            }
         }
     }
     val targetMs = item.occurrence.snoozeUntilMs ?: item.occurrence.scheduledAtMs ?: liveNowMs

@@ -118,6 +118,28 @@ class DevicePreferencesRepository @Inject constructor(
             fastPrefs.getBoolean(FAST_KEY_HYPER_ISLAND_ENABLED, false)
         }.getOrDefault(false)
 
+    val lastWidgetPreviewVersionCode: Int
+        get() = runCatching {
+            fastPrefs.getInt(FAST_KEY_WIDGET_PREVIEW_VERSION, 0)
+        }.getOrDefault(0)
+
+    fun setLastWidgetPreviewVersionCode(versionCode: Int) {
+        runCatching {
+            fastPrefs.edit().putInt(FAST_KEY_WIDGET_PREVIEW_VERSION, versionCode).apply()
+        }
+    }
+
+    val lastWidgetSyncEpochDay: Long
+        get() = runCatching {
+            fastPrefs.getLong(FAST_KEY_LAST_WIDGET_SYNC_EPOCH_DAY, Long.MIN_VALUE)
+        }.getOrDefault(Long.MIN_VALUE)
+
+    fun setLastWidgetSyncEpochDay(epochDay: Long) {
+        runCatching {
+            fastPrefs.edit().putLong(FAST_KEY_LAST_WIDGET_SYNC_EPOCH_DAY, epochDay).apply()
+        }
+    }
+
     val cachedHyperIslandShizukuStrategy: String
         get() = normalizeHyperIslandShizukuStrategy(
             runCatching { fastPrefs.getString(FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY, null) }.getOrNull(),
@@ -966,6 +988,8 @@ class DevicePreferencesRepository @Inject constructor(
         private const val FAST_KEY_HYPER_ISLAND_ENABLED = "hyper_island_enabled"
         private const val FAST_KEY_HYPER_ISLAND_SHIZUKU_STRATEGY = "hyper_island_shizuku_strategy"
         private const val FAST_KEY_XMSF_BLOCKED_BY_APP = "xmsf_blocked_by_app"
+        private const val FAST_KEY_WIDGET_PREVIEW_VERSION = "widget_preview_version"
+        private const val FAST_KEY_LAST_WIDGET_SYNC_EPOCH_DAY = "last_widget_sync_epoch_day"
         private const val KEY_TIMER_WIDGET_PREFIX = "timer_widget_template_ids_json_"
 
         fun normalizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {

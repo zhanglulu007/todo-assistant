@@ -199,7 +199,7 @@
             android:name=".reminder.MissedSummaryReceiver"
             android:exported="false" />
 
-        <!-- M3: Jetpack Glance Home Screen Widgets -->
+        <!-- M3: Pure Native XML Home Screen Widgets (zero Glance SessionWorker overhead) -->
         <!-- Free-resizable Today Tasks widget (default 3x3, supports 2x2..4x4; no miuiWidget so HyperOS allows resizing) -->
         <receiver
             android:name=".widget.TodayTasksWidgetReceiver"

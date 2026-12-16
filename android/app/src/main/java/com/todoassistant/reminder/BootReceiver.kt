@@ -33,9 +33,6 @@ class BootReceiver : BroadcastReceiver() {
     lateinit var syncWorkSchedulerProvider: Provider<SyncWorkScheduler>
 
     @Inject
-    lateinit var timerLiveUpdateControllerProvider: Provider<TimerLiveUpdateController>
-
-    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
 
@@ -74,13 +71,12 @@ class BootReceiver : BroadcastReceiver() {
                 schedulerProvider.get().rescheduleAllPending(reason = action)
 
                 // M2: Enqueue one-time sync & ensure periodic WorkManager sync after reboot if paired.
-                if (syncPeerDaoProvider.get().getPrimaryPeer() != null) {
-                    syncWorkSchedulerProvider.get().schedulePeriodicSync()
+                val peer = syncPeerDaoProvider.get().getPrimaryPeer()
+                if (peer != null) {
+                    val allowMetered = !peer.manualEndpoint.isNullOrBlank()
+                    syncWorkSchedulerProvider.get().schedulePeriodicSync(allowMetered = allowMetered)
                     syncWorkSchedulerProvider.get().enqueueOneTimeSync(reason = "boot_$action")
                 }
-
-                // Sync active live timer notifications
-                timerLiveUpdateControllerProvider.get().syncLiveTimerState(nowMs)
             } catch (t: Throwable) {
                 Log.e(AlarmConstants.LOG_TAG, "BOOT_RESCHEDULE_ERROR action=$action error=${t.message}", t)
             } finally {

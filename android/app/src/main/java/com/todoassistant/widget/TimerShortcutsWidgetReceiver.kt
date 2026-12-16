@@ -1,11 +1,18 @@
 package com.todoassistant.widget
 
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-
 /**
- * Keeps the v1.0 receiver class name so existing pinned timer widgets upgrade seamlessly to [TimerWidget].
+ * Keeps the v1.0 receiver class name so existing pinned timer widgets upgrade seamlessly to native [TimerWidget].
  */
-class TimerShortcutsWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = TimerWidget()
+class TimerShortcutsWidgetReceiver : BaseNativeWidgetProvider() {
+
+    override suspend fun updateWidgets(entryPoint: WidgetEntryPoint, appWidgetIds: IntArray) {
+        entryPoint.widgetUpdater().updateTimerWidgets(appWidgetIds)
+    }
+
+    override suspend fun onWidgetsDeleted(entryPoint: WidgetEntryPoint, appWidgetIds: IntArray) {
+        val prefs = entryPoint.preferencesRepository()
+        for (id in appWidgetIds) {
+            runCatching { prefs.clearTimerWidgetSelectedTemplateIds(id) }
+        }
+    }
 }

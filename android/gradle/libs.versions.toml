@@ -19,7 +19,6 @@ camerax = "1.7.0"
 zxing = "3.5.4"
 lunar = "1.7.8"
 libRecur = "0.17.1"
-glance = "1.2.0"
 shizuku = "13.1.5"
 junit = "4.13.2"
 
@@ -64,8 +63,6 @@ okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver3", version.ref = "okhttp" }
 lunar = { module = "cn.6tail:lunar", version.ref = "lunar" }
 lib-recur = { module = "org.dmfs:lib-recur", version.ref = "libRecur" }
-androidx-glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
-androidx-glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 

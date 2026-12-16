@@ -1,8 +1,7 @@
 package com.todoassistant.widget
 
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-
-class QuickAddWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = QuickAddWidget()
+class QuickAddWidgetReceiver : BaseNativeWidgetProvider() {
+    override suspend fun updateWidgets(entryPoint: WidgetEntryPoint, appWidgetIds: IntArray) {
+        entryPoint.widgetUpdater().updateQuickAddWidgets(appWidgetIds)
+    }
 }

@@ -37,12 +37,13 @@ class NetworkMonitor @Inject constructor(
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
 
     fun observeNetworkState(): Flow<NetworkMonitorState> = callbackFlow {
+        val lock = Any()
         val events = ArrayDeque<NetworkEvent>()
         var lastCapabilitiesSignature: String? = null
         var lastIpSignature: String? = null
         var currentState = snapshotInitialState()
 
-        fun pushEvent(type: String, detail: String) {
+        fun pushEventLocked(type: String, detail: String) {
             events.addFirst(
                 NetworkEvent(
                     timestampMs = System.currentTimeMillis(),
@@ -57,59 +58,81 @@ class NetworkMonitor @Inject constructor(
             trySend(currentState)
         }
 
-        pushEvent("INIT", currentState.summary)
+        fun shouldHandleNetwork(network: Network, caps: NetworkCapabilities?): Boolean {
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return true
+            val active = connectivityManager.activeNetwork
+            return active == null || active == network
+        }
+
+        synchronized(lock) {
+            pushEventLocked("INIT", currentState.summary)
+        }
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val caps = connectivityManager.getNetworkCapabilities(network)
+                if (!shouldHandleNetwork(network, caps)) return
                 val props = connectivityManager.getLinkProperties(network)
-                currentState = buildState(caps, props, events.toList())
-                pushEvent("AVAILABLE", "网络已连接: ${describeTransports(caps)}")
+                synchronized(lock) {
+                    currentState = buildState(caps, props, events.toList())
+                    pushEventLocked("AVAILABLE", "网络已连接: ${describeTransports(caps)}")
+                }
             }
 
             override fun onLost(network: Network) {
                 val active = connectivityManager.activeNetwork
                 val caps = active?.let { connectivityManager.getNetworkCapabilities(it) }
                 val props = active?.let { connectivityManager.getLinkProperties(it) }
-                currentState = buildState(caps, props, events.toList())
-                lastCapabilitiesSignature = null
-                pushEvent("LOST", "网络已断开 (当前: ${currentState.summary})")
+                synchronized(lock) {
+                    currentState = buildState(caps, props, events.toList())
+                    lastCapabilitiesSignature = null
+                    lastIpSignature = null
+                    pushEventLocked("LOST", "网络已断开 (当前: ${currentState.summary})")
+                }
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
+                if (!shouldHandleNetwork(network, networkCapabilities)) return
                 val transports = describeTransports(networkCapabilities)
                 val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 val signature = "$transports|validated=$validated"
                 val props = connectivityManager.getLinkProperties(network)
-                currentState = buildState(networkCapabilities, props, events.toList())
-                if (signature != lastCapabilitiesSignature) {
-                    lastCapabilitiesSignature = signature
-                    pushEvent(
-                        "CAPABILITIES",
-                        "$transports · ${if (validated) "已验证上网" else "未验证"}",
-                    )
-                } else {
-                    trySend(currentState)
+                synchronized(lock) {
+                    currentState = buildState(networkCapabilities, props, events.toList())
+                    if (signature != lastCapabilitiesSignature) {
+                        lastCapabilitiesSignature = signature
+                        pushEventLocked(
+                            "CAPABILITIES",
+                            "$transports · ${if (validated) "已验证上网" else "未验证"}",
+                        )
+                    } else {
+                        trySend(currentState)
+                    }
                 }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val caps = connectivityManager.getNetworkCapabilities(network)
+                if (!shouldHandleNetwork(network, caps)) return
                 val ipv4 = extractIpv4(linkProperties)
                 val iface = linkProperties.interfaceName ?: "?"
                 val signature = "$iface|$ipv4"
-                val caps = connectivityManager.getNetworkCapabilities(network)
-                currentState = buildState(caps, linkProperties, events.toList())
-                if (signature != lastIpSignature) {
-                    lastIpSignature = signature
-                    pushEvent("LINK", "接口 $iface · IPv4 ${ipv4 ?: "无"}")
+                synchronized(lock) {
+                    currentState = buildState(caps, linkProperties, events.toList())
+                    if (signature != lastIpSignature) {
+                        lastIpSignature = signature
+                        pushEventLocked("LINK", "接口 $iface · IPv4 ${ipv4 ?: "无"}")
+                    }
                 }
             }
         }
 
+        // Remove implicit NET_CAPABILITY_NOT_VPN so Tailscale / ZeroTier VPN networks are observed.
         val request = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -119,7 +142,9 @@ class NetworkMonitor @Inject constructor(
         runCatching {
             connectivityManager.registerNetworkCallback(request, callback)
         }.onFailure { err ->
-            pushEvent("ERROR", "注册 NetworkCallback 失败: ${err.message}")
+            synchronized(lock) {
+                pushEventLocked("ERROR", "注册 NetworkCallback 失败: ${err.message}")
+            }
         }
 
         awaitClose {

@@ -5,7 +5,6 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.UserManager
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.StrikethroughSpan
@@ -13,41 +12,6 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
-import androidx.glance.LocalContext
-import androidx.glance.LocalSize
-import androidx.glance.action.ActionParameters
-import androidx.glance.appwidget.AndroidRemoteViews
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.appWidgetBackground
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.background
-import androidx.glance.currentState
-import androidx.glance.layout.Alignment
-import androidx.glance.layout.Box
-import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.padding
-import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
 import com.todoassistant.BuildConfig
 import com.todoassistant.MainActivity
 import com.todoassistant.R
@@ -65,135 +29,197 @@ import com.todoassistant.reminder.notify.NotificationIds
 import com.todoassistant.ui.components.TaskRowModel
 import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.quickadd.QuickAddActivity
-import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * Glance Today Tasks Widget backed by native XML RemoteViews (`SizeMode.Exact`) for sharp typography
- * (`includeFontPadding=false`, `tnum`, bounded font scale), zero bottom clipping, zero artificial bottom
- * void, and responsive layouts across 2×2 / 3×2 / 3×3 / 4×2 / 4×3 / 4×4.
+ * Pure native XML RemoteViews builder for Today Tasks widgets across 2×2 / 3×2 / 3×3 / 4×2 / 4×3 / 4×4
+ * (standard resizable + HyperOS 4 stackable 2×2 and 4×2), with zero Glance / WorkManager SessionWorker overhead.
  */
-class TodayTasksWidget : GlanceAppWidget() {
+object TodayTasksWidget {
 
-    override val stateDefinition = PreferencesGlanceStateDefinition
+    internal fun buildForWidget(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetId: Int,
+        defaultWidthDp: Float,
+        defaultHeightDp: Float,
+        solarHeader: String,
+        lunarShort: String,
+        snapshot: TodayWidgetSnapshot,
+        dnd: DndSnapshot,
+        nowMs: Long,
+        zoneId: ZoneId,
+        showCompleted: Boolean,
+        showInbox: Boolean,
+        themeMode: String,
+    ): RemoteViews {
+        val theme = WidgetThemeSpec.resolve(context, themeMode)
+        val rawFontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.50f)
+        val textScale = WidgetThemeSpec.effectiveTextScale(rawFontScale)
 
-    override val sizeMode: SizeMode = SizeMode.Exact
-
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val userUnlocked = context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
-        if (!userUnlocked) {
-            provideContent {
-                GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                    LockedWidgetPlaceholder(TodoGlanceColors.paletteFor("system"))
-                }
-            }
-            return
-        }
-
-        val entryPoint = EntryPointAccessors.fromApplication(
-            context.applicationContext,
-            WidgetEntryPoint::class.java,
+        val openTodayPi = pendingActivity(
+            context = context,
+            requestCode = 6_200_001,
+            intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://tab/today"), context, MainActivity::class.java),
         )
-        val repo = entryPoint.todoRepository()
-        val prefsRepo = entryPoint.preferencesRepository()
-        val dndMonitor = entryPoint.systemDndMonitor()
-        val widgetUpdater = entryPoint.widgetUpdater()
-        val zoneId = ZoneId.systemDefault()
-        val appWidgetId = runCatching {
-            GlanceAppWidgetManager(context).getAppWidgetId(id)
-        }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+        val openDndPi = pendingActivity(
+            context = context,
+            requestCode = 6_200_002,
+            intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://settings/dnd"), context, MainActivity::class.java),
+        )
+        val openQuickAddPi = pendingActivity(
+            context = context,
+            requestCode = 6_200_003,
+            intent = Intent(context, QuickAddActivity::class.java),
+        )
 
-        val initialDay = LocalDate.now(zoneId)
-        val initialSnapshot = runCatching { repo.observeTodayWidgetSnapshot(zoneId, initialDay).first() }.getOrNull()
-        val initialShowCompleted = runCatching { prefsRepo.todayWidgetShowCompletedFlow.first() }.getOrDefault(false)
-        val initialShowInbox = runCatching { prefsRepo.todayWidgetShowInboxFlow.first() }.getOrDefault(false)
-        val initialThemeMode = prefsRepo.cachedThemeMode
-        val initialDnd = dndMonitor.readSnapshot()
-
-        provideContent {
-            val refreshTickMs by widgetUpdater.refreshTickFlow.collectAsState()
-            val tickNowMs = refreshTickMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-            val currentDay = Instant.ofEpochMilli(tickNowMs).atZone(zoneId).toLocalDate()
-            val snapshotFlow = remember(zoneId, currentDay) {
-                repo.observeTodayWidgetSnapshot(zoneId, currentDay)
+        return WidgetThemeSpec.buildResponsiveRemoteViews(
+            manager = manager,
+            appWidgetId = appWidgetId,
+            defaultWidthDp = defaultWidthDp,
+            defaultHeightDp = defaultHeightDp,
+        ) { widthDp, heightDp, portraitMaxHeightDp ->
+            val effectiveHeightDp = maxOf(heightDp, portraitMaxHeightDp)
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    "TodoWidgetSize",
+                    "TodayTasksWidget id=$appWidgetId size=${widthDp}x${heightDp}dp maxH=$portraitMaxHeightDp fontScale=$rawFontScale",
+                )
             }
-            val showCompletedFlow = remember { prefsRepo.todayWidgetShowCompletedFlow }
-            val showInboxFlow = remember { prefsRepo.todayWidgetShowInboxFlow }
-            val themeModeFlow = remember { prefsRepo.themeModeFlow }
+            if (widthDp < 195f) {
+                buildCompactTodayRemoteViews(
+                    context = context,
+                    solarHeader = solarHeader,
+                    snapshot = snapshot,
+                    dnd = dnd,
+                    nowMs = nowMs,
+                    zoneId = zoneId,
+                    showInbox = showInbox,
+                    theme = theme,
+                    textScale = textScale,
+                    openTodayPi = openTodayPi,
+                    openDndPi = openDndPi,
+                    openQuickAddPi = openQuickAddPi,
+                )
+            } else {
+                buildStandardTodayRemoteViews(
+                    context = context,
+                    heightDp = effectiveHeightDp,
+                    solarHeader = solarHeader,
+                    lunarShort = lunarShort,
+                    snapshot = snapshot,
+                    dnd = dnd,
+                    nowMs = nowMs,
+                    zoneId = zoneId,
+                    showCompleted = showCompleted,
+                    showInbox = showInbox,
+                    theme = theme,
+                    textScale = textScale,
+                    openTodayPi = openTodayPi,
+                    openDndPi = openDndPi,
+                    openQuickAddPi = openQuickAddPi,
+                )
+            }
+        }
+    }
 
-            val snapshot by snapshotFlow.collectAsState(initial = initialSnapshot)
-            val showCompleted by showCompletedFlow.collectAsState(initial = initialShowCompleted)
-            val showInbox by showInboxFlow.collectAsState(initial = initialShowInbox)
-            val themeMode by themeModeFlow.collectAsState(initial = initialThemeMode)
-            val dndSnapshot by dndMonitor.snapshot.collectAsState(initial = initialDnd)
-
-            val palette = remember(themeMode) { TodoGlanceColors.paletteFor(themeMode) }
-            val widgetPrefs = currentState<Preferences>()
-            val nowMs = maxOf(
-                snapshot?.generatedAtMs?.takeIf { it > 0L } ?: 0L,
-                tickNowMs,
+    internal fun buildPreviewRemoteViews(
+        context: Context,
+        compact2x2: Boolean = false,
+        medium4x2: Boolean = false,
+        themeMode: String = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+    ): RemoteViews {
+        val theme = WidgetThemeSpec.resolve(context, themeMode)
+        if (compact2x2) {
+            return RemoteViews(context.packageName, R.layout.widget_today_compact).apply {
+                setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
+                setTextViewText(R.id.today_title, "12月4日")
+                setTextColor(R.id.today_title, theme.textPrimary)
+                setTextViewText(R.id.today_subtitle, "周五 · 3项待办")
+                setTextColor(R.id.today_subtitle, theme.textTertiary)
+                setInt(R.id.today_add_btn, "setBackgroundResource", theme.circleAccentSoftBg)
+                setViewVisibility(R.id.today_dnd_btn, View.GONE)
+                setInt(R.id.today_next_card, "setBackgroundResource", theme.pillMutedBg)
+                setViewVisibility(R.id.today_next_badge, View.VISIBLE)
+                setTextViewText(R.id.today_next_badge, "下一项")
+                setTextColor(R.id.today_next_badge, theme.accent)
+                setTextViewText(R.id.today_next_title, "提交周报并同步进度")
+                setTextColor(R.id.today_next_title, theme.textPrimary)
+                setViewVisibility(R.id.today_next_meta, View.VISIBLE)
+                setTextViewText(R.id.today_next_meta, "15:00")
+                setTextColor(R.id.today_next_meta, theme.textSecondary)
+                setViewVisibility(R.id.today_chips_row, View.VISIBLE)
+                setViewVisibility(R.id.today_chip_attention, View.VISIBLE)
+                setInt(R.id.today_chip_attention, "setBackgroundResource", theme.pillDangerSoftBg)
+                setTextViewText(R.id.today_chip_attention, "待处理1")
+                setTextColor(R.id.today_chip_attention, theme.danger)
+                setViewVisibility(R.id.today_chip_timer, View.VISIBLE)
+                setInt(R.id.today_chip_timer, "setBackgroundResource", theme.pillWarningSoftBg)
+                setTextViewText(R.id.today_chip_timer, "计时1")
+                setTextColor(R.id.today_chip_timer, theme.warningText)
+            }
+        }
+        val layoutRes = if (medium4x2) R.layout.widget_today_medium else R.layout.widget_today_standard
+        val stubRows = if (medium4x2) {
+            listOf(
+                Triple("提交周报并同步进度", "15:00", R.drawable.ic_widget_circle_accent),
+                Triple("洗衣服", "剩12分", R.drawable.ic_widget_circle_warning),
             )
-            val pendingDoneIds = extractLivePendingDoneIds(widgetPrefs[PREF_PENDING_DONE], nowMs)
+        } else {
+            listOf(
+                Triple("提交周报并同步进度", "15:00", R.drawable.ic_widget_circle_accent),
+                Triple("洗衣服", "剩12分", R.drawable.ic_widget_circle_warning),
+                Triple("入学答辩最终检查", "23:00", R.drawable.ic_widget_circle_danger),
+            )
+        }
+        return RemoteViews(context.packageName, layoutRes).apply {
+            setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
+            setTextViewText(R.id.today_title, "12月4日 周五")
+            setTextColor(R.id.today_title, theme.textPrimary)
+            setTextViewText(R.id.today_subtitle, "十月廿六 · 待处理2项")
+            setTextColor(R.id.today_subtitle, theme.textSecondary)
+            setViewVisibility(R.id.today_dnd_btn, View.GONE)
+            setViewVisibility(R.id.today_dnd_banner, View.GONE)
+            setViewVisibility(R.id.today_list_wrap, View.VISIBLE)
+            setViewVisibility(R.id.today_empty_wrap, View.GONE)
 
-            GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                if (snapshot == null) {
-                    LoadingWidgetPlaceholder(palette)
+            TODAY_ROW_SLOTS.forEachIndexed { i, ids ->
+                val stub = stubRows.getOrNull(i)
+                if (stub == null) {
+                    setViewVisibility(ids.boxId, View.GONE)
                 } else {
-                    val snap = snapshot!!
-                    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-                    TodayTasksWidgetContent(
-                        appWidgetId = appWidgetId,
-                        solarHeader = TodoFormatting.formatSolarHeader(today),
-                        lunarShort = TodoFormatting.formatLunarMonthDay(today),
-                        snapshot = snap,
-                        dnd = dndSnapshot,
-                        nowMs = nowMs,
-                        zoneId = zoneId,
-                        pendingDoneIds = pendingDoneIds,
-                        showCompleted = showCompleted,
-                        showInbox = showInbox,
-                        themeMode = themeMode,
+                    val (t, tm, icon) = stub
+                    setViewVisibility(ids.boxId, View.VISIBLE)
+                    setInt(
+                        ids.boxId,
+                        "setBackgroundResource",
+                        when (i) {
+                            1 -> theme.pillWarningSoftBg
+                            2 -> theme.pillDangerSoftBg
+                            else -> 0
+                        },
+                    )
+                    setImageViewResource(ids.checkId, icon)
+                    setTextViewText(ids.titleId, t)
+                    setTextColor(ids.titleId, theme.textPrimary)
+                    setTextViewText(ids.timeId, tm)
+                    setTextColor(
+                        ids.timeId,
+                        when (i) {
+                            1 -> theme.warningText
+                            2 -> theme.danger
+                            else -> theme.textSecondary
+                        },
                     )
                 }
             }
-        }
-    }
-
-    override suspend fun providePreview(context: Context, widgetCategory: Int) {
-        provideContent {
-            GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                TodayWidgetStaticPreview(DevicePreferencesRepository.THEME_MODE_SYSTEM)
-            }
-        }
-    }
-
-    companion object {
-        val PREF_PENDING_DONE = stringSetPreferencesKey("today_pending_done")
-        val PREF_ERROR_MESSAGE = stringPreferencesKey("today_error_message")
-        val PREF_ERROR_TIMESTAMP_MS = longPreferencesKey("today_error_ts_ms")
-        const val OPTIMISTIC_TTL_MS = 3_000L
-
-        internal fun encodePendingDone(occurrenceId: String, nowMs: Long): String = "$occurrenceId|$nowMs"
-
-        internal fun extractLivePendingDoneIds(rawSet: Set<String>?, nowMs: Long): Set<String> {
-            if (rawSet.isNullOrEmpty()) return emptySet()
-            val result = LinkedHashSet<String>()
-            for (entry in rawSet) {
-                val sep = entry.indexOf('|')
-                if (sep > 0) {
-                    val occId = entry.substring(0, sep)
-                    val ts = entry.substring(sep + 1).toLongOrNull() ?: 0L
-                    if (ts > 0L && nowMs - ts <= OPTIMISTIC_TTL_MS) {
-                        result.add(occId)
-                    }
-                }
-            }
-            return result
+            setInt(R.id.today_header_divider, "setBackgroundColor", theme.divider)
+            setInt(R.id.today_add_btn, "setBackgroundResource", theme.circleAccentSoftBg)
+            setViewVisibility(R.id.today_footer_row, View.VISIBLE)
+            setTextViewText(R.id.today_footer_left, "已完成 4 项")
+            setTextColor(R.id.today_footer_left, theme.textTertiary)
+            setTextViewText(R.id.today_footer_right, "全部 ›")
+            setTextColor(R.id.today_footer_right, theme.accent)
         }
     }
 }
@@ -228,146 +254,6 @@ private val TODAY_ROW_SLOTS = arrayOf(
     RowViewIds(R.id.row6_box, R.id.row6_check_wrap, R.id.row6_check, R.id.row6_title, R.id.row6_time),
 )
 
-@Composable
-private fun LockedWidgetPlaceholder(palette: WidgetPalette) {
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .background(palette.surface)
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius)
-            .padding(14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "解锁后显示待办",
-            style = TextStyle(color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-        )
-    }
-}
-
-@Composable
-private fun LoadingWidgetPlaceholder(palette: WidgetPalette) {
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .background(palette.surface)
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius)
-            .padding(14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "正在加载今日待办…",
-            style = TextStyle(color = palette.textSecondary, fontSize = 12.sp),
-        )
-    }
-}
-
-@Composable
-private fun TodayTasksWidgetContent(
-    appWidgetId: Int,
-    solarHeader: String,
-    lunarShort: String,
-    snapshot: TodayWidgetSnapshot,
-    dnd: DndSnapshot,
-    nowMs: Long,
-    zoneId: ZoneId,
-    pendingDoneIds: Set<String>,
-    showCompleted: Boolean,
-    showInbox: Boolean,
-    themeMode: String,
-) {
-    val size = LocalSize.current
-    val context = LocalContext.current
-    val theme = WidgetThemeSpec.resolve(context, themeMode)
-    val rawFontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.50f)
-    val textScale = WidgetThemeSpec.effectiveTextScale(rawFontScale)
-    val portraitMaxHeightDp = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-        runCatching {
-            AppWidgetManager.getInstance(context)
-                .getAppWidgetOptions(appWidgetId)
-                .getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
-                .toFloat()
-        }.getOrDefault(0f)
-    } else {
-        0f
-    }
-
-    if (BuildConfig.DEBUG) {
-        Log.d(
-            "TodoWidgetSize",
-            "TodayTasksWidget LocalSize=${size.width.value}x${size.height.value}dp maxH=$portraitMaxHeightDp fontScale=$rawFontScale",
-        )
-    }
-
-    val openTodayPi = pendingActivity(
-        context = context,
-        requestCode = 6_200_001,
-        intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://tab/today"), context, MainActivity::class.java),
-    )
-    val openDndPi = pendingActivity(
-        context = context,
-        requestCode = 6_200_002,
-        intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://settings/dnd"), context, MainActivity::class.java),
-    )
-    val openQuickAddPi = pendingActivity(
-        context = context,
-        requestCode = 6_200_003,
-        intent = Intent(context, QuickAddActivity::class.java),
-    )
-
-    val widthDp = size.width.value
-    val heightDp = maxOf(size.height.value, portraitMaxHeightDp)
-    val isCompactSquare = widthDp < 195f
-
-    val rv = if (isCompactSquare) {
-        buildCompactTodayRemoteViews(
-            context = context,
-            solarHeader = solarHeader,
-            snapshot = snapshot,
-            dnd = dnd,
-            nowMs = nowMs,
-            zoneId = zoneId,
-            showInbox = showInbox,
-            theme = theme,
-            textScale = textScale,
-            openTodayPi = openTodayPi,
-            openDndPi = openDndPi,
-            openQuickAddPi = openQuickAddPi,
-        )
-    } else {
-        buildStandardTodayRemoteViews(
-            context = context,
-            widthDp = widthDp,
-            heightDp = heightDp,
-            solarHeader = solarHeader,
-            lunarShort = lunarShort,
-            snapshot = snapshot,
-            dnd = dnd,
-            nowMs = nowMs,
-            zoneId = zoneId,
-            pendingDoneIds = pendingDoneIds,
-            showCompleted = showCompleted,
-            showInbox = showInbox,
-            theme = theme,
-            textScale = textScale,
-            openTodayPi = openTodayPi,
-            openDndPi = openDndPi,
-            openQuickAddPi = openQuickAddPi,
-        )
-    }
-
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius),
-    ) {
-        AndroidRemoteViews(rv, modifier = GlanceModifier.fillMaxSize())
-    }
-}
-
 private fun buildCompactTodayRemoteViews(
     context: Context,
     solarHeader: String,
@@ -397,7 +283,7 @@ private fun buildCompactTodayRemoteViews(
     val hasChips = attentionCount > 0 || totalTimers > 0
 
     return RemoteViews(context.packageName, R.layout.widget_today_compact).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
+        setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
         setTextViewText(R.id.today_title, compactDateTitle)
         setTextColor(R.id.today_title, theme.textPrimary)
         setTextViewTextSize(
@@ -485,7 +371,7 @@ private fun buildCompactTodayRemoteViews(
                 requestCode = 6_210_000 + (NotificationIds.stableHashPositive(nextItem.occurrence.id) % 50_000),
                 intent = Intent(
                     Intent.ACTION_VIEW,
-                    Uri.parse("todoassistant://occurrence/${nextItem.occurrence.id}"),
+                    Uri.parse("todoassistant://occurrence/${Uri.encode(nextItem.occurrence.id)}"),
                     context,
                     MainActivity::class.java,
                 ),
@@ -552,7 +438,6 @@ private fun buildCompactTodayRemoteViews(
 
 private fun buildStandardTodayRemoteViews(
     context: Context,
-    widthDp: Float,
     heightDp: Float,
     solarHeader: String,
     lunarShort: String,
@@ -560,7 +445,6 @@ private fun buildStandardTodayRemoteViews(
     dnd: DndSnapshot,
     nowMs: Long,
     zoneId: ZoneId,
-    pendingDoneIds: Set<String>,
     showCompleted: Boolean,
     showInbox: Boolean,
     theme: WidgetThemeSpec,
@@ -592,8 +476,6 @@ private fun buildStandardTodayRemoteViews(
     val actionableTotal = actionableGroups.sumOf { it.items.size }
     val displayGroups = if (actionableTotal > 0) actionableGroups else candidateGroups
 
-    // 3×2 fits 2 rows; 3×3 fits 4 crisp 34dp rows (+4dp gaps = 148dp inside 155dp list area, zero pill clipping);
-    // 4×4+ dynamically scales to 5–6 rows.
     val maxRows = when {
         isShortCard -> if (hasDndDangerBanner) 1 else 2
         heightDp < 315f -> if (hasDndDangerBanner) 3 else 4
@@ -619,7 +501,6 @@ private fun buildStandardTodayRemoteViews(
     val needsAttentionCount = snapshot.attentionCounts.needsAttention
     val todayPendingCount = snapshot.attentionCounts.todayPending
 
-    // Keep subtitle concise so it never ellipsizes beside the DND + Add buttons
     val subtitleLine = when {
         needsAttentionCount > 0 ->
             if (lunarShort.isNotBlank() && !dnd.active) "$lunarShort·待处理${needsAttentionCount}项" else "待处理${needsAttentionCount}项"
@@ -637,7 +518,7 @@ private fun buildStandardTodayRemoteViews(
 
     val layoutRes = if (isShortCard) R.layout.widget_today_medium else R.layout.widget_today_standard
     return RemoteViews(context.packageName, layoutRes).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
+        setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
         setInt(R.id.today_header_divider, "setBackgroundColor", theme.divider)
 
         setTextViewText(R.id.today_title, solarHeader)
@@ -730,7 +611,7 @@ private fun buildStandardTodayRemoteViews(
                     item = slot.item,
                     nowMs = nowMs,
                     zoneId = zoneId,
-                    isCompleted = slot.isCompletedSection || slot.item.occurrence.id in pendingDoneIds,
+                    isCompleted = slot.isCompletedSection,
                     timerStartedAtMs = snapshot.timerStartedAtMap[slot.item.occurrence.id],
                     isShortCard = isShortCard,
                     theme = theme,
@@ -738,7 +619,6 @@ private fun buildStandardTodayRemoteViews(
                 )
             }
 
-            // Scheme A Dual Footer: left completed count, right crisp blue action
             setViewVisibility(R.id.today_footer_row, View.VISIBLE)
             val leftText = if (snapshot.todayCompleted.isNotEmpty()) {
                 "已完成 ${snapshot.todayCompleted.size} 项"
@@ -793,7 +673,6 @@ private fun bindTodayTaskRow(
         item.task.ackMode == AckMode.ALARM &&
         presentation.kind != PresentationKind.TIMER_RUNNING
 
-    // Scheme B breathable list: regular rows stay clean/transparent; highlight active timer & strong alarm/urgent only
     val rowBg = when {
         isCompleted -> 0
         isRowDanger || isStrongAlarm -> theme.pillDangerSoftBg
@@ -870,7 +749,7 @@ private fun bindTodayTaskRow(
         requestCode = 6_220_000 + (NotificationIds.stableHashPositive(item.occurrence.id) % 50_000),
         intent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("todoassistant://occurrence/${item.occurrence.id}"),
+            Uri.parse("todoassistant://occurrence/${Uri.encode(item.occurrence.id)}"),
             context,
             MainActivity::class.java,
         ),
@@ -930,67 +809,6 @@ internal fun formatStaticWidgetTimerLabel(
     }
 }
 
-@Composable
-private fun TodayWidgetStaticPreview(themeMode: String) {
-    val context = LocalContext.current
-    val theme = WidgetThemeSpec.resolve(context, themeMode)
-    val rv = RemoteViews(context.packageName, R.layout.widget_today_standard).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
-        setTextViewText(R.id.today_title, "12月4日 周五")
-        setTextColor(R.id.today_title, theme.textPrimary)
-        setTextViewText(R.id.today_subtitle, "十月廿六 · 待处理2项")
-        setTextColor(R.id.today_subtitle, theme.textSecondary)
-        setViewVisibility(R.id.today_list_wrap, View.VISIBLE)
-        setViewVisibility(R.id.today_empty_wrap, View.GONE)
-
-        val stubRows = listOf(
-            Triple("提交周报并同步进度", "15:00", R.drawable.ic_widget_circle_accent),
-            Triple("洗衣服", "剩12分", R.drawable.ic_widget_circle_warning),
-            Triple("入学答辩最终检查", "23:00", R.drawable.ic_widget_circle_danger),
-        )
-        stubRows.forEachIndexed { i, (t, tm, icon) ->
-            val ids = TODAY_ROW_SLOTS[i]
-            setViewVisibility(ids.boxId, View.VISIBLE)
-            setInt(
-                ids.boxId,
-                "setBackgroundResource",
-                when (i) {
-                    1 -> theme.pillWarningSoftBg
-                    2 -> theme.pillDangerSoftBg
-                    else -> 0
-                },
-            )
-            setImageViewResource(ids.checkId, icon)
-            setTextViewText(ids.titleId, t)
-            setTextColor(ids.titleId, theme.textPrimary)
-            setTextViewText(ids.timeId, tm)
-            setTextColor(
-                ids.timeId,
-                when (i) {
-                    1 -> theme.warningText
-                    2 -> theme.danger
-                    else -> theme.textSecondary
-                },
-            )
-        }
-        setInt(R.id.today_header_divider, "setBackgroundColor", theme.divider)
-        setInt(R.id.today_add_btn, "setBackgroundResource", theme.circleAccentSoftBg)
-        setViewVisibility(R.id.today_footer_row, View.VISIBLE)
-        setTextViewText(R.id.today_footer_left, "已完成 4 项")
-        setTextColor(R.id.today_footer_left, theme.textTertiary)
-        setTextViewText(R.id.today_footer_right, "全部 ›")
-        setTextColor(R.id.today_footer_right, theme.accent)
-    }
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius),
-    ) {
-        AndroidRemoteViews(rv, modifier = GlanceModifier.fillMaxSize())
-    }
-}
-
 private fun pendingActivity(context: Context, requestCode: Int, intent: Intent): PendingIntent {
     intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     return PendingIntent.getActivity(
@@ -999,66 +817,4 @@ private fun pendingActivity(context: Context, requestCode: Int, intent: Intent):
         intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-}
-
-class CompleteOccurrenceWidgetAction : ActionCallback {
-    override suspend fun onAction(
-        context: Context,
-        glanceId: GlanceId,
-        parameters: ActionParameters,
-    ) {
-        val occId = parameters[KEY_OCCURRENCE_ID] ?: return
-        val entryPoint = EntryPointAccessors.fromApplication(
-            context.applicationContext,
-            WidgetEntryPoint::class.java,
-        )
-        val startedMs = System.currentTimeMillis()
-        val encoded = TodayTasksWidget.encodePendingDone(occId, startedMs)
-
-        runCatching {
-            updateAppWidgetState(context, glanceId) { prefs ->
-                val pruned = (prefs[TodayTasksWidget.PREF_PENDING_DONE] ?: emptySet())
-                    .filterNot { it == occId || it.startsWith("$occId|") }
-                    .toSet()
-                prefs[TodayTasksWidget.PREF_PENDING_DONE] = pruned + encoded
-                prefs.remove(TodayTasksWidget.PREF_ERROR_MESSAGE)
-                prefs.remove(TodayTasksWidget.PREF_ERROR_TIMESTAMP_MS)
-            }
-            TodayTasksWidget().update(context, glanceId)
-        }
-
-        val succeeded = runCatching {
-            val result = entryPoint.todoRepository().markDone(occId) != null
-            if (result) {
-                entryPoint.timerNotifier().sync()
-                entryPoint.dailyMaintenanceScheduler().scheduleNextWidgetBoundary()
-            }
-            result
-        }.onFailure { err ->
-            Log.e(TAG, "WIDGET_COMPLETE_ERROR occId=$occId err=${err.message}", err)
-        }.getOrDefault(false)
-
-        if (succeeded) {
-            delay(500L)
-            runCatching {
-                updateAppWidgetState(context, glanceId) { prefs ->
-                    val next = (prefs[TodayTasksWidget.PREF_PENDING_DONE] ?: emptySet())
-                        .filterNot { it == occId || it.startsWith("$occId|") }
-                        .toSet()
-                    prefs[TodayTasksWidget.PREF_PENDING_DONE] = next
-                }
-            }
-            entryPoint.widgetUpdater().updateAllWidgets()
-            if (entryPoint.syncEngine().isPaired()) {
-                withTimeoutOrNull(4_000L) {
-                    entryPoint.syncEngine().syncNow("widget_done")
-                }
-            }
-        }
-    }
-
-    companion object {
-        val KEY_OCCURRENCE_ID = ActionParameters.Key<String>("occurrence_id")
-        private const val TAG = "TodoWidgets"
-    }
 }

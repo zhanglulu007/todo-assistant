@@ -25,9 +25,9 @@ import javax.inject.Singleton
 /**
  * Coordinates all automatic M2 sync triggers (`docs/design.md` §5.4):
  * 1. Local data mutation (2s debounce)
- * 2. App foreground / background (`ProcessLifecycleOwner`) + WebSocket + UDP online listener
+ * 2. App foreground / background (`ProcessLifecycleOwner`) + WebSocket + paired-only UDP online listener
  * 3. Network connectivity change (Wi-Fi / VPN / IPv4 change, 1s debounce)
- * 4. Periodic 15-minute WorkManager scheduling whenever paired
+ * 4. Periodic 60-minute WorkManager scheduling (Wi-Fi unmetered by default, or CONNECTED with manual endpoint)
  */
 @OptIn(FlowPreview::class)
 @Singleton
@@ -41,6 +41,7 @@ class SyncTriggerCoordinator @Inject constructor(
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val started = AtomicBoolean(false)
+    private val appInForeground = AtomicBoolean(false)
     private var udpOnlineJob: Job? = null
 
     fun start() {
@@ -64,17 +65,21 @@ class SyncTriggerCoordinator @Inject constructor(
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
                     override fun onStart(owner: LifecycleOwner) {
-                        Log.i(TAG, "App foregrounded: enabling WS, UDP listener & sync")
+                        appInForeground.set(true)
+                        Log.i(TAG, "App foregrounded: enabling WS & paired sync triggers")
                         webSocketManager.onAppForegrounded()
-                        startUdpOnlineListener()
                         appScope.launch {
                             if (syncEngine.isPaired()) {
+                                startUdpOnlineListener()
                                 syncEngine.syncNow("foreground")
+                            } else {
+                                stopUdpOnlineListener()
                             }
                         }
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
+                        appInForeground.set(false)
                         Log.i(TAG, "App backgrounded: stopping WS & UDP listener")
                         webSocketManager.onAppBackgrounded()
                         stopUdpOnlineListener()
@@ -107,16 +112,25 @@ class SyncTriggerCoordinator @Inject constructor(
                 }
         }
 
-        // 4. Periodic WorkManager sync (15-min) synced with paired state
+        // 4. Periodic WorkManager sync (60-min, unmetered unless manual/Tailscale endpoint configured)
         appScope.launch {
             syncEngine.peerFlow
-                .map { it != null }
+                .map { peer ->
+                    PeerSyncScheduleSpec(
+                        paired = peer != null,
+                        allowMetered = !peer?.manualEndpoint.isNullOrBlank(),
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { paired ->
-                    if (paired) {
-                        workScheduler.schedulePeriodicSync()
+                .collect { spec ->
+                    if (spec.paired) {
+                        workScheduler.schedulePeriodicSync(allowMetered = spec.allowMetered)
+                        if (appInForeground.get()) {
+                            startUdpOnlineListener()
+                        }
                     } else {
                         workScheduler.cancelPeriodicSync()
+                        stopUdpOnlineListener()
                     }
                 }
         }
@@ -168,6 +182,11 @@ class SyncTriggerCoordinator @Inject constructor(
         val isWifi: Boolean,
         val isVpn: Boolean,
         val localIpv4: String?,
+    )
+
+    private data class PeerSyncScheduleSpec(
+        val paired: Boolean,
+        val allowMetered: Boolean,
     )
 
     companion object {

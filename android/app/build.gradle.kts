@@ -29,8 +29,8 @@ android {
         minSdk = 34
         // Kept at API 36 for stability while compiling against API 37 (Xiaomi 15 runs Android 17 / API 37).
         targetSdk = 36
-        versionCode = 10502
-        versionName = "1.5.2"
+        versionCode = 10503
+        versionName = "1.5.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -135,8 +135,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.lunar)
     implementation(libs.lib.recur)
-    implementation(libs.androidx.glance.appwidget)
-    implementation(libs.androidx.glance.material3)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
 

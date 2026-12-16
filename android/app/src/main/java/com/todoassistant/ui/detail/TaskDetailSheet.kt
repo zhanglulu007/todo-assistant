@@ -59,6 +59,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -143,13 +146,21 @@ fun TaskDetailSheet(
         val isTerminal = occ.state.isTerminal
         val isSkipped = occ.state == OccurrenceState.SKIPPED
         val zone = remember { ZoneId.systemDefault() }
-        // U2-05: 1s live tick for active TIMER items so countdown/overtime stays accurate in TaskDetailSheet.
-        val nowMs by produceState(initialValue = System.currentTimeMillis(), key1 = occ.id, key2 = isTimer, key3 = isTerminal) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        // U2-05: 1s live tick for active TIMER items paused automatically when Activity is stopped.
+        val nowMs by produceState(
+            initialValue = System.currentTimeMillis(),
+            key1 = occ.id,
+            key2 = isTimer,
+            key3 = isTerminal,
+        ) {
             value = System.currentTimeMillis()
             if (isTimer && !isTerminal) {
-                while (true) {
-                    delay(1_000L)
-                    value = System.currentTimeMillis()
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        value = System.currentTimeMillis()
+                        delay(1_000L)
+                    }
                 }
             }
         }

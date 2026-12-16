@@ -9,10 +9,17 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class TimerStepPlan(
+    val triggerAtMs: Long?,
+    val preferExact: Boolean,
+)
+
 /**
  * T-B3 / 01 §3.6: Replaces the 15-second Foreground Service ticker (`TimerLiveUpdateService`).
- * Schedules a single non-exact `setAndAllowWhileIdle` alarm at the next 10% progress boundary
- * of the active countdown timers; system Chronometer handles all per-second rendering natively.
+ * Schedules progress / minute ticks with screen-state awareness:
+ * - Screen ON: schedules exact minute rollovers for widgets/capsules + 10% progress boundaries.
+ * - Screen OFF: pauses 1-minute RTC wakeups (instant catch-up on ACTION_SCREEN_ON); uses non-exact
+ *   10% boundary only when needed (and zero ticks for HyperOS Path A native HyperChronometer).
  */
 @Singleton
 class TimerProgressScheduler @Inject constructor(
@@ -20,7 +27,7 @@ class TimerProgressScheduler @Inject constructor(
 ) {
     private val alarmManager = context.getSystemService(AlarmManager::class.java)
 
-    fun scheduleNextStep(nextStepAtMs: Long?) {
+    fun scheduleNextStep(nextStepAtMs: Long?, preferExact: Boolean = true) {
         if (nextStepAtMs == null) {
             cancel()
             return
@@ -28,13 +35,16 @@ class TimerProgressScheduler @Inject constructor(
         val triggerAt = maxOf(nextStepAtMs, System.currentTimeMillis() + MIN_STEP_DELAY_MS)
         val pi = buildPendingIntent(PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) ?: return
         runCatching {
-            val canExact = runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
-            if (canExact) {
+            val useExact = preferExact && runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+            if (useExact) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
-            Log.d(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_PROGRESS_STEP_SCHEDULED at=$triggerAt exact=$canExact")
+            Log.d(
+                AlarmConstants.LIVE_TIMER_LOG_TAG,
+                "TIMER_PROGRESS_STEP_SCHEDULED at=$triggerAt exact=$useExact preferExact=$preferExact",
+            )
         }.onFailure { err ->
             Log.w(AlarmConstants.LIVE_TIMER_LOG_TAG, "TIMER_PROGRESS_STEP_ERROR err=${err.message}")
         }
@@ -58,6 +68,56 @@ class TimerProgressScheduler @Inject constructor(
     companion object {
         private const val REQUEST_CODE = 900_105
         private const val MIN_STEP_DELAY_MS = 2_000L
+
+        /**
+         * Computes the screen-aware next progress step and whether it should request an exact alarm.
+         *
+         * - While screen is ON: schedules minute transitions when widgets or Path B capsules need them,
+         *   plus 10% progress boundaries for Path B / custom notifications.
+         * - While screen is OFF: suppresses 1-minute RTC wakeups completely (catching up immediately
+         *   on `ACTION_SCREEN_ON`). For HyperOS Path A (`HyperChronometer` runs natively in SystemUI),
+         *   returns no progress alarm at all (`null`). Otherwise schedules only non-exact 10% boundaries.
+         */
+        fun computeNextSchedulePlan(
+            isScreenInteractive: Boolean,
+            needsMinuteTickWhenInteractive: Boolean,
+            usesPathANativeChronometer: Boolean,
+            startedAtMs: Long,
+            dueAtMs: Long,
+            nowMs: Long,
+            isOvertime: Boolean,
+        ): TimerStepPlan {
+            val tenPctStep = if (!isOvertime && !usesPathANativeChronometer) {
+                computeNextTenPercentBoundaryMs(
+                    startedAtMs = startedAtMs,
+                    dueAtMs = dueAtMs,
+                    nowMs = nowMs,
+                )
+            } else {
+                null
+            }
+
+            if (!isScreenInteractive) {
+                return TimerStepPlan(
+                    triggerAtMs = tenPctStep,
+                    preferExact = false,
+                )
+            }
+
+            val minuteStep = if (needsMinuteTickWhenInteractive) {
+                computeNextMinuteTransitionMs(
+                    dueAtMs = dueAtMs,
+                    nowMs = nowMs,
+                    isOvertime = isOvertime,
+                )
+            } else {
+                null
+            }
+
+            val earliest = listOfNotNull(tenPctStep, minuteStep).minOrNull()
+            val preferExact = earliest != null && minuteStep != null && earliest == minuteStep
+            return TimerStepPlan(triggerAtMs = earliest, preferExact = preferExact)
+        }
 
         /**
          * Computes the next 10% progress boundary timestamp for a running countdown timer.

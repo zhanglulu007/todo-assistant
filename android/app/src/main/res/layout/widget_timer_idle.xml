@@ -3,6 +3,8 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@drawable/widget_surface_bg_light"
+    android:clipToOutline="true"
     android:orientation="vertical"
     android:paddingHorizontal="11dp"
     android:paddingVertical="10dp">

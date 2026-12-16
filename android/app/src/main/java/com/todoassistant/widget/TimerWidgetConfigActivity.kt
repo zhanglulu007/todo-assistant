@@ -121,7 +121,7 @@ class TimerWidgetConfigActivity : ComponentActivity() {
                     onSave = { selectedIds ->
                         lifecycleScope.launch {
                             preferencesRepository.setTimerWidgetSelectedTemplateIds(appWidgetId, selectedIds)
-                            widgetUpdater.updateAllWidgets()
+                            widgetUpdater.updateTimerWidgets(intArrayOf(appWidgetId))
                             val resultIntent = Intent().apply {
                                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                             }

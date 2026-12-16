@@ -5,44 +5,10 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.UserManager
 import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
-import androidx.glance.LocalContext
-import androidx.glance.LocalSize
-import androidx.glance.action.ActionParameters
-import androidx.glance.appwidget.AndroidRemoteViews
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.appWidgetBackground
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.background
-import androidx.glance.currentState
-import androidx.glance.layout.Alignment
-import androidx.glance.layout.Box
-import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.padding
-import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
 import com.todoassistant.BuildConfig
 import com.todoassistant.MainActivity
 import com.todoassistant.R
@@ -56,11 +22,7 @@ import com.todoassistant.reminder.OccurrenceActionReceiver
 import com.todoassistant.reminder.notify.NotificationIds
 import com.todoassistant.ui.components.TodoFormatting
 import com.todoassistant.ui.quickadd.QuickAddActivity
-import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
-import kotlin.math.roundToInt
 
 internal data class TemplateTileModel(
     val task: Task,
@@ -69,207 +31,130 @@ internal data class TemplateTileModel(
 )
 
 /**
- * Glance Timer Widget backed by native XML RemoteViews (`SizeMode.Exact`) with unified typography,
- * single-row compact template cards matching the design mockup, smooth rounded ProgressBar, and
- * responsive layouts across 2×1 / 3×1 / 4×1 / 2×2 / 3×2 / 3×3 / 4×2.
+ * Pure native XML RemoteViews builder for Timer widgets across 2×1 / 3×1 / 4×1 / 2×2 / 3×2 / 3×3 / 4×2,
+ * with cached ring dial bitmaps and zero Jetpack Glance / WorkManager SessionWorker overhead.
  */
-class TimerWidget : GlanceAppWidget() {
+object TimerWidget {
 
-    override val stateDefinition = PreferencesGlanceStateDefinition
+    internal fun formatDurationLabel(minutes: Int?): String =
+        if (minutes != null && minutes > 0) "${minutes}分钟" else "未设置"
 
-    override val sizeMode: SizeMode = SizeMode.Exact
+    internal fun formatCompactDuration(minutes: Int?): String =
+        if (minutes != null && minutes > 0) "${minutes}分" else "未设置"
 
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val userUnlocked = context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
-        if (!userUnlocked) {
-            provideContent {
-                GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                    val palette = TodoGlanceColors.paletteFor("system")
-                    Box(
-                        modifier = GlanceModifier
-                            .fillMaxSize()
-                            .appWidgetBackground()
-                            .background(palette.surface)
-                            .cornerRadius(android.R.dimen.system_app_widget_background_radius)
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "解锁后显示计时",
-                            style = TextStyle(color = palette.textSecondary, fontSize = 12.sp),
-                        )
-                    }
-                }
-            }
-            return
-        }
-
-        val entryPoint = EntryPointAccessors.fromApplication(
-            context.applicationContext,
-            WidgetEntryPoint::class.java,
+    internal fun buildForWidget(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetId: Int,
+        snapshot: TimerWidgetSnapshot,
+        configuredIds: List<String>,
+        nowMs: Long,
+        zoneId: ZoneId,
+        themeMode: String,
+    ): RemoteViews {
+        val theme = WidgetThemeSpec.resolve(context, themeMode)
+        val textScale = WidgetThemeSpec.effectiveTextScale(context.resources.configuration.fontScale)
+        val openTimerTabPi = timerPendingActivity(
+            context = context,
+            requestCode = 6_300_001,
+            intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://tab/timer"), context, MainActivity::class.java),
         )
-        val repo = entryPoint.todoRepository()
-        val prefsRepo = entryPoint.preferencesRepository()
-        val widgetUpdater = entryPoint.widgetUpdater()
-        val appWidgetId = runCatching {
-            GlanceAppWidgetManager(context).getAppWidgetId(id)
-        }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+        val openCustomTimerPi = timerPendingActivity(
+            context = context,
+            requestCode = 6_300_002,
+            intent = Intent(context, QuickAddActivity::class.java).apply {
+                putExtra(QuickAddActivity.EXTRA_INITIAL_MODE, QuickAddActivity.MODE_TIMER)
+            },
+        )
+        val orderedModels = orderTemplateModelsForWidget(snapshot, configuredIds)
+        val runningTaskIds = snapshot.activeTimers.map { it.task.id }.toSet()
+        val primaryActive = snapshot.activeTimers.firstOrNull()
 
-        val initialSnapshot = runCatching { repo.observeTimerWidgetSnapshot().first() }.getOrNull()
-        val initialConfiguredIds = runCatching {
-            prefsRepo.timerWidgetSelectedTemplateIdsFlow(appWidgetId).first()
-        }.getOrDefault(emptyList())
-        val initialThemeMode = prefsRepo.cachedThemeMode
-
-        provideContent {
-            val refreshTickMs by widgetUpdater.refreshTickFlow.collectAsState()
-            val snapshotFlow = remember { repo.observeTimerWidgetSnapshot() }
-            val configuredIdsFlow = remember(appWidgetId) { prefsRepo.timerWidgetSelectedTemplateIdsFlow(appWidgetId) }
-            val themeModeFlow = remember { prefsRepo.themeModeFlow }
-
-            val snapshot by snapshotFlow.collectAsState(initial = initialSnapshot)
-            val configuredIds by configuredIdsFlow.collectAsState(initial = initialConfiguredIds)
-            val themeMode by themeModeFlow.collectAsState(initial = initialThemeMode)
-
-            val widgetPrefs = currentState<Preferences>()
-            val nowMs = maxOf(
-                snapshot?.generatedAtMs?.takeIf { it > 0L } ?: 0L,
-                refreshTickMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            )
-            val startingTs = widgetPrefs[PREF_STARTING_TS_MS] ?: 0L
-            val startingLabel = if (startingTs > 0L && nowMs - startingTs <= STARTING_TTL_MS) {
-                widgetPrefs[PREF_STARTING_LABEL]
-            } else {
-                null
+        return WidgetThemeSpec.buildResponsiveRemoteViews(
+            manager = manager,
+            appWidgetId = appWidgetId,
+            defaultWidthDp = 160f,
+            defaultHeightDp = 160f,
+        ) { widthDp, heightDp, _ ->
+            val isSingleRow = heightDp < 95f
+            val isNarrow = widthDp < 195f
+            val isCompactDial = heightDp < 168f || (isNarrow && heightDp < 180f)
+            if (BuildConfig.DEBUG) {
+                Log.d("TodoWidgetSize", "TimerWidget id=$appWidgetId size=${widthDp}x${heightDp}dp")
             }
-
-            GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                val snap = snapshot ?: TimerWidgetSnapshot()
-                TimerWidgetContent(
-                    snapshot = snap,
-                    configuredIds = configuredIds,
+            when {
+                isSingleRow -> buildTimerBarRemoteViews(
+                    context = context,
+                    primaryActive = primaryActive,
+                    templates = orderedModels,
+                    runningTaskIds = runningTaskIds,
                     nowMs = nowMs,
-                    startingLabel = startingLabel,
-                    themeMode = themeMode,
+                    isNarrow = isNarrow,
+                    theme = theme,
+                    textScale = textScale,
+                    openTimerTabPi = openTimerTabPi,
+                    openCustomTimerPi = openCustomTimerPi,
+                )
+                primaryActive != null -> buildTimerActiveRemoteViews(
+                    context = context,
+                    primary = primaryActive,
+                    startedAtMs = snapshot.timerStartedAtMap[primaryActive.occurrence.id],
+                    extraCount = (snapshot.activeTimers.size - 1).coerceAtLeast(0),
+                    nowMs = nowMs,
+                    zoneId = zoneId,
+                    isNarrow = isNarrow,
+                    isCompactDial = isCompactDial,
+                    theme = theme,
+                    textScale = textScale,
+                    openTimerTabPi = openTimerTabPi,
+                )
+                else -> buildTimerIdleRemoteViews(
+                    context = context,
+                    templates = orderedModels,
+                    runningTaskIds = runningTaskIds,
+                    isNarrow = isNarrow,
+                    isCompactDial = isCompactDial,
+                    heightDp = heightDp,
+                    theme = theme,
+                    textScale = textScale,
+                    openTimerTabPi = openTimerTabPi,
+                    openCustomTimerPi = openCustomTimerPi,
                 )
             }
         }
     }
 
-    override suspend fun providePreview(context: Context, widgetCategory: Int) {
-        provideContent {
-            GlanceTheme(colors = TodoGlanceColors.glanceThemeColors) {
-                TimerWidgetStaticPreview(DevicePreferencesRepository.THEME_MODE_SYSTEM)
-            }
+    internal fun buildPreviewRemoteViews(
+        context: Context,
+        themeMode: String = DevicePreferencesRepository.THEME_MODE_SYSTEM,
+    ): RemoteViews {
+        val theme = WidgetThemeSpec.resolve(context, themeMode)
+        val ringBitmap = TimerDialBitmapRenderer.renderRing(
+            sizePx = 220,
+            progressFraction = 0.72f,
+            isOvertime = false,
+            isDark = theme.isDark,
+            isIdle = false,
+        )
+        return RemoteViews(context.packageName, R.layout.widget_timer_active).apply {
+            setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
+            setViewVisibility(R.id.timer_active_compact, View.VISIBLE)
+            setViewVisibility(R.id.timer_active_wide, View.GONE)
+            setTextViewText(R.id.timer_active_title, "洗衣服")
+            setTextColor(R.id.timer_active_title, theme.textPrimary)
+            setTextViewText(R.id.timer_active_end, "至19:22")
+            setTextColor(R.id.timer_active_end, theme.warningText)
+            setImageViewBitmap(R.id.timer_active_dial_ring, ringBitmap)
+            setTextViewText(R.id.timer_active_dial_num, "12")
+            setTextColor(R.id.timer_active_dial_num, theme.warningText)
+            setTextViewText(R.id.timer_active_dial_unit, "剩分钟")
+            setTextColor(R.id.timer_active_dial_unit, theme.warningText)
+            setTextViewText(R.id.timer_btn_extend, "+10分")
+            setTextColor(R.id.timer_btn_extend, theme.textPrimary)
+            setInt(R.id.timer_btn_extend, "setBackgroundResource", theme.capsuleMutedBg)
+            setInt(R.id.timer_btn_done, "setBackgroundResource", theme.capsuleContrastBg)
+            setTextColor(R.id.timer_btn_done, theme.onContrast)
         }
-    }
-
-    companion object {
-        val PREF_STARTING_LABEL = stringPreferencesKey("timer_starting_label")
-        val PREF_STARTING_TS_MS = longPreferencesKey("timer_starting_ts_ms")
-        val PREF_ERROR_MESSAGE = stringPreferencesKey("timer_error_message")
-        val PREF_ERROR_TS_MS = longPreferencesKey("timer_error_ts_ms")
-        const val STARTING_TTL_MS = 3_000L
-
-        internal fun formatDurationLabel(minutes: Int?): String =
-            if (minutes != null && minutes > 0) "${minutes}分钟" else "未设置"
-
-        internal fun formatCompactDuration(minutes: Int?): String =
-            if (minutes != null && minutes > 0) "${minutes}分" else "未设置"
-    }
-}
-
-@Composable
-private fun TimerWidgetContent(
-    snapshot: TimerWidgetSnapshot,
-    configuredIds: List<String>,
-    nowMs: Long,
-    startingLabel: String?,
-    themeMode: String,
-) {
-    val size = LocalSize.current
-    val context = LocalContext.current
-    val theme = WidgetThemeSpec.resolve(context, themeMode)
-    val textScale = WidgetThemeSpec.effectiveTextScale(context.resources.configuration.fontScale)
-    val widthDp = size.width.value
-    val heightDp = size.height.value
-    val isSingleRow = heightDp < 95f
-    val isNarrow = widthDp < 195f
-    val isTall = heightDp >= 195f
-    val isCompactDial = heightDp < 168f || (isNarrow && heightDp < 180f)
-    val zoneId = ZoneId.systemDefault()
-
-    if (BuildConfig.DEBUG) {
-        Log.d("TodoWidgetSize", "TimerWidget LocalSize=${widthDp}x${heightDp}dp")
-    }
-
-    val openTimerTabPi = timerPendingActivity(
-        context = context,
-        requestCode = 6_300_001,
-        intent = Intent(Intent.ACTION_VIEW, Uri.parse("todoassistant://tab/timer"), context, MainActivity::class.java),
-    )
-    val openCustomTimerPi = timerPendingActivity(
-        context = context,
-        requestCode = 6_300_002,
-        intent = Intent(context, QuickAddActivity::class.java).apply {
-            putExtra(QuickAddActivity.EXTRA_INITIAL_MODE, QuickAddActivity.MODE_TIMER)
-        },
-    )
-
-    val orderedModels = orderTemplateModelsForWidget(snapshot, configuredIds)
-    val runningTaskIds = snapshot.activeTimers.map { it.task.id }.toSet()
-    val primaryActive = snapshot.activeTimers.firstOrNull()
-
-    val rv = when {
-        isSingleRow -> buildTimerBarRemoteViews(
-            context = context,
-            primaryActive = primaryActive,
-            templates = orderedModels,
-            runningTaskIds = runningTaskIds,
-            nowMs = nowMs,
-            isNarrow = isNarrow,
-            theme = theme,
-            textScale = textScale,
-            openTimerTabPi = openTimerTabPi,
-            openCustomTimerPi = openCustomTimerPi,
-        )
-        primaryActive != null -> buildTimerActiveRemoteViews(
-            context = context,
-            primary = primaryActive,
-            startedAtMs = snapshot.timerStartedAtMap[primaryActive.occurrence.id],
-            extraCount = (snapshot.activeTimers.size - 1).coerceAtLeast(0),
-            nowMs = nowMs,
-            zoneId = zoneId,
-            isNarrow = isNarrow,
-            isTall = isTall,
-            isCompactDial = isCompactDial,
-            theme = theme,
-            textScale = textScale,
-            openTimerTabPi = openTimerTabPi,
-            openCustomTimerPi = openCustomTimerPi,
-        )
-        else -> buildTimerIdleRemoteViews(
-            context = context,
-            templates = orderedModels,
-            runningTaskIds = runningTaskIds,
-            startingLabel = startingLabel,
-            isNarrow = isNarrow,
-            isCompactDial = isCompactDial,
-            heightDp = heightDp,
-            theme = theme,
-            textScale = textScale,
-            openTimerTabPi = openTimerTabPi,
-            openCustomTimerPi = openCustomTimerPi,
-        )
-    }
-
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius),
-    ) {
-        AndroidRemoteViews(rv, modifier = GlanceModifier.fillMaxSize())
     }
 }
 
@@ -280,8 +165,9 @@ private fun orderTemplateModelsForWidget(
     if (snapshot.templates.isEmpty()) return emptyList()
     val byId = snapshot.templates.associateBy { it.id }
     val configured = configuredIds.mapNotNull { byId[it] }
+    val configuredSet = configuredIds.toSet()
     val remaining = snapshot.templates
-        .filter { it.id !in configuredIds.toSet() }
+        .filter { it.id !in configuredSet }
         .sortedWith(
             compareByDescending<Task> { snapshot.templateMeta[it.id]?.lastUsedAtMs ?: 0L }
                 .thenBy { snapshot.templateMeta[it.id]?.sortOrder ?: Int.MAX_VALUE }
@@ -314,7 +200,7 @@ private fun buildTimerBarRemoteViews(
             val dueMs = primaryActive.occurrence.snoozeUntilMs ?: primaryActive.occurrence.scheduledAtMs ?: nowMs
             val isOvertime = dueMs <= nowMs
             val extendMins = if (isOvertime) 5 else 10
-            setInt(R.id.widget_root, "setBackgroundColor", if (isOvertime) theme.dangerCardColor else theme.surfaceColor)
+            setInt(R.id.widget_root, "setBackgroundResource", if (isOvertime) theme.dangerCardBg else theme.surfaceBg)
             setViewVisibility(R.id.timer_bar_active, View.VISIBLE)
             setViewVisibility(R.id.timer_bar_idle, View.GONE)
 
@@ -362,7 +248,7 @@ private fun buildTimerBarRemoteViews(
                 timerDonePi(context, primaryActive.occurrence.id, primaryActive.task.timezone),
             )
         } else {
-            setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
+            setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
             setViewVisibility(R.id.timer_bar_active, View.GONE)
             setViewVisibility(R.id.timer_bar_idle, View.VISIBLE)
 
@@ -431,12 +317,10 @@ private fun buildTimerActiveRemoteViews(
     nowMs: Long,
     zoneId: ZoneId,
     isNarrow: Boolean,
-    isTall: Boolean,
     isCompactDial: Boolean,
     theme: WidgetThemeSpec,
     textScale: Float,
     openTimerTabPi: PendingIntent,
-    openCustomTimerPi: PendingIntent,
 ): RemoteViews {
     val dueMs = primary.occurrence.snoozeUntilMs ?: primary.occurrence.scheduledAtMs ?: nowMs
     val isOvertime = dueMs <= nowMs
@@ -472,7 +356,7 @@ private fun buildTimerActiveRemoteViews(
     val extendTextColor = if (isOvertime) theme.danger else theme.textPrimary
 
     return RemoteViews(context.packageName, R.layout.widget_timer_active).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", if (isOvertime) theme.dangerCardColor else theme.surfaceColor)
+        setInt(R.id.widget_root, "setBackgroundResource", if (isOvertime) theme.dangerCardBg else theme.surfaceBg)
 
         if (isNarrow) {
             setViewVisibility(R.id.timer_active_compact, View.VISIBLE)
@@ -571,7 +455,6 @@ private fun buildTimerIdleRemoteViews(
     context: Context,
     templates: List<TemplateTileModel>,
     runningTaskIds: Set<String>,
-    startingLabel: String?,
     isNarrow: Boolean,
     isCompactDial: Boolean,
     heightDp: Float,
@@ -583,17 +466,10 @@ private fun buildTimerIdleRemoteViews(
     val showQuickChips = templates.size <= 1 || heightDp >= 195f
 
     return RemoteViews(context.packageName, R.layout.widget_timer_idle).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
-        val headerTitle = when {
-            !startingLabel.isNullOrBlank() -> "正在启动 $startingLabel…"
-            templates.size == 1 -> templates.first().task.title
-            else -> "快捷计时"
-        }
+        setInt(R.id.widget_root, "setBackgroundResource", theme.surfaceBg)
+        val headerTitle = if (templates.size == 1) templates.first().task.title else "快捷计时"
         setTextViewText(R.id.timer_idle_title, headerTitle)
-        setTextColor(
-            R.id.timer_idle_title,
-            if (!startingLabel.isNullOrBlank()) theme.warningText else theme.textPrimary,
-        )
+        setTextColor(R.id.timer_idle_title, theme.textPrimary)
         setTextViewTextSize(
             R.id.timer_idle_title,
             TypedValue.COMPLEX_UNIT_DIP,
@@ -605,7 +481,6 @@ private fun buildTimerIdleRemoteViews(
         setOnClickPendingIntent(R.id.timer_idle_header, openTimerTabPi)
         setOnClickPendingIntent(R.id.timer_idle_add_circle, openCustomTimerPi)
 
-        // Reset mutually-exclusive body modes
         setViewVisibility(R.id.timer_idle_dial_wrap, View.GONE)
         setViewVisibility(R.id.timer_idle_pair_wide, View.GONE)
         setViewVisibility(R.id.timer_idle_pair_narrow, View.GONE)
@@ -820,46 +695,6 @@ private data class DialTileBinding(
     val titleId: Int,
 )
 
-@Composable
-private fun TimerWidgetStaticPreview(themeMode: String) {
-    val context = LocalContext.current
-    val theme = WidgetThemeSpec.resolve(context, themeMode)
-    val ringBitmap = TimerDialBitmapRenderer.renderRing(
-        sizePx = 220,
-        progressFraction = 0.72f,
-        isOvertime = false,
-        isDark = theme.isDark,
-        isIdle = false,
-    )
-    val rv = RemoteViews(context.packageName, R.layout.widget_timer_active).apply {
-        setInt(R.id.widget_root, "setBackgroundColor", theme.surfaceColor)
-        setViewVisibility(R.id.timer_active_compact, View.VISIBLE)
-        setViewVisibility(R.id.timer_active_wide, View.GONE)
-        setTextViewText(R.id.timer_active_title, "洗衣服")
-        setTextColor(R.id.timer_active_title, theme.textPrimary)
-        setTextViewText(R.id.timer_active_end, "至19:22")
-        setTextColor(R.id.timer_active_end, theme.warningText)
-        setImageViewBitmap(R.id.timer_active_dial_ring, ringBitmap)
-        setTextViewText(R.id.timer_active_dial_num, "12")
-        setTextColor(R.id.timer_active_dial_num, theme.warningText)
-        setTextViewText(R.id.timer_active_dial_unit, "剩分钟")
-        setTextColor(R.id.timer_active_dial_unit, theme.warningText)
-        setTextViewText(R.id.timer_btn_extend, "+10分")
-        setTextColor(R.id.timer_btn_extend, theme.textPrimary)
-        setInt(R.id.timer_btn_extend, "setBackgroundResource", theme.capsuleMutedBg)
-        setInt(R.id.timer_btn_done, "setBackgroundResource", theme.capsuleContrastBg)
-        setTextColor(R.id.timer_btn_done, theme.onContrast)
-    }
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .appWidgetBackground()
-            .cornerRadius(android.R.dimen.system_app_widget_background_radius),
-    ) {
-        AndroidRemoteViews(rv, modifier = GlanceModifier.fillMaxSize())
-    }
-}
-
 private fun timerPendingActivity(context: Context, requestCode: Int, intent: Intent): PendingIntent {
     intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     return PendingIntent.getActivity(
@@ -927,92 +762,4 @@ private fun timerDonePi(context: Context, occurrenceId: String, timezone: String
         intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-}
-
-// Keep Glance ActionCallback classes intact for binary/manifest compatibility
-class StartTimerWidgetAction : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val taskId = parameters[KEY_TASK_ID] ?: return
-        val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
-        runCatching {
-            val started = entryPoint.todoRepository().startTimer(taskId, allowDuplicate = false)
-            if (started != null) {
-                entryPoint.timerNotifier().sync()
-                entryPoint.dailyMaintenanceScheduler().scheduleNextWidgetBoundary()
-                entryPoint.widgetUpdater().updateAllWidgets()
-                if (entryPoint.syncEngine().isPaired()) {
-                    withTimeoutOrNull(4_000L) { entryPoint.syncEngine().syncNow("widget_start_timer") }
-                }
-            }
-        }
-    }
-
-    companion object {
-        val KEY_TASK_ID = ActionParameters.Key<String>("task_id")
-        val KEY_TITLE = ActionParameters.Key<String>("task_title")
-    }
-}
-
-class StartAdhocTimerWidgetAction : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val minutes = (parameters[KEY_MINUTES] ?: 15).coerceIn(1, 1440)
-        val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
-        runCatching {
-            val defaultAck = entryPoint.preferencesRepository().cachedTimerDefaultAckMode
-            entryPoint.todoRepository().startAdhocTimer(title = "${minutes}分钟倒计时", minutes = minutes, ackMode = defaultAck)
-            entryPoint.timerNotifier().sync()
-            entryPoint.dailyMaintenanceScheduler().scheduleNextWidgetBoundary()
-            entryPoint.widgetUpdater().updateAllWidgets()
-            if (entryPoint.syncEngine().isPaired()) {
-                withTimeoutOrNull(4_000L) { entryPoint.syncEngine().syncNow("widget_start_adhoc_timer") }
-            }
-        }
-    }
-
-    companion object {
-        val KEY_MINUTES = ActionParameters.Key<Int>("minutes")
-    }
-}
-
-class SnoozeTimerWidgetAction : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val occId = parameters[KEY_OCCURRENCE_ID] ?: return
-        val extendMinutes = (parameters[KEY_EXTEND_MINUTES] ?: 10).coerceIn(1, 120)
-        val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
-        runCatching {
-            entryPoint.todoRepository().extendMinutes(occId, extendMinutes)
-            entryPoint.timerNotifier().sync()
-            entryPoint.dailyMaintenanceScheduler().scheduleNextWidgetBoundary()
-            entryPoint.widgetUpdater().updateAllWidgets()
-            if (entryPoint.syncEngine().isPaired()) {
-                withTimeoutOrNull(4_000L) { entryPoint.syncEngine().syncNow("widget_extend_timer") }
-            }
-        }
-    }
-
-    companion object {
-        val KEY_OCCURRENCE_ID = ActionParameters.Key<String>("occurrence_id")
-        val KEY_EXTEND_MINUTES = ActionParameters.Key<Int>("extend_minutes")
-    }
-}
-
-class CompleteTimerWidgetAction : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val occId = parameters[KEY_OCCURRENCE_ID] ?: return
-        val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
-        runCatching {
-            if (entryPoint.todoRepository().markDone(occId) != null) {
-                entryPoint.timerNotifier().sync()
-                entryPoint.dailyMaintenanceScheduler().scheduleNextWidgetBoundary()
-                entryPoint.widgetUpdater().updateAllWidgets()
-                if (entryPoint.syncEngine().isPaired()) {
-                    withTimeoutOrNull(4_000L) { entryPoint.syncEngine().syncNow("widget_timer_done") }
-                }
-            }
-        }
-    }
-
-    companion object {
-        val KEY_OCCURRENCE_ID = ActionParameters.Key<String>("occurrence_id")
-    }
 }
