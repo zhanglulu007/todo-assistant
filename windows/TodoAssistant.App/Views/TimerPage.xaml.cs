@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Controls;
@@ -9,6 +11,7 @@ using TodoAssistant.App.ViewModels;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Views;
 
@@ -17,6 +20,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
     private readonly ReminderOrchestratorService _orchestrator;
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
+    private readonly DialogService _dialogService;
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _reloadDebounceTimer;
     private bool _isActivePage;
@@ -29,6 +33,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         _orchestrator = App.Services.GetRequiredService<ReminderOrchestratorService>();
         _repository = App.Services.GetRequiredService<TodoRepository>();
         _settings = App.Services.GetRequiredService<AppSettings>();
+        _dialogService = App.Services.GetRequiredService<DialogService>();
 
         InitializeComponent();
 
@@ -44,7 +49,6 @@ public sealed partial class TimerPage : Page, IRefreshablePage
             ViewModel.TickTimers();
         };
 
-        // S-10: Coalesce rapid RemindersUpdated bursts into a single reload (150ms).
         _reloadDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _reloadDebounceTimer.Tick += (_, _) =>
         {
@@ -56,10 +60,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         };
     }
 
-    public static Visibility BoolToVis(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
-
-    public static Visibility BoolToInverseVis(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
-
+    public Visibility BoolToVis(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
     public Task RefreshAsync() => ViewModel.LoadAsync();
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -94,9 +95,6 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         _reloadDebounceTimer.Stop();
     }
 
-    /// <summary>
-    /// S-13 / N-14: Run 1s timer strictly when page is active, window is visible, AND there is at least one active timer.
-    /// </summary>
     private void UpdateTickTimerState()
     {
         bool windowVisible = App.MainWindowInstance?.IsUserVisible ?? true;
@@ -111,10 +109,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         }
     }
 
-    private void OnLoadedStateChanged(object? sender, EventArgs e)
-    {
-        UpdateTickTimerState();
-    }
+    private void OnLoadedStateChanged(object? sender, EventArgs e) => UpdateTickTimerState();
 
     private void OnWindowVisibilityChanged(object? sender, bool isVisible)
     {
@@ -127,11 +122,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
 
     private void OnRemindersUpdated(object? sender, EventArgs e)
     {
-        if (!_isActivePage || ViewModel.ShouldSuppressExternalReload)
-        {
-            return;
-        }
-
+        if (!_isActivePage || ViewModel.ShouldSuppressExternalReload) return;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isActivePage && !ViewModel.ShouldSuppressExternalReload)
@@ -144,11 +135,7 @@ public sealed partial class TimerPage : Page, IRefreshablePage
 
     private void OnDayChanged(object? sender, EventArgs e)
     {
-        if (!_isActivePage)
-        {
-            return;
-        }
-
+        if (!_isActivePage) return;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isActivePage)
@@ -170,12 +157,8 @@ public sealed partial class TimerPage : Page, IRefreshablePage
     {
         UiSafe.Run(async () =>
         {
-            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
             var dialog = new TaskEditorDialog(_repository, _settings, initialTriggerType: TriggerType.Timer);
-            if (await dialogService.ShowAsync(dialog, this) is null)
-            {
-                return;
-            }
+            if (await _dialogService.ShowAsync(dialog, this) is null) return;
 
             if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
             {
@@ -186,12 +169,8 @@ public sealed partial class TimerPage : Page, IRefreshablePage
 
     private async Task OpenEditTemplateAsync(TaskListDisplayItem item)
     {
-        DialogService dialogService = App.Services.GetRequiredService<DialogService>();
         var dialog = new TaskEditorDialog(_repository, _settings, item.Task);
-        if (await dialogService.ShowAsync(dialog, this) is null)
-        {
-            return;
-        }
+        if (await _dialogService.ShowAsync(dialog, this) is null) return;
 
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
@@ -209,20 +188,12 @@ public sealed partial class TimerPage : Page, IRefreshablePage
 
     private void StartTemplate_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: TaskListDisplayItem item } anchor)
-        {
-            return;
-        }
+        if (sender is not FrameworkElement { Tag: TaskListDisplayItem item } anchor) return;
 
-        // N-26: If this template already has a running timer, confirm before starting a parallel instance.
+        // U-10: Clicking "运行中 · mm:ss" scrolls smoothly to the active timer card; "再开一个" is in the ⋯ menu.
         if (item.IsRunningTimer || ViewModel.IsTemplateRunning(item.TaskId))
         {
-            ConfirmFlyoutHelper.ShowDestructiveConfirm(
-                anchor,
-                title: $"已有一个「{item.Title}」在计时",
-                description: "确定要再同时开启一个倒计时吗？",
-                confirmText: "再开一个",
-                onConfirmedAsync: () => StartTemplateSafeAsync(anchor as Control, item));
+            PageScrollViewer.ChangeView(null, 0, null, disableAnimation: !MotionHelper.AnimationsEnabled);
             return;
         }
 
@@ -233,80 +204,96 @@ public sealed partial class TimerPage : Page, IRefreshablePage
     {
         await UiSafe.RunOnceAsync($"start-timer:{item.TaskId}", async () =>
         {
-            if (button is not null)
-            {
-                button.IsEnabled = false;
-            }
-
+            if (button is not null) button.IsEnabled = false;
             try
             {
                 await ViewModel.StartTimerAsync(item.TaskId, item.Title);
             }
             finally
             {
-                if (button is not null)
-                {
-                    button.IsEnabled = true;
-                }
+                if (button is not null) button.IsEnabled = true;
             }
         }, "开始计时");
     }
 
-    private void EditTemplate_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: TaskListDisplayItem item })
-        {
-            UiSafe.Run(() => OpenEditTemplateAsync(item), "编辑计时模板");
-        }
-    }
-
-    private void DeleteTemplate_Click(object sender, RoutedEventArgs e)
+    private void TemplateMore_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: TaskListDisplayItem item } anchor)
         {
-            ConfirmFlyoutHelper.ShowDestructiveConfirm(
-                anchor,
-                title: "确认删除此计时模板？",
-                description: $"将移除模板「{item.Title}」。",
-                confirmText: "确认删除",
-                onConfirmedAsync: () => ViewModel.DeleteTemplateAsync(item.TaskId, item.Title));
+            ShowTemplateContextMenu(anchor, item, null);
         }
     }
 
-    private void ActiveTimerDone_Click(object sender, RoutedEventArgs e)
+    private void TemplateTile_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: ActiveTimerDisplayItem item })
+        if (sender is FrameworkElement { Tag: TaskListDisplayItem item } anchor)
         {
-            UiSafe.Run(() => UiSafe.RunOnceAsync($"done:{item.OccurrenceId}", () => ViewModel.CompleteTimerAsync(item.OccurrenceId, item.Title), "完成计时"), "完成计时");
+            e.Handled = true;
+            ShowTemplateContextMenu(anchor, item, e.GetPosition(anchor));
         }
     }
 
-    private void ActiveTimerExtend10_Click(object sender, RoutedEventArgs e)
+    private void ShowTemplateContextMenu(FrameworkElement anchor, TaskListDisplayItem item, Windows.Foundation.Point? point)
     {
-        if (sender is FrameworkElement { Tag: ActiveTimerDisplayItem item })
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+
+        if (item.IsRunningTimer || ViewModel.IsTemplateRunning(item.TaskId))
         {
-            UiSafe.Run(() => ViewModel.ExtendTenMinutesAsync(item.OccurrenceId), "延长计时");
+            var another = new MenuFlyoutItem { Text = "再开一个计时", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphStartTimer } };
+            another.Click += (_, _) => UiSafe.Run(() => StartTemplateSafeAsync(null, item), "开始计时");
+            menu.Items.Add(another);
+        }
+
+        var edit = new MenuFlyoutItem { Text = "编辑模板", Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphEdit } };
+        edit.Click += (_, _) => UiSafe.Run(() => OpenEditTemplateAsync(item), "编辑计时模板");
+        menu.Items.Add(edit);
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var del = new MenuFlyoutItem
+        {
+            Text = "删除模板",
+            Icon = new FontIcon { Glyph = ActionCopyCatalog.GlyphDelete, Foreground = ThemeResourceLookup.GetBrush(anchor, "DangerSoftFgBrush") },
+            Foreground = ThemeResourceLookup.GetBrush(anchor, "DangerSoftFgBrush")
+        };
+        // I-10 / I-09a: Template deletion is immediately undoable via UndoService.
+        del.Click += (_, _) => UiSafe.Run(() => ViewModel.DeleteTemplateAsync(item.TaskId, item.Title), "删除计时模板");
+        menu.Items.Add(del);
+
+        if (point.HasValue)
+        {
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = point.Value });
+        }
+        else
+        {
+            menu.ShowAt(anchor);
         }
     }
 
-    private void ActiveTimerCancel_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: ActiveTimerDisplayItem item } anchor)
-        {
-            ConfirmFlyoutHelper.ShowDestructiveConfirm(
-                anchor,
-                title: "取消进行中的倒计时？",
-                description: $"「{item.Title}」的本次倒计时将立即停止。",
-                confirmText: "确认取消",
-                onConfirmedAsync: () => ViewModel.CancelTimerAsync(item.OccurrenceId, item.Title));
-        }
-    }
+    // =========================================================================
+    // Active TimerCard Events (U-10 / F-24)
+    // =========================================================================
+
+    private void TimerCard_ExtendFiveRequested(object? sender, ActiveTimerDisplayItem item) =>
+        UiSafe.Run(() => ViewModel.ExtendMinutesAsync(item.OccurrenceId, 5), "延长计时");
+
+    private void TimerCard_ExtendTenRequested(object? sender, ActiveTimerDisplayItem item) =>
+        UiSafe.Run(() => ViewModel.ExtendMinutesAsync(item.OccurrenceId, 10), "延长计时");
+
+    private void TimerCard_CompleteRequested(object? sender, ActiveTimerDisplayItem item) =>
+        UiSafe.Run(() => UiSafe.RunOnceAsync($"done:{item.OccurrenceId}", () => ViewModel.CompleteTimerAsync(item.OccurrenceId, item.Title), "完成计时"), "完成计时");
+
+    private void TimerCard_CancelRequested(object? sender, ActiveTimerDisplayItem item) =>
+        UiSafe.Run(() => ViewModel.CancelTimerAsync(item.OccurrenceId, item.Title), "取消计时");
+
+    // =========================================================================
+    // Quick Ad-hoc Launch & Custom Minutes Flyout
+    // =========================================================================
 
     private void QuickLaunchTimer_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string minStr } btn && int.TryParse(minStr, out int minutes))
         {
-            // N-26 + F-23: Single-flight button disable guard + ad-hoc local timer (no permanent template!).
             UiSafe.Run(() => UiSafe.RunOnceAsync($"quick-timer:{minutes}", async () =>
             {
                 btn.IsEnabled = false;
@@ -322,26 +309,70 @@ public sealed partial class TimerPage : Page, IRefreshablePage
         }
     }
 
+    private void CustomTimerButton_Click(object sender, RoutedEventArgs e)
+    {
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        var panel = new StackPanel { Spacing = 10, Width = 260 };
+
+        var minBox = new NumberBox
+        {
+            Header = "倒计时时长（分钟）",
+            Minimum = 1,
+            Maximum = 1440,
+            Value = 20,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        AutomationProperties.SetName(minBox, "自定义倒计时分钟数");
+
+        var titleBox = new TextBox
+        {
+            Header = "名称（可选）",
+            PlaceholderText = "例如：炖汤 / 休息",
+            CornerRadius = new CornerRadius(8)
+        };
+        AutomationProperties.SetName(titleBox, "自定义倒计时名称");
+
+        var startBtn = new Button
+        {
+            Content = "立即开始",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Style = Application.Current.Resources["IosPrimaryButtonStyle"] as Style
+        };
+        AutomationProperties.SetName(startBtn, "立即开始自定义倒计时");
+        startBtn.Click += (_, _) =>
+        {
+            int mins = double.IsNaN(minBox.Value) ? 20 : Math.Clamp((int)Math.Round(minBox.Value), 1, 1440);
+            string? customName = titleBox.Text?.Trim();
+            flyout.Hide();
+            UiSafe.Run(() => ViewModel.QuickStartAdHocTimerAsync(mins, customName), "启动自定义倒计时");
+        };
+
+        panel.Children.Add(minBox);
+        panel.Children.Add(titleBox);
+        panel.Children.Add(startBtn);
+        flyout.Content = panel;
+        flyout.ShowAt(CustomTimerButton);
+    }
+
     private void StarterTemplate_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string raw } btn)
+        if (sender is Button { Tag: StarterTemplateSpec spec } btn)
         {
-            string[] parts = raw.Split('|');
-            if (parts.Length == 2 && int.TryParse(parts[1], out int minutes))
+            UiSafe.Run(() => UiSafe.RunOnceAsync($"starter:{spec.Title}", async () =>
             {
-                UiSafe.Run(() => UiSafe.RunOnceAsync($"starter:{raw}", async () =>
+                btn.IsEnabled = false;
+                try
                 {
-                    btn.IsEnabled = false;
-                    try
-                    {
-                        await ViewModel.CreateStarterTemplateAsync(parts[0], minutes);
-                    }
-                    finally
-                    {
-                        btn.IsEnabled = true;
-                    }
-                }, "添加常用模板"), "添加常用模板");
-            }
+                    await ViewModel.CreateStarterTemplateAsync(spec.Title, spec.Minutes);
+                }
+                finally
+                {
+                    btn.IsEnabled = true;
+                }
+            }, "添加推荐模板"), "添加推荐模板");
         }
     }
+
+    private void AddAllStarters_Click(object sender, RoutedEventArgs e) =>
+        UiSafe.Run(() => ViewModel.AddAllRemainingStartersAsync(), "添加全部推荐模板");
 }

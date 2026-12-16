@@ -3,47 +3,94 @@ using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.ViewModels;
+using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
-using Windows.ApplicationModel.DataTransfer;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Views;
 
-public sealed partial class SettingsPage : Page, IRefreshablePage
+public sealed partial class SettingsPage : Page, IRefreshablePage, IInitialFocusTarget
 {
+    private const double WideSettingsMinWidth = 900;
+
     private readonly SyncProtocolProcessor _syncProcessor;
     private readonly SettingsStore _settingsStore;
+    private readonly DialogService _dialogService;
     private ContentDialog? _activePairingDialog;
+    private string _activeSection = "general";
 
     public SettingsViewModel ViewModel { get; }
+    public DiagnosticsViewModel DiagViewModel { get; }
 
     public SettingsPage()
     {
         ViewModel = App.Services.GetRequiredService<SettingsViewModel>();
+        DiagViewModel = App.Services.GetRequiredService<DiagnosticsViewModel>();
         _syncProcessor = App.Services.GetRequiredService<SyncProtocolProcessor>();
         _settingsStore = App.Services.GetRequiredService<SettingsStore>();
-        InitializeComponent();
+        _dialogService = App.Services.GetRequiredService<DialogService>();
 
-        Loaded += (_, _) => UpdateThemeSegmentVisuals();
-        ActualThemeChanged += (_, _) => UpdateThemeSegmentVisuals();
+        InitializeComponent();
+        BuildTopCategoryStrip();
+
+        Loaded += (_, _) =>
+        {
+            UpdateResponsiveLayout();
+            ApplyCategoryVisibility();
+            UpdateThemeSegmentVisuals();
+        };
+        ActualThemeChanged += (_, _) =>
+        {
+            UpdateThemeSegmentVisuals();
+            UpdateCategoryNavVisuals();
+        };
     }
 
-    public static Visibility BoolToVisibility(bool value) =>
-        value ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility BoolToVisibility(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+    public bool NotBool(bool value) => !value;
+    public bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
+    public string BoolToStatusTone(bool ok) => ok ? "Success" : "Danger";
+    public string CountToTone(int count) => count > 0 ? "Success" : "Neutral";
+    public string FormatReady(bool ok) => ok ? "正常" : "异常";
+    public string FormatRunning(bool ok) => ok ? "运行中" : "未启动";
+    public string FormatFirewallReady(bool tcp, bool udp) => tcp && udp ? "已放行" : "待配置";
+    public string FirewallTone(bool tcp, bool udp) => tcp && udp ? "Success" : "Warning";
+    public string FormatPeerAndWs(int peers, int ws) => $"{peers} 台已配对 · {ws} 台在线";
+    public static string FormatLogTime(long unixMs) => RelativeTimeFormatter.FormatDiagnosticLogTime(unixMs);
 
-    public static bool NotBool(bool value) => !value;
+    public void FocusPrimaryControl() => SettingsSearchBox.Focus(FocusState.Pointer);
+    public void FocusSearchBox() => SettingsSearchBox.Focus(FocusState.Programmatic);
 
-    public static string BoolToStatusTone(bool ok) => ok ? "Success" : "Danger";
+    public void SelectSection(string section)
+    {
+        string normalized = (section?.Trim().ToLowerInvariant()) switch
+        {
+            "reminders" => "reminders",
+            "ai" => "ai",
+            "sync" => "sync",
+            "data" => "data",
+            "advanced" or "diagnostics" => "advanced",
+            "about" => "about",
+            _ => "general"
+        };
 
-    public static string CountToTone(int count) => count > 0 ? "Success" : "Neutral";
+        _activeSection = normalized;
+        if (!string.IsNullOrEmpty(SettingsSearchBox.Text))
+        {
+            SettingsSearchBox.Text = string.Empty;
+        }
 
-    public static string FormatWsCount(int count) =>
-        count > 0 ? $"{count} 台实时在线" : "0 台在线";
+        ApplyCategoryVisibility();
+        SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+    }
 
     public async Task RefreshAsync()
     {
@@ -60,8 +107,14 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         _syncProcessor.SyncPullServed += OnSyncActivity;
         _settingsStore.SettingsSaved += OnSettingsSaved;
 
+        if (e.Parameter is string section && !string.IsNullOrWhiteSpace(section))
+        {
+            SelectSection(section);
+        }
+
         ViewModel.SyncFromState();
         UpdateThemeSegmentVisuals();
+        ApplyCategoryVisibility();
         await ViewModel.LoadPairedDevicesAsync();
     }
 
@@ -75,6 +128,189 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         _settingsStore.SettingsSaved -= OnSettingsSaved;
     }
 
+    // =========================================================================
+    // Category Navigation, Responsive Layout & Search Filtering (U-09)
+    // =========================================================================
+
+    private (string Tag, string Label)[] CategorySpecs =>
+    [
+        ("general", "通用"),
+        ("reminders", "提醒与静默"),
+        ("ai", "智能助手"),
+        ("sync", "同步与设备"),
+        ("data", "数据与维护"),
+        ("advanced", "高级与诊断"),
+        ("about", "关于")
+    ];
+
+    private StackPanel[] AllSectionPanels =>
+        [SectionGeneral, SectionReminders, SectionAi, SectionSync, SectionData, SectionAdvanced, SectionAbout];
+
+    private Button[] LeftRailButtons =>
+        [NavGeneralBtn, NavRemindersBtn, NavAiBtn, NavSyncBtn, NavDataBtn, NavAdvancedBtn, NavAboutBtn];
+
+    private void BuildTopCategoryStrip()
+    {
+        TopCategoryStrip.Children.Clear();
+        Style? chipStyle = Application.Current.Resources["IosChipButtonStyle"] as Style;
+        foreach (var (tag, label) in CategorySpecs)
+        {
+            var btn = new Button
+            {
+                Tag = tag,
+                Content = label,
+                Style = chipStyle
+            };
+            btn.Click += CategoryNav_Click;
+            TopCategoryStrip.Children.Add(btn);
+        }
+    }
+
+    private void SettingsPage_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateResponsiveLayout();
+
+    private void UpdateResponsiveLayout()
+    {
+        bool wide = ActualWidth >= WideSettingsMinWidth;
+        LeftRailColumn.Width = wide ? new GridLength(192) : new GridLength(0);
+        LeftCategoryRail.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        TopCategoryStrip.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void CategoryNav_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag })
+        {
+            SelectSection(tag);
+        }
+    }
+
+    private void SettingsSearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        ApplySearchOrCategoryFilter(sender.Text ?? string.Empty);
+    }
+
+    private void ApplyCategoryVisibility()
+    {
+        ApplySearchOrCategoryFilter(SettingsSearchBox.Text ?? string.Empty);
+        UpdateCategoryNavVisuals();
+    }
+
+    private void ApplySearchOrCategoryFilter(string rawQuery)
+    {
+        string query = rawQuery.Trim();
+        bool isSearching = !string.IsNullOrEmpty(query);
+        int visibleSectionCount = 0;
+
+        foreach (StackPanel section in AllSectionPanels)
+        {
+            string tag = section.Tag as string ?? string.Empty;
+            if (!isSearching)
+            {
+                bool active = string.Equals(tag, _activeSection, StringComparison.OrdinalIgnoreCase);
+                section.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+                RestoreAllRowsInSection(section);
+                if (active) visibleSectionCount++;
+            }
+            else
+            {
+                bool anyMatch = FilterRowsInSection(section, query);
+                section.Visibility = anyMatch ? Visibility.Visible : Visibility.Collapsed;
+                if (anyMatch) visibleSectionCount++;
+            }
+        }
+
+        SearchEmptyState.Visibility = isSearching && visibleSectionCount == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private static void RestoreAllRowsInSection(DependencyObject root)
+    {
+        foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(root))
+        {
+            row.Visibility = Visibility.Visible;
+        }
+    }
+
+    private static bool FilterRowsInSection(DependencyObject root, string query)
+    {
+        bool any = false;
+        foreach (SettingsRow row in EnumerateDescendants<SettingsRow>(root))
+        {
+            bool match = row.MatchesQuery(query);
+            row.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+            if (match) any = true;
+        }
+
+        return any;
+    }
+
+    private static IEnumerable<T> EnumerateDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T target) yield return target;
+            foreach (T nested in EnumerateDescendants<T>(child))
+            {
+                yield return nested;
+            }
+        }
+
+        // Also walk logical Content of GroupedSection before visual tree expansion.
+        if (root is GroupedSection gs && gs.SectionContent is DependencyObject contentObj)
+        {
+            if (contentObj is T target) yield return target;
+            foreach (T nested in EnumerateDescendants<T>(contentObj))
+            {
+                yield return nested;
+            }
+        }
+        else if (root is Panel panel)
+        {
+            foreach (UIElement child in panel.Children)
+            {
+                if (child is T target) yield return target;
+                foreach (T nested in EnumerateDescendants<T>(child))
+                {
+                    yield return nested;
+                }
+            }
+        }
+    }
+
+    private void UpdateCategoryNavVisuals()
+    {
+        Brush activeBg = ThemeResourceLookup.GetBrush(this, "AccentSoftBgBrush");
+        Brush activeFg = ThemeResourceLookup.GetBrush(this, "AccentSoftFgBrush");
+        Brush inactiveBg = new SolidColorBrush(Colors.Transparent);
+        Brush inactiveFg = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush");
+
+        foreach (Button btn in LeftRailButtons)
+        {
+            bool selected = string.Equals(btn.Tag as string, _activeSection, StringComparison.OrdinalIgnoreCase);
+            btn.Background = selected ? activeBg : inactiveBg;
+            btn.Foreground = selected ? activeFg : inactiveFg;
+            btn.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        foreach (UIElement el in TopCategoryStrip.Children)
+        {
+            if (el is Button btn)
+            {
+                bool selected = string.Equals(btn.Tag as string, _activeSection, StringComparison.OrdinalIgnoreCase);
+                btn.Background = selected ? activeBg : ThemeResourceLookup.GetBrush(this, "CardSurfaceBrush");
+                btn.Foreground = selected ? activeFg : ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
+                btn.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            }
+        }
+    }
+
+    // =========================================================================
+    // Theme Segment (U-03 / V8: Selected uses CardElevatedBrush!)
+    // =========================================================================
+
     private void ThemeSegment_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string mode })
@@ -87,7 +323,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
     private void UpdateThemeSegmentVisuals()
     {
         string current = ViewModel.ThemeMode;
-        Brush activeBg = ThemeResourceLookup.GetBrush(this, "CardSurfaceBrush");
+        Brush activeBg = ThemeResourceLookup.GetBrush(this, "CardElevatedBrush");
         Brush activeBorder = ThemeResourceLookup.GetBrush(this, "CardBorderBrush");
         Brush activeFg = ThemeResourceLookup.GetBrush(this, "TextPrimaryBrush");
         Brush inactiveBg = new SolidColorBrush(Colors.Transparent);
@@ -107,47 +343,53 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         StyleSegment(ThemeDarkBtn, current == "dark");
     }
 
+    private void GlobalHotkeyRecorder_HotkeyRecorded(object? sender, HotkeySpec spec)
+    {
+        ViewModel.UpdateGlobalHotkey(spec);
+    }
+
     private void OnSettingsSaved(object? sender, AppSettings e)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (ViewModel.HasPendingLocalSave)
-            {
-                return;
-            }
+            if (ViewModel.HasPendingLocalSave) return;
 
-            ViewModel.SyncFromState();
+            // I-22 / 01 §10: Skip overwriting focused text inputs during external SettingsSaved events.
+            bool editingText = XamlRoot is not null &&
+                               FocusManager.GetFocusedElement(XamlRoot) is TextBox or PasswordBox or NumberBox;
+            ViewModel.SyncFromState(skipTextFields: editingText);
             UpdateThemeSegmentVisuals();
         });
     }
 
+    // =========================================================================
+    // Maintenance, Pairing QR, Peers, AI Keys & Diagnostics Actions
+    // =========================================================================
+
     private void CleanupLegacyQuickTimers_Click(object sender, RoutedEventArgs e)
     {
-        // F-23 / R11: Preview exact legacy "N分钟快速倒计时" templates before soft-deleting.
         UiSafe.Run(async () =>
         {
-            TodoAssistant.Core.Data.TodoRepository repo = App.Services.GetRequiredService<TodoAssistant.Core.Data.TodoRepository>();
-            IReadOnlyList<TodoAssistant.Core.Models.TaskItem> legacy = await repo.GetLegacyQuickTimerTemplatesAsync();
+            TodoRepository repo = App.Services.GetRequiredService<TodoRepository>();
+            IReadOnlyList<TaskItem> legacy = await repo.GetLegacyQuickTimerTemplatesAsync();
             if (legacy.Count == 0)
             {
-                MainWindow.ShowGlobalBanner("未发现可清理的旧版「快速倒计时」永久模板。", severity: InfoBarSeverity.Informational);
+                MainWindow.ShowGlobalBanner("未发现可清理的旧版「快速倒计时」永久模板。");
                 return;
             }
 
             var listPanel = new StackPanel { Spacing = 6 };
             listPanel.Children.Add(new TextBlock
             {
-                Text = $"检测到 {legacy.Count} 个旧版快速倒计时模板（不包含运行中的计时和自定义模板）。清理后将软删除并同步到配对设备：",
+                Text = $"检测到 {legacy.Count} 个旧版快速倒计时模板（不包含运行中的计时和自定义模板）：",
                 TextWrapping = TextWrapping.Wrap
             });
-
-            var previewList = new ListView
+            listPanel.Children.Add(new ListView
             {
                 MaxHeight = 200,
                 SelectionMode = ListViewSelectionMode.None,
                 ItemsSource = legacy.Select(t => $"• {t.Title}（{t.TimerMinutes ?? 1} 分钟）").ToList()
-            };
-            listPanel.Children.Add(previewList);
+            });
 
             var dialog = new ContentDialog
             {
@@ -158,8 +400,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
                 DefaultButton = ContentDialogButton.Close
             };
 
-            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
-            ContentDialogResult? res = await dialogService.ShowAsync(dialog, this);
+            ContentDialogResult? res = await _dialogService.ShowAsync(dialog, this);
             if (res == ContentDialogResult.Primary)
             {
                 int cleaned = await repo.CleanupLegacyQuickTimerTemplatesAsync(legacy.Select(t => t.Id).ToList());
@@ -174,24 +415,14 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         {
             if (_activePairingDialog is not null)
             {
-                try
-                {
-                    _activePairingDialog.Hide();
-                }
-                catch
-                {
-                    // Ignore if dialog is already closing.
-                }
+                try { _activePairingDialog.Hide(); } catch { }
             }
 
             ViewModel.NotifyPeerPaired(e.Peer);
         });
     }
 
-    private void OnSyncActivity(object? sender, EventArgs e)
-    {
-        _ = ViewModel.LoadPairedDevicesAsync();
-    }
+    private void OnSyncActivity(object? sender, EventArgs e) => _ = ViewModel.LoadPairedDevicesAsync();
 
     private async void ShowPairingQr_Click(object sender, RoutedEventArgs e)
     {
@@ -207,7 +438,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
             Source = QrCodeBitmapHelper.RenderQrBitmap(currentSession.Uri, targetSizePx: 280)
         };
 
-        // Keep white background for reliable QR camera scanning in both Light and Dark mode.
+        // White quiet-zone frame is required for optical QR scanners in both Light and Dark mode.
         var qrFrame = new Border
         {
             Background = new SolidColorBrush(Colors.White),
@@ -220,41 +451,29 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         var countdownText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 14
+            Style = Application.Current.Resources["BodyTextStyle"] as Style,
+            FontWeight = FontWeights.SemiBold
         };
 
         var hostInfoText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
+            Style = Application.Current.Resources["MonoTextStyle"] as Style,
             TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            Foreground = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush")
+            TextAlignment = TextAlignment.Center
         };
 
         var inlineFeedbackText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            FontSize = 12,
+            Style = Application.Current.Resources["CaptionTextStyle"] as Style,
             Foreground = ThemeResourceLookup.GetBrush(this, "SuccessSoftFgBrush"),
             Visibility = Visibility.Collapsed
         };
 
-        void UpdateSessionUi(PairingSession session)
-        {
-            currentSession = session;
-            qrImage.Source = QrCodeBitmapHelper.RenderQrBitmap(session.Uri, targetSizePx: 280);
-            string hostsStr = session.Hosts.Count > 0 ? string.Join(", ", session.Hosts) : "127.0.0.1";
-            hostInfoText.Text = $"局域网候选地址：{hostsStr} · 端口 {session.Port}";
-            UpdateCountdownLabel();
-        }
-
         void UpdateCountdownLabel()
         {
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            long remainingMs = currentSession.ExpiresAtMs - nowMs;
+            long remainingMs = currentSession.ExpiresAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (remainingMs <= 0)
             {
                 countdownText.Text = "配对码已过期，请点击「刷新配对码」重新生成";
@@ -270,13 +489,21 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
             }
         }
 
+        void UpdateSessionUi(PairingSession session)
+        {
+            currentSession = session;
+            qrImage.Source = QrCodeBitmapHelper.RenderQrBitmap(session.Uri, targetSizePx: 280);
+            string hostsStr = session.Hosts.Count > 0 ? string.Join(", ", session.Hosts) : "127.0.0.1";
+            hostInfoText.Text = $"局域网地址：{hostsStr} · 端口 {session.Port}";
+            UpdateCountdownLabel();
+        }
+
         UpdateSessionUi(currentSession);
 
         var refreshBtn = new Button { Content = "刷新配对码", CornerRadius = new CornerRadius(8) };
         refreshBtn.Click += (_, _) =>
         {
-            PairingSession refreshed = ViewModel.CreatePairingSession();
-            UpdateSessionUi(refreshed);
+            UpdateSessionUi(ViewModel.CreatePairingSession());
             inlineFeedbackText.Text = "已刷新配对二维码（新有效期 5 分钟）";
             inlineFeedbackText.Visibility = Visibility.Visible;
         };
@@ -289,29 +516,16 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
             inlineFeedbackText.Visibility = Visibility.Visible;
         };
 
-        var buttonRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
+        var buttonRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
         buttonRow.Children.Add(refreshBtn);
         buttonRow.Children.Add(copyBtn);
 
-        var instructionText = new TextBlock
+        var contentPanel = new StackPanel { Spacing = 12, Width = 380 };
+        contentPanel.Children.Add(new TextBlock
         {
-            Text = "请确保手机与电脑处于同一局域网，打开 Android 端「待办助手」→「设置」→「扫码配对」。配对成功后本窗口将自动关闭。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 13,
-            Foreground = ThemeResourceLookup.GetBrush(this, "TextSecondaryBrush")
-        };
-
-        var contentPanel = new StackPanel
-        {
-            Spacing = 12,
-            Width = 380
-        };
-        contentPanel.Children.Add(instructionText);
+            Text = "请确保手机与电脑处于同一局域网，打开 Android 端「待办助手」→「设置」→「扫码配对」。配对成功后窗口将自动关闭。",
+            Style = Application.Current.Resources["BodySecondaryStyle"] as Style
+        });
         contentPanel.Children.Add(qrFrame);
         contentPanel.Children.Add(countdownText);
         contentPanel.Children.Add(hostInfoText);
@@ -333,16 +547,12 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         countdownTimer.Start();
         try
         {
-            DialogService dialogService = App.Services.GetRequiredService<DialogService>();
-            await dialogService.ShowAsync(dialog, this);
+            await _dialogService.ShowAsync(dialog, this);
         }
         finally
         {
             countdownTimer.Stop();
-            if (ReferenceEquals(_activePairingDialog, dialog))
-            {
-                _activePairingDialog = null;
-            }
+            if (ReferenceEquals(_activePairingDialog, dialog)) _activePairingDialog = null;
         }
     }
 
@@ -359,21 +569,13 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         }
     }
 
-    private void SaveAiEndpoints_Click(object sender, RoutedEventArgs e)
-    {
-        ViewModel.SaveAiEndpointSettings(showToast: true);
-    }
-
-    private void AiEndpointInput_LostFocus(object sender, RoutedEventArgs e)
-    {
-        ViewModel.SaveAiEndpointSettings(showToast: false);
-    }
+    private void SaveAiEndpoints_Click(object sender, RoutedEventArgs e) => ViewModel.SaveAiEndpointSettings(showToast: true);
+    private void AiEndpointInput_LostFocus(object sender, RoutedEventArgs e) => ViewModel.SaveAiEndpointSettings(showToast: false);
 
     private void SaveLlmApiKey_Click(object sender, RoutedEventArgs e)
     {
-        string raw = LlmApiKeyBox.Password;
-        ViewModel.SaveLlmApiKey(raw);
-        if (!string.IsNullOrWhiteSpace(raw))
+        // 01 §10: Keep PasswordBox content if save fails so user does not lose their typed/pasted key.
+        if (ViewModel.SaveLlmApiKey(LlmApiKeyBox.Password))
         {
             LlmApiKeyBox.Password = string.Empty;
         }
@@ -385,7 +587,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
         ConfirmFlyoutHelper.ShowDestructiveConfirm(
             anchor,
             title: "确认清除模型 API Key？",
-            description: "清除后智能助手将自动回退至本地离线规则解析。",
+            description: "清除后助手将自动回退至本地离线规则解析。",
             confirmText: "确认清除",
             onConfirmed: () =>
             {
@@ -396,9 +598,7 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
 
     private void SaveAsrApiKey_Click(object sender, RoutedEventArgs e)
     {
-        string raw = AsrApiKeyBox.Password;
-        ViewModel.SaveAsrApiKey(raw);
-        if (!string.IsNullOrWhiteSpace(raw))
+        if (ViewModel.SaveAsrApiKey(AsrApiKeyBox.Password))
         {
             AsrApiKeyBox.Password = string.Empty;
         }
@@ -419,9 +619,30 @@ public sealed partial class SettingsPage : Page, IRefreshablePage
             });
     }
 
-    private async void TestLlmConnection_Click(object sender, RoutedEventArgs e)
+    private void TestLlmConnection_Click(object sender, RoutedEventArgs e)
     {
         string? unsavedKey = string.IsNullOrWhiteSpace(LlmApiKeyBox.Password) ? null : LlmApiKeyBox.Password;
-        await ViewModel.TestLlmConnectionAsync(unsavedKey);
+        UiSafe.Run(() => ViewModel.TestLlmConnectionAsync(unsavedKey), "测试模型连通");
+    }
+
+    private void CopyPingUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string ip } && !string.IsNullOrWhiteSpace(ip))
+        {
+            DiagViewModel.CopyPingUrl(ip);
+        }
+    }
+
+    private void ClearEventLog_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement anchor)
+        {
+            ConfirmFlyoutHelper.ShowDestructiveConfirm(
+                anchor,
+                title: "确认清空本地事件日志？",
+                description: "清空后本地数据库中的通知与同步日志记录将无法恢复。",
+                confirmText: "确认清空",
+                onConfirmedAsync: () => DiagViewModel.ClearEventLogAsync());
+        }
     }
 }

@@ -12,6 +12,7 @@ using TodoAssistant.App.Services;
 using TodoAssistant.App.Views;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
 
@@ -48,6 +49,12 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool HasNoSpikeEvents { get; set; }
 
+    [ObservableProperty]
+    public partial bool HasLanAddresses { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasNoLanAddresses { get; set; }
+
     public DiagnosticsViewModel(
         DiagnosticsState state,
         NotificationService notifications,
@@ -71,6 +78,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         UpdateEmptyStates();
         State.HttpRequests.CollectionChanged += OnCollectionsChanged;
         State.SpikeEvents.CollectionChanged += OnCollectionsChanged;
+        State.LanAddresses.CollectionChanged += OnCollectionsChanged;
     }
 
     partial void OnIsDebugLoggingEnabledChanged(bool value)
@@ -82,6 +90,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         State.HttpRequests.CollectionChanged -= OnCollectionsChanged;
         State.SpikeEvents.CollectionChanged -= OnCollectionsChanged;
+        State.LanAddresses.CollectionChanged -= OnCollectionsChanged;
     }
 
     private void OnCollectionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -95,6 +104,8 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         HasNoHttpRequests = !HasHttpRequests;
         HasSpikeEvents = State.SpikeEvents.Count > 0;
         HasNoSpikeEvents = !HasSpikeEvents;
+        HasLanAddresses = State.LanAddresses.Count > 0;
+        HasNoLanAddresses = !HasLanAddresses;
     }
 
     [RelayCommand]
@@ -111,7 +122,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         var reminder = await _notifications.ScheduleTestReminderInSecondsAsync(10);
         MainWindow.ShowGlobalBanner(
-            $"已安排 10 秒后提醒（{reminder.DueAtUtc.ToLocalTime():HH:mm:ss}）",
+            $"已安排 10 秒后提醒（{RelativeTimeFormatter.FormatClockTime(reminder.DueAtUtc.ToUnixTimeMilliseconds())}）",
             severity: InfoBarSeverity.Success);
     }
 

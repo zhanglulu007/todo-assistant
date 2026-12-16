@@ -5,345 +5,205 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:TodoAssistant.App.Controls"
     xmlns:vm="using:TodoAssistant.App.ViewModels"
-    xmlns:views="using:TodoAssistant.App.Views"
+    NavigationCacheMode="Required"
     Background="Transparent"
     PreviewKeyDown="Page_PreviewKeyDown">
 
-    <ScrollViewer Padding="28,24,28,36">
-        <StackPanel Spacing="18" MaxWidth="940" HorizontalAlignment="Stretch">
+    <Grid MaxWidth="920" HorizontalAlignment="Stretch" Padding="28,20,28,20" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-            <!-- Header + Live Mode Pill + Settings Shortcut + Offline Switch -->
-            <Grid ColumnSpacing="16">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+        <!-- Header Bar (V5 / N-54: vertically aligned status + inline label ToggleSwitch + Configure button) -->
+        <Grid Grid.Row="0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Spacing="6">
-                    <controls:FlowWrapPanel HorizontalSpacing="10" VerticalSpacing="6">
-                        <TextBlock Text="智能助手" Style="{StaticResource IosPageTitleStyle}" VerticalAlignment="Center" />
-                        <controls:SemanticBadge
-                            Text="{x:Bind ViewModel.ActiveModeText, Mode=OneWay}"
-                            Tone="{x:Bind ViewModel.ActiveModeTone, Mode=OneWay}"
-                            ShowDot="True" />
-                    </controls:FlowWrapPanel>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock Text="助手" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
+                <controls:SemanticBadge
+                    Text="{x:Bind ViewModel.ActiveModeText, Mode=OneWay}"
+                    Tone="{x:Bind ViewModel.ActiveModeTone, Mode=OneWay}"
+                    VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock
-                        Text="用自然语言或语音创建、修改、推迟、查询待办或启动倒计时；所有写入操作均经预览确认后生效。"
-                        Style="{StaticResource IosBodySecondaryStyle}" />
-                </StackPanel>
-
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                    <Button
-                        CornerRadius="8"
-                        Padding="10,6"
-                        Click="OpenAiSettings_Click"
-                        ToolTipService.ToolTip="前往设置配置模型与语音密钥">
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE713;" FontSize="13" VerticalAlignment="Center" />
-                            <TextBlock Text="配置接口" FontSize="12.5" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
+                        Text="仅使用离线解析"
+                        Style="{StaticResource CaptionTextStyle}"
+                        VerticalAlignment="Center" />
                     <ToggleSwitch
-                        Header="离线模式"
-                        OnContent="仅离线"
-                        OffContent="优先在线"
+                        IsOn="{x:Bind ViewModel.PreferOfflineMode, Mode=TwoWay}"
+                        OffContent=""
+                        OnContent=""
                         MinWidth="0"
-                        IsOn="{x:Bind ViewModel.PreferOfflineMode, Mode=TwoWay}" />
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="仅使用离线解析" />
                 </StackPanel>
-            </Grid>
 
-            <!-- Input & Rich 7-Bar Voice Recording Card -->
-            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="18,16">
-                <StackPanel Spacing="14">
-                    <TextBox
-                        x:Name="PromptInputBox"
-                        CornerRadius="10"
-                        Text="{x:Bind ViewModel.InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                        PlaceholderText="输入自然语言指令，例如：每周三晚上8点倒垃圾，要确认（Ctrl + Enter 解析）"
-                        AcceptsReturn="True"
-                        TextWrapping="Wrap"
-                        MinHeight="86"
-                        MaxHeight="180"
-                        FontSize="14.5"
-                        PreviewKeyDown="PromptInputBox_PreviewKeyDown" />
+                <Button
+                    Content="清空记录"
+                    Style="{StaticResource IosChipButtonStyle}"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.HasHistory), Mode=OneWay}"
+                    AutomationProperties.Name="清空本地对话记录"
+                    Click="ClearHistory_Click" />
 
-                    <!-- Rich 7-Bar Animated Voice Waveform Strip -->
-                    <Border
-                        x:Name="VoiceVisualizerStrip"
-                        Background="{ThemeResource DangerSoftBgBrush}"
-                        BorderBrush="{ThemeResource DangerBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="12"
-                        Padding="16,12"
-                        Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.IsRecording), Mode=OneWay}">
-                        <Grid ColumnSpacing="14">
+                <Button
+                    Content="配置接口"
+                    Style="{StaticResource IosChipButtonStyle}"
+                    AutomationProperties.Name="前往设置配置模型与语音接口"
+                    Click="OpenAiSettings_Click" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Main Scrollable Conversation & Action Confirmation Stream (U-11 / F-28) -->
+        <ScrollViewer
+            x:Name="ConversationScrollViewer"
+            Grid.Row="1"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="14" Padding="0,4,4,8">
+
+                <!-- Welcome + Example Chips (shown ONLY when history & previews are empty per U-11) -->
+                <Border
+                    Style="{StaticResource IosCardStyle}"
+                    Padding="24,24"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.ShowExamplePrompts), Mode=OneWay}">
+                    <StackPanel Spacing="14" HorizontalAlignment="Center" MaxWidth="620">
+                        <Border
+                            Width="52"
+                            Height="52"
+                            CornerRadius="26"
+                            Background="{ThemeResource AiSoftBgBrush}"
+                            HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE99A;" FontSize="22" Foreground="{ThemeResource AiAccentBrush}" />
+                        </Border>
+                        <TextBlock
+                            Text="用自然语言管理你的待办"
+                            Style="{StaticResource ItemTitleStyle}"
+                            HorizontalAlignment="Center" />
+                        <TextBlock
+                            Text="一句话即可创建周期提醒、推迟任务、开启倒计时或查询日程。所有写操作均先预览，经你确认后才会生效。"
+                            Style="{StaticResource BodySecondaryStyle}"
+                            TextAlignment="Center" />
+                        <controls:FlowWrapPanel
+                            x:Name="ExamplePromptsWrap"
+                            HorizontalSpacing="8"
+                            VerticalSpacing="8"
+                            HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Recent Conversation Turns (Local-only 20-turn history per F-28) -->
+                <ItemsRepeater
+                    ItemsSource="{x:Bind ViewModel.HistoryTurns}"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.HasHistory), Mode=OneWay}">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Spacing="10" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="vm:AiHistoryTurnDisplayItem">
+                            <StackPanel Spacing="6">
+                                <!-- User Bubble (Right-aligned) -->
+                                <Border
+                                    Background="{ThemeResource AccentSoftBgBrush}"
+                                    BorderBrush="{ThemeResource AccentSoftBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="12,8"
+                                    HorizontalAlignment="Right"
+                                    MaxWidth="560">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="{x:Bind UserInput}" Style="{StaticResource BodyTextStyle}" />
+                                        <TextBlock
+                                            Text="{x:Bind TimeText}"
+                                            Style="{StaticResource CaptionTextStyle}"
+                                            HorizontalAlignment="Right" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Assistant Reply Bubble (Left-aligned) -->
+                                <Border
+                                    Background="{ThemeResource CardSurfaceBrush}"
+                                    BorderBrush="{ThemeResource CardBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="14,10"
+                                    HorizontalAlignment="Left"
+                                    MaxWidth="640">
+                                    <StackPanel Spacing="6">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE99A;" FontSize="12" Foreground="{ThemeResource AiAccentBrush}" />
+                                            <TextBlock Text="助手" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" />
+                                            <controls:SemanticBadge Text="{x:Bind ModeLabel}" Tone="Neutral" />
+                                        </StackPanel>
+                                        <TextBlock Text="{x:Bind AssistantReply}" Style="{StaticResource BodyTextStyle}" />
+                                        <TextBlock
+                                            Text="{x:Bind FallbackReason}"
+                                            Style="{StaticResource CaptionTextStyle}"
+                                            Foreground="{ThemeResource WarningPrimaryBrush}"
+                                            Visibility="{x:Bind HasFallback}" />
+                                        <TextBlock
+                                            Text="{x:Bind OutcomesSummary}"
+                                            Style="{StaticResource CaptionTextStyle}"
+                                            Foreground="{ThemeResource SuccessPrimaryBrush}"
+                                            TextWrapping="Wrap"
+                                            Visibility="{x:Bind HasOutcomes}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+
+                <!-- Pending Write Operations Confirmation Card (U-11 / N-31) -->
+                <Border
+                    Style="{StaticResource IosCardStyle}"
+                    Padding="16,14"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.HasPendingWrites), Mode=OneWay}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <!-- Breathing Recording Dot + Label + Tabular Timer -->
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                <Ellipse
-                                    x:Name="RecordingPulseDot"
-                                    Width="10"
-                                    Height="10"
-                                    Fill="{ThemeResource DangerPrimaryBrush}"
-                                    VerticalAlignment="Center" />
-                                <StackPanel Spacing="1">
-                                    <TextBlock
-                                        Text="正在聆听，点击停止..."
-                                        FontWeight="SemiBold"
-                                        FontSize="13.5"
-                                        Foreground="{ThemeResource DangerSoftFgBrush}" />
-                                    <TextBlock
-                                        Text="{x:Bind ViewModel.RecordingDurationText, Mode=OneWay}"
-                                        FontSize="12"
-                                        Typography.NumeralAlignment="Tabular"
-                                        Foreground="{ThemeResource TextSecondaryBrush}" />
-                                </StackPanel>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE73A;" FontSize="14" Foreground="{ThemeResource AccentPrimaryBrush}" />
+                                <TextBlock Text="待确认操作" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
                             </StackPanel>
 
-                            <!-- 7-Bar Animated Live Waveform -->
-                            <StackPanel
-                                Grid.Column="1"
-                                Orientation="Horizontal"
-                                Spacing="5"
-                                Height="34"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center">
-                                <Border x:Name="WaveBar0" Width="5" Height="8" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar1" Width="5" Height="12" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar2" Width="5" Height="18" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar3" Width="5" Height="22" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar4" Width="5" Height="18" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar5" Width="5" Height="12" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
-                                <Border x:Name="WaveBar6" Width="5" Height="8" CornerRadius="3" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                <Button
+                                    Content="{x:Bind ViewModel.ToggleSelectAllText, Mode=OneWay}"
+                                    Style="{StaticResource IosChipButtonStyle}"
+                                    Command="{x:Bind ViewModel.ToggleSelectAllCommand}"
+                                    AutomationProperties.Name="全选或取消全选待确认操作" />
+                                <Button
+                                    Content="放弃"
+                                    Style="{StaticResource IosChipButtonStyle}"
+                                    Command="{x:Bind ViewModel.ClearPreviewCommand}"
+                                    AutomationProperties.Name="清空待确认操作" />
                             </StackPanel>
-
-                            <Button
-                                Grid.Column="2"
-                                Content="取消 (Esc)"
-                                CornerRadius="8"
-                                VerticalAlignment="Center"
-                                Click="CancelVoice_Click" />
                         </Grid>
-                    </Border>
 
-                    <!-- Action Row -->
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <ProgressRing
-                                Width="18"
-                                Height="18"
-                                IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}"
-                                Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.IsBusy), Mode=OneWay}" />
-                            <TextBlock
-                                Text="{x:Bind ViewModel.BusyStatusText, Mode=OneWay}"
-                                Style="{StaticResource IosCaptionStyle}"
-                                VerticalAlignment="Center" />
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <Button
-                                x:Name="VoiceToggleButton"
-                                CornerRadius="8"
-                                Click="VoiceToggle_Click"
-                                IsEnabled="{x:Bind views:AiAssistantPage.NotBool(ViewModel.IsBusy), Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon x:Name="VoiceToggleIcon" Glyph="&#xE720;" FontSize="13" VerticalAlignment="Center" />
-                                    <TextBlock Text="{x:Bind ViewModel.VoiceButtonText, Mode=OneWay}" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-
-                            <Button
-                                CornerRadius="8"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Command="{x:Bind ViewModel.ParseInputCommand}"
-                                IsEnabled="{x:Bind views:AiAssistantPage.CanParse(ViewModel.IsBusy, ViewModel.IsRecording), Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE734;" FontSize="13" VerticalAlignment="Center" />
-                                    <TextBlock Text="智能解析" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Wrapping Example Prompt Chips (Zero Overflow / Clipping) -->
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="快捷示例（点击填入并解析）" Style="{StaticResource IosCaptionStyle}" />
-                        <controls:FlowWrapPanel x:Name="ExamplePromptsWrap" HorizontalSpacing="8" VerticalSpacing="8" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- Fallback Reason Notice -->
-            <InfoBar
-                IsOpen="{x:Bind ViewModel.HasFallbackNotice, Mode=OneWay}"
-                IsClosable="False"
-                Severity="Warning"
-                Title="已自动使用离线规则解析"
-                Message="{x:Bind ViewModel.FallbackNotice, Mode=OneWay}" />
-
-            <!-- Assistant Reply Banner -->
-            <Border
-                Style="{StaticResource IosGroupedCardStyle}"
-                Padding="16,12"
-                Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.HasAssistantReply), Mode=OneWay}">
-                <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Border
-                        Grid.Column="0"
-                        Width="26"
-                        Height="26"
-                        CornerRadius="13"
-                        Background="{ThemeResource AiSoftBgBrush}"
-                        VerticalAlignment="Top">
-                        <FontIcon
-                            Glyph="&#xE734;"
-                            FontSize="13"
-                            Foreground="{ThemeResource AiAccentBrush}"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock
-                        Grid.Column="1"
-                        Text="{x:Bind ViewModel.AssistantReply, Mode=OneWay}"
-                        TextWrapping="Wrap"
-                        FontSize="14"
-                        LineHeight="21"
-                        Foreground="{ThemeResource TextPrimaryBrush}"
-                        VerticalAlignment="Center" />
-                </Grid>
-            </Border>
-
-            <!-- Read-only Query Results Card (Clickable Rows Open TaskEditorDialog) -->
-            <Border
-                Style="{StaticResource IosGroupedCardStyle}"
-                Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.HasQueryResults), Mode=OneWay}">
-                <StackPanel Spacing="12">
-                    <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="4">
-                        <FontIcon Glyph="&#xE721;" FontSize="15" Foreground="{ThemeResource AccentPrimaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{x:Bind ViewModel.QueryCardHeader, Mode=OneWay}" Style="{StaticResource SectionTitleTextStyle}" VerticalAlignment="Center" />
-                        <controls:SemanticBadge Text="只读查询" Tone="Success" />
-                    </controls:FlowWrapPanel>
-
-                    <TextBlock
-                        Text="没有找到符合条件的待办记录。"
-                        Style="{StaticResource IosCaptionStyle}"
-                        Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.HasEmptyQueryResult), Mode=OneWay}" />
-
-                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.QueryMatches}">
-                        <ItemsRepeater.Layout>
-                            <StackLayout Spacing="8" />
-                        </ItemsRepeater.Layout>
-                        <ItemsRepeater.ItemTemplate>
-                            <DataTemplate x:DataType="vm:AiQueryMatchDisplayItem">
-                                <Border
-                                    Background="{ThemeResource InputFillBrush}"
-                                    CornerRadius="10"
-                                    Padding="14,10"
-                                    Tag="{x:Bind}"
-                                    Tapped="QueryMatchRow_Tapped">
-                                    <Grid ColumnSpacing="10">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <StackPanel Grid.Column="0" Spacing="4">
-                                            <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="4">
-                                                <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" FontSize="14" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                                                <controls:SemanticBadge
-                                                    Text="{x:Bind AckBadgeText}"
-                                                    Tone="{x:Bind AckTone}"
-                                                    Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(HasAckBadge)}" />
-                                            </controls:FlowWrapPanel>
-                                            <controls:FlowWrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                                                <TextBlock Text="{x:Bind ScheduleSummary}" Style="{StaticResource IosCaptionStyle}" />
-                                                <TextBlock
-                                                    Text="{x:Bind TagsText}"
-                                                    FontSize="12"
-                                                    Foreground="{ThemeResource AccentSoftFgBrush}"
-                                                    Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(HasTags)}" />
-                                            </controls:FlowWrapPanel>
-                                        </StackPanel>
-
-                                        <FontIcon
-                                            Grid.Column="1"
-                                            Glyph="&#xE76C;"
-                                            FontSize="12"
-                                            Foreground="{ThemeResource TextTertiaryBrush}"
-                                            VerticalAlignment="Center" />
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsRepeater.ItemTemplate>
-                    </ItemsRepeater>
-                </StackPanel>
-            </Border>
-
-            <!-- Pending Write Operations Preview Card (Proper Header ColumnDefinitions + Select All + Count) -->
-            <Border
-                Style="{StaticResource IosGroupedCardStyle}"
-                Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(ViewModel.HasPendingWrites), Mode=OneWay}">
-                <StackPanel Spacing="14">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" Spacing="3">
-                            <TextBlock Text="待确认操作预览" Style="{StaticResource SectionTitleTextStyle}" />
-                            <TextBlock
-                                Text="可单独勾选或取消任意操作，点击「确认执行」后才会写入待办。"
-                                Style="{StaticResource IosCaptionStyle}"
-                                TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <Button
-                                Content="{x:Bind ViewModel.ToggleSelectAllText, Mode=OneWay}"
-                                CornerRadius="8"
-                                Command="{x:Bind ViewModel.ToggleSelectAllCommand}"
-                                IsEnabled="{x:Bind views:AiAssistantPage.NotBool(ViewModel.IsBusy), Mode=OneWay}" />
-                            <Button
-                                Content="清空"
-                                CornerRadius="8"
-                                Command="{x:Bind ViewModel.ClearPreviewCommand}"
-                                IsEnabled="{x:Bind views:AiAssistantPage.NotBool(ViewModel.IsBusy), Mode=OneWay}" />
-                            <Button
-                                Content="{x:Bind ViewModel.ConfirmExecuteButtonText, Mode=OneWay}"
-                                CornerRadius="8"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Click="ConfirmExecute_Click"
-                                IsEnabled="{x:Bind ViewModel.CanExecuteSelected, Mode=OneWay}" />
-                        </StackPanel>
-                    </Grid>
-
-                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.PendingWriteOperations}">
-                        <ItemsRepeater.Layout>
-                            <StackLayout Spacing="10" />
-                        </ItemsRepeater.Layout>
-                        <ItemsRepeater.ItemTemplate>
-                            <DataTemplate x:DataType="vm:AiOperationPreviewItem">
-                                <Grid>
+                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.PendingWriteOperations}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Spacing="8" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="vm:AiOperationPreviewItem">
                                     <Border
                                         Background="{ThemeResource CardElevatedBrush}"
                                         BorderBrush="{ThemeResource CardBorderBrush}"
                                         BorderThickness="1"
-                                        CornerRadius="10"
-                                        Padding="14,12">
+                                        CornerRadius="{StaticResource RadiusControl}"
+                                        Padding="12,10">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
@@ -352,64 +212,225 @@
 
                                             <CheckBox
                                                 Grid.Column="0"
+                                                IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
                                                 MinWidth="0"
                                                 VerticalAlignment="Top"
-                                                Margin="0,-2,0,0"
-                                                IsChecked="{x:Bind IsSelected, Mode=TwoWay}" />
+                                                AutomationProperties.Name="{x:Bind Summary}" />
 
-                                            <StackPanel Grid.Column="1" Spacing="5">
-                                                <!-- 2-Column Header Grid: Summary Wraps Cleanly, Destructive Badge Pinned Right -->
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-
+                                            <StackPanel Grid.Column="1" Spacing="4">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <controls:SemanticBadge Text="{x:Bind BadgeText}" Tone="{x:Bind BadgeTone}" />
                                                     <controls:SemanticBadge
-                                                        Grid.Column="0"
-                                                        Text="{x:Bind BadgeText}"
-                                                        Tone="{x:Bind BadgeTone}" />
-
-                                                    <TextBlock
-                                                        Grid.Column="1"
-                                                        Text="{x:Bind Summary}"
-                                                        FontSize="14"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{ThemeResource TextPrimaryBrush}"
-                                                        TextWrapping="Wrap"
-                                                        VerticalAlignment="Center" />
-
-                                                    <controls:SemanticBadge
-                                                        Grid.Column="2"
-                                                        Text="需二次确认"
-                                                        Tone="Danger"
-                                                        Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(IsDestructive)}" />
-                                                </Grid>
-
+                                                        Text="{x:Bind OutcomeBadgeText, Mode=OneWay}"
+                                                        Tone="{x:Bind OutcomeTone, Mode=OneWay}"
+                                                        Visibility="{x:Bind HasOutcome, Mode=OneWay}" />
+                                                </StackPanel>
+                                                <TextBlock Text="{x:Bind Summary}" Style="{StaticResource BodyTextStyle}" FontWeight="SemiBold" />
                                                 <TextBlock
                                                     Text="{x:Bind DetailLines}"
-                                                    Style="{StaticResource IosCaptionStyle}"
+                                                    Style="{StaticResource CaptionTextStyle}"
                                                     TextWrapping="Wrap"
-                                                    Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(HasDetails)}" />
+                                                    Visibility="{x:Bind HasDetails}" />
+                                                <TextBlock
+                                                    Text="{x:Bind OutcomeDetailText, Mode=OneWay}"
+                                                    Style="{StaticResource CaptionTextStyle}"
+                                                    Foreground="{ThemeResource DangerSoftFgBrush}"
+                                                    TextWrapping="Wrap"
+                                                    Visibility="{x:Bind HasOutcomeDetail, Mode=OneWay}" />
                                             </StackPanel>
                                         </Grid>
                                     </Border>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
 
-                                    <!-- Destructive Accent Border Overlay -->
+                        <Button
+                            Style="{StaticResource IosPrimaryButtonStyle}"
+                            Content="{x:Bind ViewModel.ConfirmExecuteButtonText, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanExecuteSelected, Mode=OneWay}"
+                            HorizontalAlignment="Right"
+                            AutomationProperties.Name="确认执行已勾选的操作"
+                            Click="ConfirmExecute_Click" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Query Results Card (N-42: clicking refreshes immediately after edit/delete) -->
+                <controls:GroupedSection
+                    Title="{x:Bind ViewModel.QueryCardHeader, Mode=OneWay}"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.HasQueryResults), Mode=OneWay}">
+                    <StackPanel>
+                        <TextBlock
+                            Text="没有找到符合条件的待办。"
+                            Style="{StaticResource BodySecondaryStyle}"
+                            Padding="16,14"
+                            Visibility="{x:Bind BoolToVisibility(ViewModel.HasEmptyQueryResult), Mode=OneWay}" />
+
+                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.QueryMatches}">
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="vm:AiQueryMatchDisplayItem">
                                     <Border
-                                        CornerRadius="10"
-                                        BorderBrush="{ThemeResource DangerBorderBrush}"
-                                        BorderThickness="1.5"
-                                        IsHitTestVisible="False"
-                                        Visibility="{x:Bind views:AiAssistantPage.BoolToVisibility(IsDestructive)}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsRepeater.ItemTemplate>
-                    </ItemsRepeater>
-                </StackPanel>
-            </Border>
+                                        Padding="16,12"
+                                        BorderBrush="{ThemeResource SubtleDividerBrush}"
+                                        BorderThickness="0,0,0,1"
+                                        Tag="{x:Bind}"
+                                        Tapped="QueryMatchRow_Tapped">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="3">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource ItemTitleStyle}" />
+                                                <TextBlock Text="{x:Bind ScheduleSummary}" Style="{StaticResource CaptionTextStyle}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <controls:SemanticBadge
+                                                    Text="{x:Bind AckBadgeText}"
+                                                    Tone="{x:Bind AckTone}"
+                                                    Visibility="{x:Bind HasAckBadge}" />
+                                                <TextBlock
+                                                    Text="{x:Bind TagsText}"
+                                                    Style="{StaticResource CaptionTextStyle}"
+                                                    Foreground="{ThemeResource AccentPrimaryBrush}"
+                                                    Visibility="{x:Bind HasTags}"
+                                                    VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </StackPanel>
+                </controls:GroupedSection>
 
-        </StackPanel>
-    </ScrollViewer>
+                <!-- F-28: Voice Transcription Failed Retry Strip (60s in-memory WAV retention) -->
+                <Border
+                    Background="{ThemeResource WarningSoftBgBrush}"
+                    CornerRadius="{StaticResource RadiusControl}"
+                    Padding="14,10"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.HasVoiceRetryAvailable), Mode=OneWay}">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="语音转文字未能完成（已保留录音 60 秒）" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                            <TextBlock Text="{x:Bind ViewModel.VoiceErrorHint, Mode=OneWay}" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Content="重试识别" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="使用保留的录音重试语音识别" Click="RetryVoice_Click" />
+                            <Button Content="改用 Win+H" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="聚焦输入框并使用 Windows 语音听写" Click="UseWinH_Click" />
+                            <Button Style="{StaticResource IosSubtleIconButtonStyle}" AutomationProperties.Name="忽略录音重试" Click="DismissVoiceRetry_Click">
+                                <FontIcon Glyph="&#xE711;" FontSize="11" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Bottom Docked Input Bar (U-11: RadiusControl=8 + Voice Waveform Strip) -->
+        <Border Grid.Row="2" Style="{StaticResource IosCardStyle}" Padding="14,12">
+            <StackPanel Spacing="10">
+                <!-- Live Voice Waveform Strip (visible only while recording) -->
+                <Border
+                    x:Name="VoiceVisualizerStrip"
+                    Background="{ThemeResource DangerSoftBgBrush}"
+                    CornerRadius="{StaticResource RadiusControl}"
+                    Padding="12,8"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.IsRecording), Mode=OneWay}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Ellipse x:Name="RecordingPulseDot" Width="8" Height="8" Fill="{ThemeResource DangerPrimaryBrush}" />
+                            <TextBlock
+                                Text="{x:Bind ViewModel.RecordingDurationText, Mode=OneWay}"
+                                Style="{StaticResource MonoTextStyle}"
+                                Foreground="{ThemeResource DangerSoftFgBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center" Height="32">
+                            <Border x:Name="WaveBar0" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar1" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar2" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar3" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar4" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar5" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="WaveBar6" Width="4" Height="8" CornerRadius="2" Background="{ThemeResource DangerPrimaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <Button
+                            Grid.Column="2"
+                            Content="取消 (Esc)"
+                            Style="{StaticResource IosChipButtonStyle}"
+                            AutomationProperties.Name="取消录音"
+                            Click="CancelVoice_Click" />
+                    </Grid>
+                </Border>
+
+                <!-- Busy Indicator -->
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    Visibility="{x:Bind BoolToVisibility(ViewModel.IsBusy), Mode=OneWay}">
+                    <ProgressRing IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Width="16" Height="16" />
+                    <TextBlock Text="{x:Bind ViewModel.BusyStatusText, Mode=OneWay}" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Input Row -->
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBox
+                        x:Name="PromptInputBox"
+                        Grid.Column="0"
+                        Text="{x:Bind ViewModel.InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        CornerRadius="{StaticResource RadiusControl}"
+                        AcceptsReturn="True"
+                        TextWrapping="Wrap"
+                        MaxHeight="104"
+                        PlaceholderText="输入待办指令（Ctrl+Enter 解析，也可按 Win+H 系统听写）…"
+                        AutomationProperties.Name="助手自然语言输入框"
+                        PreviewKeyDown="PromptInputBox_PreviewKeyDown" />
+
+                    <Button
+                        x:Name="VoiceToggleButton"
+                        Grid.Column="1"
+                        Style="{StaticResource IosChipButtonStyle}"
+                        VerticalAlignment="Bottom"
+                        IsEnabled="{x:Bind NotBool(ViewModel.IsBusy), Mode=OneWay}"
+                        AutomationProperties.Name="开始或停止语音输入"
+                        Click="VoiceToggle_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon x:Name="VoiceToggleIcon" Glyph="&#xE720;" FontSize="13" />
+                            <TextBlock Text="{x:Bind ViewModel.VoiceButtonText, Mode=OneWay}" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button
+                        Grid.Column="2"
+                        Style="{StaticResource IosPrimaryButtonStyle}"
+                        VerticalAlignment="Bottom"
+                        IsEnabled="{x:Bind CanParse(ViewModel.IsBusy, ViewModel.IsRecording), Mode=OneWay}"
+                        Command="{x:Bind ViewModel.ParseInputCommand}"
+                        AutomationProperties.Name="解析指令">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE99A;" FontSize="13" />
+                            <TextBlock Text="解析" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </Grid>
 </Page>

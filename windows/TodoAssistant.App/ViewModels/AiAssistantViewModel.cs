@@ -7,7 +7,9 @@ using Microsoft.UI.Xaml.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.Views;
 using TodoAssistant.Core.Ai;
+using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
@@ -18,6 +20,21 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
+
+    [ObservableProperty]
+    public partial string OutcomeBadgeText { get; set; }
+
+    [ObservableProperty]
+    public partial string OutcomeTone { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasOutcome { get; set; }
+
+    [ObservableProperty]
+    public partial string OutcomeDetailText { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasOutcomeDetail { get; set; }
 
     public string BadgeText { get; }
     public string BadgeTone { get; }
@@ -30,6 +47,9 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
     {
         Operation = operation;
         IsSelected = true;
+        OutcomeBadgeText = string.Empty;
+        OutcomeTone = "Neutral";
+        OutcomeDetailText = string.Empty;
         BadgeText = operation.Kind.ToDisplayBadge();
 
         BadgeTone = operation.Kind switch
@@ -46,9 +66,20 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
         DetailLines = BuildDetailLines(operation);
     }
 
+    public void MarkOutcome(bool success, string message)
+    {
+        HasOutcome = true;
+        OutcomeBadgeText = success ? "✓ 已执行" : "✗ 执行失败";
+        OutcomeTone = success ? "Success" : "Danger";
+        OutcomeDetailText = success ? string.Empty : message;
+        HasOutcomeDetail = !success && !string.IsNullOrWhiteSpace(message);
+    }
+
     private static string BuildDetailLines(AiOperation op)
     {
         var lines = new List<string>();
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string tz = TimeZoneHelper.GetDefaultIanaTimeZoneId();
 
         switch (op.Kind)
         {
@@ -81,7 +112,7 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
                 if (op.TimeOfDayMinutes.HasValue && op.TriggerType is TriggerType.Workday or TriggerType.Lunar or TriggerType.Interval or TriggerType.RRule)
                 {
                     int m = Math.Clamp(op.TimeOfDayMinutes.Value, 0, 1439);
-                    lines.Add($"提醒时刻：{m / 60:D2}:{m % 60:D2}");
+                    lines.Add($"时刻：{m / 60:D2}:{m % 60:D2}");
                 }
                 if (op.LeadReminders is { Count: > 0 })
                 {
@@ -89,7 +120,7 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
                 }
                 if (op.AckMode.HasValue)
                 {
-                    lines.Add($"提醒方式：{op.AckMode.Value.ToDisplayName()}");
+                    lines.Add($"强度：{op.AckMode.Value.ToDisplayName()}");
                 }
                 if (op.Tags is { Count: > 0 })
                 {
@@ -106,17 +137,18 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
                 break;
 
             case AiOperationKind.UpdateTask:
-                if (!string.IsNullOrWhiteSpace(op.TaskTitleHint)) lines.Add($"目标任务：{op.TaskTitleHint}");
-                if (!string.IsNullOrWhiteSpace(op.NewTitle)) lines.Add($"新标题：{op.NewTitle}");
-                if (!string.IsNullOrWhiteSpace(op.DueAtIso)) lines.Add($"新时间：{FormatIsoDisplay(op.DueAtIso)}");
-                if (!string.IsNullOrWhiteSpace(op.RRule)) lines.Add($"新重复规律：{TaskSummaryFormatter.FormatRRuleSummary(op.RRule)}");
-                if (op.AckMode.HasValue) lines.Add($"新提醒方式：{op.AckMode.Value.ToDisplayName()}");
-                if (op.Archived.HasValue) lines.Add($"归档状态：{(op.Archived.Value ? "归档" : "恢复")}");
+                // U-11: Diff-style change presentation
+                if (!string.IsNullOrWhiteSpace(op.TaskTitleHint)) lines.Add($"目标：{op.TaskTitleHint}");
+                if (!string.IsNullOrWhiteSpace(op.NewTitle)) lines.Add($"标题 → {op.NewTitle}");
+                if (!string.IsNullOrWhiteSpace(op.DueAtIso)) lines.Add($"时间 → {FormatIsoDisplay(op.DueAtIso)}");
+                if (!string.IsNullOrWhiteSpace(op.RRule)) lines.Add($"重复 → {TaskSummaryFormatter.FormatRRuleSummary(op.RRule)}");
+                if (op.AckMode.HasValue) lines.Add($"强度 → {op.AckMode.Value.ToDisplayName()}");
+                if (op.Archived.HasValue) lines.Add($"状态 → {(op.Archived.Value ? "归档" : "恢复")}");
                 break;
 
             case AiOperationKind.CompleteOccurrence:
                 if (!string.IsNullOrWhiteSpace(op.TaskTitleHint)) lines.Add($"目标：{op.TaskTitleHint}");
-                lines.Add($"动作：{(op.Action == "skip" ? "跳过本次" : "标记已完成")}");
+                lines.Add($"动作：{(op.Action == "skip" ? "跳过本次" : "标记完成")}");
                 break;
 
             case AiOperationKind.SnoozeOccurrence:
@@ -131,29 +163,22 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
                 }
                 else if (!string.IsNullOrWhiteSpace(op.Preset))
                 {
-                    string presetZh = op.Preset switch
-                    {
-                        "10m" => "10 分钟后",
-                        "1h" => "1 小时后",
-                        "tonight" => "今晚 20:00",
-                        "tomorrow_morning" => "明天早上 09:00",
-                        _ => op.Preset
-                    };
-                    lines.Add($"推迟至：{presetZh}");
+                    // N-41: Share identical snooze preset resolution with executor.
+                    lines.Add($"推迟至：{ActionCopyCatalog.DescribeSnoozePreset(op.Preset, nowMs, tz)}");
                 }
                 break;
 
             case AiOperationKind.StartTimer:
                 if (!string.IsNullOrWhiteSpace(op.TaskTitleHint)) lines.Add($"计时名称：{op.TaskTitleHint}");
                 lines.Add(op.TimerMinutes.HasValue
-                    ? $"时长：{op.TimerMinutes.Value} 分钟（如无同名模板将自动创建并开始）"
-                    : "将匹配已有计时模板并立即开始");
+                    ? $"时长：{op.TimerMinutes.Value} 分钟"
+                    : "匹配已有计时模板立即开始");
                 break;
 
             case AiOperationKind.DeleteTask:
                 if (!string.IsNullOrWhiteSpace(op.TaskTitleHint)) lines.Add($"待删除目标：{op.TaskTitleHint}");
                 if (!string.IsNullOrWhiteSpace(op.Reason)) lines.Add($"原因：{op.Reason}");
-                lines.Add("执行前将弹出二次确认，确认后同步移除该任务。");
+                lines.Add("执行前将弹出二次确认");
                 break;
         }
 
@@ -163,7 +188,7 @@ public sealed partial class AiOperationPreviewItem : ObservableObject
     private static string FormatIsoDisplay(string iso)
     {
         return DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset dto)
-            ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            ? RelativeTimeFormatter.FormatRelativeDateTime(dto.ToUnixTimeMilliseconds())
             : iso;
     }
 }
@@ -192,12 +217,45 @@ public sealed class AiQueryMatchDisplayItem
     }
 }
 
+public sealed class AiHistoryTurnDisplayItem
+{
+    public string TurnId { get; }
+    public string TimeText { get; }
+    public string UserInput { get; }
+    public string AssistantReply { get; }
+    public string ModeLabel { get; }
+    public bool HasFallback { get; }
+    public string FallbackReason { get; }
+    public string OutcomesSummary { get; }
+    public bool HasOutcomes { get; }
+
+    public AiHistoryTurnDisplayItem(AiConversationTurn turn)
+    {
+        TurnId = turn.Id;
+        TimeText = RelativeTimeFormatter.FormatRelativeDateTime(turn.AtMs);
+        UserInput = turn.UserInput;
+        AssistantReply = turn.AssistantReply;
+        ModeLabel = turn.ModeLabel;
+        HasFallback = turn.UsedOfflineFallback && !string.IsNullOrWhiteSpace(turn.FallbackReason);
+        FallbackReason = turn.FallbackReason ?? string.Empty;
+        HasOutcomes = turn.Outcomes.Count > 0;
+        OutcomesSummary = turn.Outcomes.Count > 0
+            ? string.Join("；", turn.Outcomes.Select(o => $"{(o.Success ? "✓" : "✗")} {o.Summary}"))
+            : string.Empty;
+    }
+}
+
 public sealed partial class AiAssistantViewModel : ObservableObject
 {
     private readonly AiAssistantService _aiService;
+    private readonly TodoRepository _repository;
+    private readonly AiConversationStore _conversationStore;
     private readonly DiagnosticsState _diagnostics;
     private bool _suppressOfflineToggle;
+    private List<AiOperation> _lastQueryOps = [];
+    private AiConversationTurn? _currentTurn;
 
+    public ObservableCollection<AiHistoryTurnDisplayItem> HistoryTurns { get; } = [];
     public ObservableCollection<AiOperationPreviewItem> PendingWriteOperations { get; } = [];
     public ObservableCollection<AiQueryMatchDisplayItem> QueryMatches { get; } = [];
 
@@ -240,6 +298,12 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     public partial string VoiceButtonText { get; set; }
 
     [ObservableProperty]
+    public partial bool HasVoiceRetryAvailable { get; set; }
+
+    [ObservableProperty]
+    public partial string VoiceErrorHint { get; set; }
+
+    [ObservableProperty]
     public partial string AssistantReply { get; set; }
 
     [ObservableProperty]
@@ -275,9 +339,21 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     [ObservableProperty]
     public partial string QueryCardHeader { get; set; }
 
-    public AiAssistantViewModel(AiAssistantService aiService, DiagnosticsState diagnostics)
+    [ObservableProperty]
+    public partial bool HasHistory { get; set; }
+
+    [ObservableProperty]
+    public partial bool ShowExamplePrompts { get; set; }
+
+    public AiAssistantViewModel(
+        AiAssistantService aiService,
+        TodoRepository repository,
+        AiConversationStore conversationStore,
+        DiagnosticsState diagnostics)
     {
         _aiService = aiService;
+        _repository = repository;
+        _conversationStore = conversationStore;
         _diagnostics = diagnostics;
 
         InputText = string.Empty;
@@ -286,6 +362,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         BusyStatusText = string.Empty;
         RecordingDurationText = "00:00 / 02:00";
         VoiceButtonText = "语音输入";
+        VoiceErrorHint = string.Empty;
         AssistantReply = string.Empty;
         FallbackNotice = string.Empty;
         ConfirmExecuteButtonText = "确认执行 (0)";
@@ -293,11 +370,26 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         QueryCardHeader = "查询结果";
 
         RefreshModeStatus();
+        ReloadHistoryFromStore();
     }
 
-    partial void OnIsBusyChanged(bool value)
+    partial void OnIsBusyChanged(bool value) => UpdateWriteSelectionSummary();
+
+    private void ReloadHistoryFromStore()
     {
-        UpdateWriteSelectionSummary();
+        HistoryTurns.Clear();
+        foreach (AiConversationTurn turn in _conversationStore.GetTurns())
+        {
+            HistoryTurns.Add(new AiHistoryTurnDisplayItem(turn));
+        }
+
+        UpdateEmptyHeroVisibility();
+    }
+
+    private void UpdateEmptyHeroVisibility()
+    {
+        HasHistory = HistoryTurns.Count > 0;
+        ShowExamplePrompts = !HasHistory && !HasPendingWrites && !HasQueryResults && !HasAssistantReply;
     }
 
     public void RefreshModeStatus()
@@ -308,7 +400,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
             PreferOfflineMode = _aiService.PreferOfflineAiParser;
             ActiveModeText = _aiService.GetActiveModeSummary();
             IsOnlineModeActive = _aiService.IsOnlineModeActive;
-            ActiveModeTone = IsOnlineModeActive ? "Success" : "Warning";
+            ActiveModeTone = IsOnlineModeActive ? "Success" : "Neutral";
         }
         finally
         {
@@ -328,10 +420,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
     public async Task ConsumePendingHandoffIfAnyAsync()
     {
         string? pending = _aiService.PendingHandoffInput;
-        if (string.IsNullOrWhiteSpace(pending))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(pending)) return;
 
         _aiService.PendingHandoffInput = null;
         InputText = pending;
@@ -340,19 +429,12 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
     partial void OnPreferOfflineModeChanged(bool value)
     {
-        if (_suppressOfflineToggle)
-        {
-            return;
-        }
-
+        if (_suppressOfflineToggle) return;
         _aiService.PreferOfflineAiParser = value;
         RefreshModeStatus();
     }
 
-    public void ApplyExamplePrompt(string prompt)
-    {
-        InputText = prompt;
-    }
+    public void ApplyExamplePrompt(string prompt) => InputText = prompt;
 
     [RelayCommand]
     public async Task ParseInputAsync()
@@ -360,12 +442,13 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         string text = InputText?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(text))
         {
-            MainWindow.ShowGlobalBanner("请先输入自然语言指令，或点击「语音输入」说话。", title: "提示");
+            MainWindow.ShowGlobalBanner("请先输入自然语言指令，或点击语音输入。", title: "提示");
             return;
         }
 
         IsBusy = true;
-        BusyStatusText = _aiService.IsOnlineModeActive ? "正在调用在线模型解析指令..." : "正在使用离线规则解析指令...";
+        HasVoiceRetryAvailable = false;
+        BusyStatusText = _aiService.IsOnlineModeActive ? "正在解析指令…" : "正在使用离线规则解析…";
 
         try
         {
@@ -373,6 +456,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
 
             var queryOps = plan.Operations.Where(o => o.Kind == AiOperationKind.QueryTasks).ToList();
             var writeOps = plan.Operations.Where(o => o.IsWriteOperation).ToList();
+            _lastQueryOps = queryOps;
 
             var allMatches = new List<AiQueryMatch>();
             string queryHeader = "查询结果";
@@ -389,10 +473,26 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 }
             }
 
+            string modeLabel = plan.UsedOfflineFallback ? "离线" : (plan.ModelUsed ?? _aiService.GetActiveModeSummary());
+            var turn = new AiConversationTurn(
+                Id: Guid.NewGuid().ToString("N"),
+                AtMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                UserInput: text,
+                AssistantReply: string.IsNullOrWhiteSpace(plan.AssistantReply)
+                    ? (writeOps.Count > 0 ? $"已识别 {writeOps.Count} 项操作，请确认执行。" : $"找到 {allMatches.Count} 条待办。")
+                    : plan.AssistantReply,
+                ModeLabel: modeLabel,
+                UsedOfflineFallback: plan.UsedOfflineFallback,
+                FallbackReason: plan.FallbackReason,
+                Outcomes: []);
+            _currentTurn = turn;
+            _conversationStore.AddOrUpdateTurn(turn);
+
             _diagnostics.RunOnUi(() =>
             {
-                AssistantReply = plan.AssistantReply;
-                HasAssistantReply = !string.IsNullOrWhiteSpace(plan.AssistantReply);
+                InputText = string.Empty;
+                AssistantReply = turn.AssistantReply;
+                HasAssistantReply = !string.IsNullOrWhiteSpace(turn.AssistantReply);
 
                 FallbackNotice = plan.FallbackReason ?? string.Empty;
                 HasFallbackNotice = plan.UsedOfflineFallback && !string.IsNullOrWhiteSpace(plan.FallbackReason);
@@ -411,17 +511,20 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 {
                     QueryMatches.Add(new AiQueryMatchDisplayItem(m));
                 }
+
                 QueryCardHeader = $"{queryHeader}（共 {QueryMatches.Count} 条）";
                 HasQueryResults = queryOps.Count > 0;
                 HasEmptyQueryResult = queryOps.Count > 0 && QueryMatches.Count == 0;
 
+                ReloadHistoryFromStore();
                 RefreshModeStatus();
             });
         }
         catch (Exception ex)
         {
+            UserFacingErrorInfo err = UserFacingError.From(ex, "解析指令");
             _diagnostics.RunOnUi(() =>
-                MainWindow.ShowGlobalBanner(ex.Message, title: "解析失败", severity: InfoBarSeverity.Error));
+                MainWindow.ShowErrorBanner(err.FriendlyMessage, title: "解析失败", technicalDetails: err.TechnicalDetails));
         }
         finally
         {
@@ -430,6 +533,41 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 IsBusy = false;
                 BusyStatusText = string.Empty;
             });
+        }
+    }
+
+    /// <summary>
+    /// N-42: Re-runs the most recent query operations after editing/deleting a query match row.
+    /// </summary>
+    public async Task RefreshLastQueryAsync()
+    {
+        if (_lastQueryOps.Count == 0) return;
+
+        try
+        {
+            var allMatches = new List<AiQueryMatch>();
+            foreach (AiOperation qOp in _lastQueryOps)
+            {
+                IReadOnlyList<AiQueryMatch> matches = await _aiService.ExecuteQueryAsync(qOp).ConfigureAwait(false);
+                allMatches.AddRange(matches);
+            }
+
+            _diagnostics.RunOnUi(() =>
+            {
+                QueryMatches.Clear();
+                foreach (AiQueryMatch m in allMatches)
+                {
+                    QueryMatches.Add(new AiQueryMatchDisplayItem(m));
+                }
+
+                string headerBase = _lastQueryOps.Count == 1 ? _lastQueryOps[0].Summary : "查询结果";
+                QueryCardHeader = $"{headerBase}（共 {QueryMatches.Count} 条）";
+                HasEmptyQueryResult = QueryMatches.Count == 0;
+            });
+        }
+        catch
+        {
+            // Non-fatal refresh error.
         }
     }
 
@@ -460,15 +598,13 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         ConfirmExecuteButtonText = $"确认执行 ({selected})";
         ToggleSelectAllText = total > 0 && selected == total ? "取消全选" : "全选";
         CanExecuteSelected = !IsBusy && selected > 0;
+        UpdateEmptyHeroVisibility();
     }
 
     [RelayCommand]
     public void ToggleSelectAll()
     {
-        if (PendingWriteOperations.Count == 0)
-        {
-            return;
-        }
+        if (PendingWriteOperations.Count == 0) return;
 
         bool selectAll = PendingWriteOperations.Any(i => !i.IsSelected);
         foreach (AiOperationPreviewItem item in PendingWriteOperations)
@@ -495,51 +631,101 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         }
 
         IsBusy = true;
-        BusyStatusText = "正在执行已确认的操作...";
+        BusyStatusText = "正在执行已确认的操作…";
         try
         {
+            // Capture tags before delete operations so undo can restore them too.
+            var deletedTagSnapshots = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (AiOperation op in selected.Where(o => o.Kind == AiOperationKind.DeleteTask && !string.IsNullOrWhiteSpace(o.TaskId)))
+            {
+                IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(op.TaskId!).ConfigureAwait(false);
+                deletedTagSnapshots[op.TaskId!] = tags.Select(t => t.Id).ToList();
+            }
+
             AiExecutionSummary summary = await _aiService.ExecuteOperationsAsync(selected).ConfigureAwait(false);
-            string detailText = string.Join("；", summary.Items.Select(r =>
-                $"{(r.Success ? "✓" : "✗")} {r.Message}"));
+
+            // Persist outcomes into the active conversation turn (F-28)
+            if (_currentTurn is not null)
+            {
+                List<AiTurnOutcomeItem> updatedOutcomes = _currentTurn.Outcomes.ToList();
+                updatedOutcomes.AddRange(summary.Items.Select(r =>
+                    new AiTurnOutcomeItem(r.Operation.Summary, r.Operation.Kind.ToDisplayBadge(), r.Success, r.Message)));
+                _currentTurn = _currentTurn with { Outcomes = updatedOutcomes };
+                _conversationStore.AddOrUpdateTurn(_currentTurn);
+            }
+
+            var resultByOp = summary.Items.ToDictionary(i => i.Operation);
 
             _diagnostics.RunOnUi(() =>
             {
-                // S-30: Remove ONLY items that were BOTH checked AND succeeded (preserve unchecked & failed items).
-                var succeededOps = new HashSet<AiOperation>(
-                    summary.Items.Where(i => i.Success).Select(i => i.Operation));
-
+                // U-11 / N-31: Mark per-item badges directly on cards; remove succeeded items, keep failed items with inline error reason.
                 for (int i = PendingWriteOperations.Count - 1; i >= 0; i--)
                 {
                     AiOperationPreviewItem preview = PendingWriteOperations[i];
-                    if (preview.IsSelected && succeededOps.Contains(preview.Operation))
+                    if (preview.IsSelected && resultByOp.TryGetValue(preview.Operation, out AiExecutionItemResult? itemRes))
                     {
-                        preview.PropertyChanged -= OnPreviewItemPropertyChanged;
-                        PendingWriteOperations.RemoveAt(i);
+                        preview.MarkOutcome(itemRes.Success, itemRes.Message);
+                        if (itemRes.Success)
+                        {
+                            preview.PropertyChanged -= OnPreviewItemPropertyChanged;
+                            PendingWriteOperations.RemoveAt(i);
+                        }
                     }
                 }
 
                 UpdateWriteSelectionSummary();
+                ReloadHistoryFromStore();
 
-                if (summary.AllSucceeded)
+                // Wire UndoService for reversible executed operations (create / complete / delete).
+                List<AiExecutionItemResult> undoable = summary.Items
+                    .Where(r => r.Success &&
+                                (r.Operation.Kind == AiOperationKind.CreateTask && !string.IsNullOrWhiteSpace(r.AffectedTaskId)
+                                 || r.Operation.Kind == AiOperationKind.CompleteOccurrence && !string.IsNullOrWhiteSpace(r.AffectedOccurrenceId)
+                                 || r.Operation.Kind == AiOperationKind.DeleteTask && !string.IsNullOrWhiteSpace(r.AffectedTaskId)))
+                    .ToList();
+
+                if (summary.AllSucceeded && undoable.Count > 0)
                 {
-                    MainWindow.ShowGlobalBanner(
-                        detailText,
-                        title: $"执行完成（成功 {summary.SuccessCount} 项）",
-                        severity: InfoBarSeverity.Success);
+                    MainWindow.ShowUndoBanner(
+                        $"已执行 {summary.SuccessCount} 项操作",
+                        async () =>
+                        {
+                            foreach (AiExecutionItemResult r in undoable)
+                            {
+                                if (r.Operation.Kind == AiOperationKind.CreateTask && r.AffectedTaskId is not null)
+                                {
+                                    await _repository.SoftDeleteTaskAsync(r.AffectedTaskId).ConfigureAwait(false);
+                                }
+                                else if (r.Operation.Kind == AiOperationKind.CompleteOccurrence && r.AffectedOccurrenceId is not null)
+                                {
+                                    await _repository.ReopenOccurrenceAsync(r.AffectedOccurrenceId, isUndo: true).ConfigureAwait(false);
+                                }
+                                else if (r.Operation.Kind == AiOperationKind.DeleteTask && r.AffectedTaskId is not null)
+                                {
+                                    List<string> tagIds = deletedTagSnapshots.TryGetValue(r.AffectedTaskId, out List<string>? saved) ? saved : [];
+                                    await _repository.RestoreDeletedTaskAsync(r.AffectedTaskId, tagIds).ConfigureAwait(false);
+                                }
+                            }
+                        });
+                }
+                else if (summary.AllSucceeded)
+                {
+                    MainWindow.ShowGlobalBanner($"执行完成（成功 {summary.SuccessCount} 项）", severity: InfoBarSeverity.Success);
                 }
                 else
                 {
                     MainWindow.ShowGlobalBanner(
-                        detailText,
-                        title: $"部分执行失败（成功 {summary.SuccessCount} 项，失败 {summary.FailureCount} 项）",
-                        severity: InfoBarSeverity.Error);
+                        $"成功 {summary.SuccessCount} 项，失败 {summary.FailureCount} 项，请在下方卡片查看失败原因。",
+                        title: "部分操作未能执行",
+                        severity: InfoBarSeverity.Warning);
                 }
             });
         }
         catch (Exception ex)
         {
+            UserFacingErrorInfo err = UserFacingError.From(ex, "执行操作");
             _diagnostics.RunOnUi(() =>
-                MainWindow.ShowGlobalBanner(ex.Message, title: "执行异常", severity: InfoBarSeverity.Error));
+                MainWindow.ShowErrorBanner(err.FriendlyMessage, title: "执行异常", technicalDetails: err.TechnicalDetails));
         }
         finally
         {
@@ -557,12 +743,22 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         ClearWriteItemsInternal();
         UpdateWriteSelectionSummary();
         QueryMatches.Clear();
+        _lastQueryOps = [];
         HasQueryResults = false;
         HasEmptyQueryResult = false;
         AssistantReply = string.Empty;
         HasAssistantReply = false;
         FallbackNotice = string.Empty;
         HasFallbackNotice = false;
+        UpdateEmptyHeroVisibility();
+    }
+
+    public void ClearAllHistory()
+    {
+        _conversationStore.ClearTurns();
+        _currentTurn = null;
+        ClearPreview();
+        ReloadHistoryFromStore();
     }
 
     public async Task TranscribeAndParseAudioAsync(byte[] wavBytes)
@@ -575,7 +771,8 @@ public sealed partial class AiAssistantViewModel : ObservableObject
         }
 
         IsBusy = true;
-        BusyStatusText = "正在进行语音转文字...";
+        HasVoiceRetryAvailable = false;
+        BusyStatusText = "正在进行语音转文字…";
 
         try
         {
@@ -586,6 +783,7 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 setInputTextOnUi: text =>
                 {
                     _diagnostics.AssertUiThread();
+                    _conversationStore.ClearRetainedAudio();
                     InputText = text;
                 },
                 parseInputOnUiAsync: async () =>
@@ -594,13 +792,24 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                     await ParseInputAsync();
                 },
                 showWarningOnUi: (title, msg) =>
-                    MainWindow.ShowGlobalBanner(msg, title: title, severity: InfoBarSeverity.Warning))
+                {
+                    _conversationStore.RetainFailedAudio(wavBytes);
+                    VoiceErrorHint = msg;
+                    HasVoiceRetryAvailable = true;
+                })
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            // F-28: Retain WAV for 60 seconds in memory so user can click "重试识别" without re-recording!
+            _conversationStore.RetainFailedAudio(wavBytes);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "语音识别");
             _diagnostics.RunOnUi(() =>
-                MainWindow.ShowGlobalBanner(ex.Message, title: "语音识别失败", severity: InfoBarSeverity.Error));
+            {
+                VoiceErrorHint = err.FriendlyMessage;
+                HasVoiceRetryAvailable = true;
+                MainWindow.ShowErrorBanner(err.FriendlyMessage, title: "语音识别失败", technicalDetails: err.TechnicalDetails);
+            });
         }
         finally
         {
@@ -611,6 +820,26 @@ public sealed partial class AiAssistantViewModel : ObservableObject
                 BusyStatusText = string.Empty;
             });
         }
+    }
+
+    public async Task RetryRetainedAudioAsync()
+    {
+        byte[]? wav = _conversationStore.TryGetRetainedAudio();
+        if (wav is null)
+        {
+            HasVoiceRetryAvailable = false;
+            MainWindow.ShowGlobalBanner("保留的录音已超过 60 秒有效期，请重新录音。", severity: InfoBarSeverity.Warning);
+            return;
+        }
+
+        await TranscribeAndParseAudioAsync(wav);
+    }
+
+    public void DismissVoiceRetry()
+    {
+        _conversationStore.ClearRetainedAudio();
+        HasVoiceRetryAvailable = false;
+        VoiceErrorHint = string.Empty;
     }
 
     public void SetRecordingState(bool recording)

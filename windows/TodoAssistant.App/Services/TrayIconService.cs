@@ -21,8 +21,10 @@ public sealed class TrayIconService : IDisposable
     private readonly DiagnosticsState _diagnostics;
 
     private TaskbarIcon? _taskbarIcon;
+    private MenuFlyoutItem? _quickAddMenuItem;
     private MenuFlyoutSubItem? _timersSubMenu;
     private ToggleMenuFlyoutItem? _quietHoursMenuItem;
+    private string? _activeHotkeyHint;
     private Timer? _retryTimer;
     private int _retryAttempt;
 
@@ -97,6 +99,7 @@ public sealed class TrayIconService : IDisposable
             finally
             {
                 _taskbarIcon = null;
+                _quickAddMenuItem = null;
                 _timersSubMenu = null;
                 _quietHoursMenuItem = null;
             }
@@ -226,6 +229,33 @@ public sealed class TrayIconService : IDisposable
         });
     }
 
+    public void UpdateHotkeyHint(string? activeHotkeyDisplay)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _diagnostics.RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _activeHotkeyHint = activeHotkeyDisplay;
+            if (_quickAddMenuItem is not null)
+            {
+                _quickAddMenuItem.Text = FormatQuickAddMenuText(_activeHotkeyHint);
+            }
+        });
+    }
+
+    private static string FormatQuickAddMenuText(string? hotkeyDisplay) =>
+        string.IsNullOrWhiteSpace(hotkeyDisplay)
+            ? "速记"
+            : $"速记（{hotkeyDisplay}）";
+
     public void UpdateAttentionCounts(int needsAttentionCount, int activeTimerCount)
     {
         if (_disposed)
@@ -289,11 +319,12 @@ public sealed class TrayIconService : IDisposable
                 Text = "打开待办助手",
                 Command = openCommand
             });
-            menu.Items.Add(new MenuFlyoutItem
+            var quickAddMenuItem = new MenuFlyoutItem
             {
-                Text = "快速添加 (Alt+Shift+Space)",
+                Text = FormatQuickAddMenuText(_activeHotkeyHint),
                 Command = quickAddCommand
-            });
+            };
+            menu.Items.Add(quickAddMenuItem);
             menu.Items.Add(timersSubMenu);
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(quietHoursItem);
@@ -329,6 +360,7 @@ public sealed class TrayIconService : IDisposable
 
             tray.ForceCreate(enablesEfficiencyMode: false);
 
+            _quickAddMenuItem = quickAddMenuItem;
             _timersSubMenu = timersSubMenu;
             _quietHoursMenuItem = quietHoursItem;
             _taskbarIcon = tray;
@@ -433,6 +465,7 @@ public sealed class TrayIconService : IDisposable
         finally
         {
             _taskbarIcon = null;
+            _quickAddMenuItem = null;
             _timersSubMenu = null;
             _quietHoursMenuItem = null;
         }

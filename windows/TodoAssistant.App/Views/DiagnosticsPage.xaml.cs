@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Controls;
 using TodoAssistant.App.ViewModels;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Views;
 
@@ -74,7 +75,7 @@ public sealed partial class DiagnosticsPage : Page, IRefreshablePage
     public static string FormatElapsedMs(long elapsedMs) => $"{elapsedMs} ms";
 
     public static string FormatTime(long unixMs) =>
-        DateTimeOffset.FromUnixTimeMilliseconds(unixMs).ToLocalTime().ToString("HH:mm:ss");
+        RelativeTimeFormatter.FormatDiagnosticLogTime(unixMs);
 
     public static string FormatMeta(string? reminderId, string? details)
     {

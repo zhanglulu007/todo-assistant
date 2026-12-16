@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.Views;
@@ -11,6 +12,7 @@ using TodoAssistant.Core.Diagnostics;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
 
@@ -47,7 +49,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public DiagnosticsState Diagnostics { get; }
     public ObservableCollection<PairedDeviceDisplayItem> PairedDevices { get; } = [];
 
-    // Theme mode ("system" | "light" | "dark")
+    // General
     [ObservableProperty]
     public partial string ThemeMode { get; set; }
 
@@ -61,13 +63,41 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial string AutostartCommandPreview { get; set; }
 
     [ObservableProperty]
+    public partial int CloseWindowBehaviorIndex { get; set; } // 0=tray, 1=exit
+
+    [ObservableProperty]
     public partial bool QuickAddHotkeyEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial string QuickAddHotkeySpec { get; set; }
 
     [ObservableProperty]
     public partial string HotkeyStatusText { get; set; }
 
     [ObservableProperty]
+    public partial bool ExperimentalDetailPane { get; set; }
+
+    // Reminders & Defaults (F-30 / N-02)
+    [ObservableProperty]
     public partial int DefaultAckModeIndex { get; set; } // 0=notify, 1=confirm, 2=alarm
+
+    [ObservableProperty]
+    public partial int TimerDefaultAckModeIndex { get; set; } // 0=notify, 1=confirm, 2=alarm
+
+    [ObservableProperty]
+    public partial int QuickAddDefaultPresetIndex { get; set; } // 0=1h, 1=tonight, 2=tomorrow, 3=weekend, 4=inbox
+
+    [ObservableProperty]
+    public partial bool DefaultLead3Days { get; set; }
+
+    [ObservableProperty]
+    public partial bool DefaultLead1Day { get; set; }
+
+    [ObservableProperty]
+    public partial bool DefaultLead2Hours { get; set; }
+
+    [ObservableProperty]
+    public partial bool DefaultLead30Min { get; set; }
 
     [ObservableProperty]
     public partial double DefaultNagIntervalMinutes { get; set; }
@@ -82,9 +112,6 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial bool QuietHoursEnabled { get; set; }
 
     [ObservableProperty]
-    public partial double QuietHoursDependentOpacity { get; set; }
-
-    [ObservableProperty]
     public partial TimeSpan QuietHoursStartTime { get; set; }
 
     [ObservableProperty]
@@ -97,14 +124,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial bool MissedSummaryEnabled { get; set; }
 
     [ObservableProperty]
-    public partial double MissedSummaryDependentOpacity { get; set; }
-
-    [ObservableProperty]
     public partial TimeSpan MissedSummaryTime { get; set; }
 
     [ObservableProperty]
     public partial string QuietHoursWindowSummary { get; set; }
 
+    // Sync
     [ObservableProperty]
     public partial bool HasPairedDevices { get; set; }
 
@@ -114,7 +139,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string EffectivePortSummary { get; set; }
 
-    // AI & Voice settings
+    // AI & Voice
     [ObservableProperty]
     public partial string LlmBaseUrl { get; set; }
 
@@ -122,7 +147,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial string LlmModel { get; set; }
 
     [ObservableProperty]
-    public partial int LlmModelPresetIndex { get; set; } // 0=deepseek-flash, 1=deepseek-v4-pro, 2=deepseek-chat, 3=custom
+    public partial int LlmModelPresetIndex { get; set; }
 
     [ObservableProperty]
     public partial bool HasLlmApiKey { get; set; }
@@ -134,7 +159,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial string LlmApiKeyBadgeTone { get; set; }
 
     [ObservableProperty]
-    public partial int AsrProviderIndex { get; set; } // 0=deepseek, 1=openai_compatible, 2=none
+    public partial int AsrProviderIndex { get; set; }
 
     [ObservableProperty]
     public partial bool IsOpenAiAsrSelected { get; set; }
@@ -168,7 +193,6 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public int SyncPort => _settings.SyncPort;
     public int UdpDiscoveryPort => _settings.UdpDiscoveryPort;
-    public string HotkeyDisplayText => _hotkeyService.ShortcutDisplayText;
 
     public SettingsViewModel(
         AutostartService autostart,
@@ -197,10 +221,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         ThemeMode = "system";
         AutostartCommandPreview = string.Empty;
+        QuickAddHotkeySpec = HotkeySpec.Default.ToCanonicalString();
         HotkeyStatusText = hotkeyService.StatusText;
         QuietHoursWindowSummary = string.Empty;
-        QuietHoursDependentOpacity = 0.45;
-        MissedSummaryDependentOpacity = 1.0;
         HasNoPairedDevices = true;
         EffectivePortSummary = string.Empty;
 
@@ -217,7 +240,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         SyncFromState();
     }
 
-    public void SyncFromState()
+    public void SyncFromState(bool skipTextFields = false)
     {
         _suppressChanges = true;
         try
@@ -230,17 +253,35 @@ public sealed partial class SettingsViewModel : ObservableObject
                 ? $"已被 Windows 系统禁用（当前注册项：{_autostart.GetCurrentCommand()}）"
                 : (_autostart.GetCurrentCommand() ?? "未注册开机自启项");
 
+            CloseWindowBehaviorIndex = string.Equals(_settings.CloseWindowBehavior, "exit", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             QuickAddHotkeyEnabled = _settings.QuickAddHotkeyEnabled;
+            QuickAddHotkeySpec = _settings.QuickAddHotkey;
             HotkeyStatusText = _hotkeyService.StatusText;
+            ExperimentalDetailPane = _settings.ExperimentalDetailPane;
 
-            DefaultAckModeIndex = EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode) switch
+            DefaultAckModeIndex = AckModeToIndex(EnumWireExtensions.ParseAckMode(_settings.DefaultAckMode));
+            TimerDefaultAckModeIndex = AckModeToIndex(EnumWireExtensions.ParseAckMode(_settings.TimerDefaultAckMode));
+            QuickAddDefaultPresetIndex = (_settings.QuickAddDefaultPreset?.Trim().ToLowerInvariant()) switch
             {
-                AckMode.Confirm => 1,
-                AckMode.Alarm => 2,
+                DefaultScheduleCalculator.PresetTonight => 1,
+                DefaultScheduleCalculator.PresetTomorrow => 2,
+                DefaultScheduleCalculator.PresetWeekend => 3,
+                DefaultScheduleCalculator.PresetInbox => 4,
                 _ => 0
             };
-            DefaultNagIntervalMinutes = _settings.DefaultNagIntervalMinutes;
-            DefaultNagMaxCount = _settings.DefaultNagMaxCount;
+
+            HashSet<int> leads = _settings.GetDefaultLeadReminders().ToHashSet();
+            DefaultLead3Days = leads.Contains(4320);
+            DefaultLead1Day = leads.Contains(1440);
+            DefaultLead2Hours = leads.Contains(120);
+            DefaultLead30Min = leads.Contains(30);
+
+            if (!skipTextFields)
+            {
+                DefaultNagIntervalMinutes = _settings.DefaultNagIntervalMinutes;
+                DefaultNagMaxCount = _settings.DefaultNagMaxCount;
+            }
+
             DefaultCalendarModeIndex = EnumWireExtensions.ParseCalendarMode(_settings.DefaultCalendarMode) switch
             {
                 CalendarMode.Off => 0,
@@ -249,28 +290,31 @@ public sealed partial class SettingsViewModel : ObservableObject
             };
 
             QuietHoursEnabled = _settings.QuietHoursEnabled;
-            QuietHoursDependentOpacity = QuietHoursEnabled ? 1.0 : 0.45;
             QuietHoursStartTime = MinutesToTimeSpan(_settings.QuietHoursStartMinutes);
             QuietHoursEndTime = MinutesToTimeSpan(_settings.QuietHoursEndMinutes);
             QuietHoursAllowAlarmBypass = _settings.QuietHoursAllowAlarmBypass;
 
             MissedSummaryEnabled = _settings.MissedSummaryEnabled;
-            MissedSummaryDependentOpacity = MissedSummaryEnabled ? 1.0 : 0.45;
             MissedSummaryTime = MinutesToTimeSpan(_settings.MissedSummaryTimeMinutes);
             UpdateQuietHoursWindowSummary();
 
             int effectiveTcp = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
             EffectivePortSummary = $"TCP {effectiveTcp} · UDP {_settings.UdpDiscoveryPort}";
 
-            LlmBaseUrl = string.IsNullOrWhiteSpace(_settings.LlmBaseUrl) ? "https://api.deepseek.com" : _settings.LlmBaseUrl;
-            LlmModel = string.IsNullOrWhiteSpace(_settings.LlmModel) ? "deepseek-flash" : _settings.LlmModel;
-            LlmModelPresetIndex = LlmModel switch
+            if (!skipTextFields)
             {
-                "deepseek-flash" => 0,
-                "deepseek-v4-pro" => 1,
-                "deepseek-chat" => 2,
-                _ => 3
-            };
+                LlmBaseUrl = string.IsNullOrWhiteSpace(_settings.LlmBaseUrl) ? "https://api.deepseek.com" : _settings.LlmBaseUrl;
+                LlmModel = string.IsNullOrWhiteSpace(_settings.LlmModel) ? "deepseek-flash" : _settings.LlmModel;
+                LlmModelPresetIndex = LlmModel switch
+                {
+                    "deepseek-flash" => 0,
+                    "deepseek-v4-pro" => 1,
+                    "deepseek-chat" => 2,
+                    _ => 3
+                };
+                AsrBaseUrl = _settings.AsrBaseUrl ?? string.Empty;
+                AsrModel = _settings.AsrModel ?? string.Empty;
+            }
 
             AsrProvider provider = AiEnumExtensions.ParseAsrProvider(_settings.AsrProvider);
             AsrProviderIndex = provider switch
@@ -280,8 +324,6 @@ public sealed partial class SettingsViewModel : ObservableObject
                 _ => 2
             };
             IsOpenAiAsrSelected = provider == AsrProvider.OpenAiCompatible;
-            AsrBaseUrl = _settings.AsrBaseUrl ?? string.Empty;
-            AsrModel = _settings.AsrModel ?? string.Empty;
             PreferOfflineAiParser = _settings.PreferOfflineAiParser;
 
             RefreshSecretBadges();
@@ -321,6 +363,42 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowStatus($"外观主题已切换为「{label}」。", InfoBarSeverity.Success);
     }
 
+    public bool UpdateGlobalHotkey(HotkeySpec spec)
+    {
+        (bool ok, string message) = _hotkeyService.TryUpdateSpec(spec);
+        HotkeyStatusText = _hotkeyService.StatusText;
+        if (ok)
+        {
+            _settings.QuickAddHotkey = spec.ToCanonicalString();
+            QuickAddHotkeySpec = _settings.QuickAddHotkey;
+            _settingsStore.Save(_settings);
+            NotifyHotkeyHintUpdated();
+            ShowStatus(message, InfoBarSeverity.Success);
+        }
+        else
+        {
+            QuickAddHotkeySpec = _settings.QuickAddHotkey;
+            ShowStatus(message, InfoBarSeverity.Warning, title: "快捷键冲突");
+        }
+
+        return ok;
+    }
+
+    private void NotifyHotkeyHintUpdated()
+    {
+        string? hint = _hotkeyService.ActiveHintOrNull;
+        App.MainWindowInstance?.UpdateHotkeyHint(hint);
+        try
+        {
+            TrayIconService tray = App.Services.GetRequiredService<TrayIconService>();
+            tray.UpdateHotkeyHint(hint);
+        }
+        catch
+        {
+            // Ignore when tray service is inactive (--no-tray).
+        }
+    }
+
     public async Task LoadPairedDevicesAsync()
     {
         try
@@ -331,10 +409,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Diagnostics.RunOnUi(() =>
             {
                 PairedDevices.Clear();
-                foreach (PairedDeviceDisplayItem item in items)
-                {
-                    PairedDevices.Add(item);
-                }
+                foreach (PairedDeviceDisplayItem item in items) PairedDevices.Add(item);
 
                 HasPairedDevices = PairedDevices.Count > 0;
                 HasNoPairedDevices = PairedDevices.Count == 0;
@@ -346,20 +421,16 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ShowStatus($"加载已配对设备失败：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "加载已配对设备");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
         }
     }
 
     public PairingSession CreatePairingSession()
     {
         Diagnostics.RefreshLanAddresses();
-        List<string> hosts = NetworkInfoHelper.GetActiveIpv4Addresses()
-            .Select(a => a.IpAddress)
-            .ToList();
-        if (hosts.Count == 0)
-        {
-            hosts.Add("127.0.0.1");
-        }
+        List<string> hosts = NetworkInfoHelper.GetActiveIpv4Addresses().Select(a => a.IpAddress).ToList();
+        if (hosts.Count == 0) hosts.Add("127.0.0.1");
 
         int port = Diagnostics.BoundPort > 0 ? Diagnostics.BoundPort : _settings.SyncPort;
         return _pairingManager.CreateSession(_settings.DeviceId, _settings.DeviceName, hosts, port);
@@ -400,9 +471,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ShowStatus($"移除配对设备失败：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "移除配对设备");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
         }
     }
+
+    // =========================================================================
+    // Property Change Handlers
+    // =========================================================================
 
     partial void OnStartWithWindowsChanged(bool value)
     {
@@ -418,22 +494,21 @@ public sealed partial class SettingsViewModel : ObservableObject
             ShowStatus(value
                 ? "已开启开机自启动（登录后将静默常驻系统托盘）。"
                 : "已关闭开机自启动。", InfoBarSeverity.Success);
-
-            _ = Task.Run(async () =>
-            {
-                SpikeEventRecord rec = await _database.InsertSpikeEventAsync(
-                    category: "settings",
-                    action: value ? "autostart_enabled" : "autostart_disabled",
-                    summary: value ? "已启用开机自启动" : "已禁用开机自启动",
-                    details: AutostartCommandPreview);
-                Diagnostics.AddSpikeEvent(rec);
-            });
         }
         catch (Exception ex)
         {
-            ShowStatus($"更新开机自启动失败：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "更新开机自启动");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
             SyncFromState();
         }
+    }
+
+    partial void OnCloseWindowBehaviorIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        _settings.CloseWindowBehavior = value == 1 ? "exit" : "tray";
+        _settingsStore.Save(_settings);
+        ShowStatus(value == 1 ? "点击关闭按钮时将直接退出应用。" : "点击关闭按钮时将最小化到系统托盘。");
     }
 
     partial void OnQuickAddHotkeyEnabledChanged(bool value)
@@ -445,23 +520,70 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         bool ok = _hotkeyService.SetEnabled(value);
         HotkeyStatusText = _hotkeyService.StatusText;
+        NotifyHotkeyHintUpdated();
         ShowStatus(value
-            ? (ok ? $"已开启全局快捷键 {_hotkeyService.ShortcutDisplayText}。" : _hotkeyService.StatusText)
-            : "已关闭全局快速记录快捷键。");
+            ? (ok ? $"已开启全局速记快捷键 {_hotkeyService.ShortcutDisplayText}。" : _hotkeyService.StatusText)
+            : "已关闭全局速记快捷键。");
+    }
+
+    partial void OnExperimentalDetailPaneChanged(bool value)
+    {
+        if (_suppressChanges) return;
+        _settings.ExperimentalDetailPane = value;
+        _settingsStore.Save(_settings);
+        ShowStatus(value ? "已启用宽窗右侧详情面板。" : "已切换为弹窗查看任务详情。");
     }
 
     partial void OnDefaultAckModeIndexChanged(int value)
     {
         if (_suppressChanges) return;
-        AckMode mode = value switch
-        {
-            1 => AckMode.Confirm,
-            2 => AckMode.Alarm,
-            _ => AckMode.Notify
-        };
+        AckMode mode = IndexToAckMode(value);
         _settings.DefaultAckMode = mode.ToWireString();
         _settingsStore.Save(_settings);
-        ShowStatus($"已保存默认提醒方式：{mode.ToDisplayName()}。");
+        ShowStatus($"已保存默认提醒强度：{mode.ToDisplayName()}。");
+    }
+
+    partial void OnTimerDefaultAckModeIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        AckMode mode = IndexToAckMode(value);
+        _settings.TimerDefaultAckMode = mode.ToWireString();
+        _settingsStore.Save(_settings);
+        ShowStatus($"已保存倒计时默认提醒强度：{mode.ToDisplayName()}。");
+    }
+
+    partial void OnQuickAddDefaultPresetIndexChanged(int value)
+    {
+        if (_suppressChanges) return;
+        string key = value switch
+        {
+            1 => DefaultScheduleCalculator.PresetTonight,
+            2 => DefaultScheduleCalculator.PresetTomorrow,
+            3 => DefaultScheduleCalculator.PresetWeekend,
+            4 => DefaultScheduleCalculator.PresetInbox,
+            _ => DefaultScheduleCalculator.PresetOneHour
+        };
+        _settings.QuickAddDefaultPreset = key;
+        _settingsStore.Save(_settings);
+        ShowStatus("已保存速记默认提醒时间选项。");
+    }
+
+    partial void OnDefaultLead3DaysChanged(bool value) => SaveDefaultLeadsIfNotSuppressed();
+    partial void OnDefaultLead1DayChanged(bool value) => SaveDefaultLeadsIfNotSuppressed();
+    partial void OnDefaultLead2HoursChanged(bool value) => SaveDefaultLeadsIfNotSuppressed();
+    partial void OnDefaultLead30MinChanged(bool value) => SaveDefaultLeadsIfNotSuppressed();
+
+    private void SaveDefaultLeadsIfNotSuppressed()
+    {
+        if (_suppressChanges) return;
+        var list = new List<int>();
+        if (DefaultLead3Days) list.Add(4320);
+        if (DefaultLead1Day) list.Add(1440);
+        if (DefaultLead2Hours) list.Add(120);
+        if (DefaultLead30Min) list.Add(30);
+        _settings.SetDefaultLeadReminders(list);
+        _settingsStore.Save(_settings);
+        ShowStatus("已保存截止日默认提前提醒节点。");
     }
 
     [RelayCommand]
@@ -473,13 +595,25 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ShowStatus($"无法打开系统启动应用设置：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "打开系统启动设置");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
         }
     }
 
-    /// <summary>
-    /// N-35 / I-22: Coalesces rapid NumberBox &amp; TimePicker edits into a single settings.json write (600ms debounce).
-    /// </summary>
+    [RelayCommand]
+    private void OpenWindowsNotificationSettings()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            UserFacingErrorInfo err = UserFacingError.From(ex, "打开系统通知设置");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
+        }
+    }
+
     private void ScheduleDebouncedSave(string statusMessage, bool refreshDigest = false)
     {
         lock (_debounceLock)
@@ -499,10 +633,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         bool refreshDigest;
         lock (_debounceLock)
         {
-            if (!_hasPendingDebouncedSave)
-            {
-                return;
-            }
+            if (!_hasPendingDebouncedSave) return;
 
             _hasPendingDebouncedSave = false;
             message = _pendingDebounceMessage;
@@ -524,10 +655,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    private void OnDebouncedSaveElapsed(object? state)
-    {
+    private void OnDebouncedSaveElapsed(object? state) =>
         Diagnostics.RunOnUi(FlushPendingDebouncedSave);
-    }
 
     partial void OnDefaultNagIntervalMinutesChanged(double value)
     {
@@ -535,7 +664,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         int minutes = Math.Clamp((int)Math.Round(value), 1, 240);
         if (_settings.DefaultNagIntervalMinutes == minutes) return;
         _settings.DefaultNagIntervalMinutes = minutes;
-        ScheduleDebouncedSave($"已保存默认重复提醒间隔：{minutes} 分钟。");
+        ScheduleDebouncedSave($"已保存默认重复催办间隔：{minutes} 分钟。");
     }
 
     partial void OnDefaultNagMaxCountChanged(double value)
@@ -560,12 +689,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         };
         _settings.DefaultCalendarMode = mode.ToWireString();
         _settingsStore.Save(_settings);
-        ShowStatus($"已保存默认日历同步模式：{mode.ToDisplayName()}。");
+        ShowStatus($"已保存手机日历默认同步模式：{mode.ToDisplayName()}。");
     }
 
     partial void OnQuietHoursEnabledChanged(bool value)
     {
-        QuietHoursDependentOpacity = value ? 1.0 : 0.45;
         if (_suppressChanges) return;
         _settings.QuietHoursEnabled = value;
         _settingsStore.Save(_settings);
@@ -603,12 +731,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         UpdateQuietHoursWindowSummary();
         ShowStatus(value
             ? "已允许强提醒穿透夜间静默时段。"
-            : "夜间静默时段内将静默包括强提醒在内的所有通知。");
+            : "夜间静默时段内将静默所有通知。");
     }
 
     partial void OnMissedSummaryEnabledChanged(bool value)
     {
-        MissedSummaryDependentOpacity = value ? 1.0 : 0.45;
         if (_suppressChanges) return;
         _settings.MissedSummaryEnabled = value;
         _settingsStore.Save(_settings);
@@ -674,7 +801,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingsStore.Save(_settings);
         _aiService.NotifyConfigChanged();
         ShowStatus(value
-            ? "已切换为默认使用本地离线规则解析。"
+            ? "已切换为仅使用离线解析。"
             : "已切换为优先使用在线模型解析（失败时自动回退离线规则）。");
     }
 
@@ -691,12 +818,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public void SaveAiEndpointSettings(bool showToast = true)
     {
-        string baseUrl = string.IsNullOrWhiteSpace(LlmBaseUrl)
-            ? "https://api.deepseek.com"
-            : LlmBaseUrl.Trim();
-        string model = string.IsNullOrWhiteSpace(LlmModel)
-            ? "deepseek-flash"
-            : LlmModel.Trim();
+        string baseUrl = string.IsNullOrWhiteSpace(LlmBaseUrl) ? "https://api.deepseek.com" : LlmBaseUrl.Trim();
+        string model = string.IsNullOrWhiteSpace(LlmModel) ? "deepseek-flash" : LlmModel.Trim();
         string asrBase = AsrBaseUrl?.Trim() ?? string.Empty;
         string asrModel = AsrModel?.Trim() ?? string.Empty;
 
@@ -733,13 +856,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    public void SaveLlmApiKey(string? rawKey)
+    // 01 §10: Returns bool so UI only clears PasswordBox on actual success.
+    public bool SaveLlmApiKey(string? rawKey)
     {
         string trimmed = rawKey?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed))
         {
             ShowStatus("请输入有效的 API Key 后再点击保存。", InfoBarSeverity.Warning);
-            return;
+            return false;
         }
 
         try
@@ -747,10 +871,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             _aiService.SaveLlmApiKey(trimmed);
             RefreshSecretBadges();
             ShowStatus("已使用本机安全加密保存 API Key，仅限当前电脑读取，绝不参与同步。", InfoBarSeverity.Success);
+            return true;
         }
         catch (Exception ex)
         {
-            ShowStatus($"保存 API Key 失败：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "保存 API Key");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
+            return false;
         }
     }
 
@@ -761,13 +888,13 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowStatus("已清除本机保存的 API Key。");
     }
 
-    public void SaveAsrApiKey(string? rawKey)
+    public bool SaveAsrApiKey(string? rawKey)
     {
         string trimmed = rawKey?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed))
         {
             ShowStatus("请输入有效的语音 API Key 后再点击保存。", InfoBarSeverity.Warning);
-            return;
+            return false;
         }
 
         try
@@ -775,10 +902,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             _aiService.SaveAsrApiKey(trimmed);
             RefreshSecretBadges();
             ShowStatus("已加密保存独立语音 API Key。", InfoBarSeverity.Success);
+            return true;
         }
         catch (Exception ex)
         {
-            ShowStatus($"保存语音 API Key 失败：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "保存语音 API Key");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
+            return false;
         }
     }
 
@@ -795,7 +925,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         SaveAiEndpointSettings(showToast: false);
         IsTestingLlmConnection = true;
-        LlmTestResultText = "正在测试模型接口连通性（不消耗额度）...";
+        LlmTestResultText = "正在测试模型接口连通性（不消耗额度）…";
         HasLlmTestResult = true;
 
         try
@@ -814,11 +944,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            UserFacingErrorInfo err = UserFacingError.From(ex, "测试模型连通性");
             Diagnostics.RunOnUi(() =>
             {
-                LlmTestResultText = $"测试失败：{ex.Message}";
+                LlmTestResultText = err.FriendlyMessage;
                 HasLlmTestResult = true;
-                ShowStatus($"测试失败：{ex.Message}", InfoBarSeverity.Error);
+                MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
             });
         }
         finally
@@ -837,26 +968,24 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void OpenQuickAddTest()
-    {
-        App.ShowQuickAddGlobal();
-    }
+    private void OpenQuickAddTest() => App.ShowQuickAddGlobal();
 
     [RelayCommand]
     private void OpenDataDirectory()
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
+            Directory.CreateDirectory(Program.EffectiveDataDirectory);
             Process.Start(new ProcessStartInfo
             {
-                FileName = AppPaths.DefaultDataDirectory,
+                FileName = Program.EffectiveDataDirectory,
                 UseShellExecute = true
             });
         }
         catch (Exception ex)
         {
-            ShowStatus($"无法打开数据目录：{ex.Message}", InfoBarSeverity.Error);
+            UserFacingErrorInfo err = UserFacingError.From(ex, "打开数据目录");
+            MainWindow.ShowErrorBanner(err.FriendlyMessage, technicalDetails: err.TechnicalDetails);
         }
     }
 
@@ -905,10 +1034,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowStatus(message);
     }
 
-    public void ShowStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Informational, string? title = null)
-    {
+    public void ShowStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Informational, string? title = null) =>
         MainWindow.ShowGlobalBanner(message, title: title, severity: severity);
-    }
 
     private void UpdateQuietHoursWindowSummary()
     {
@@ -929,6 +1056,20 @@ public sealed partial class SettingsViewModel : ObservableObject
             QuietHoursWindowSummary = $"已生效：{start} – {nextDayPrefix}{end}（{bypassText}）";
         }
     }
+
+    private static int AckModeToIndex(AckMode mode) => mode switch
+    {
+        AckMode.Confirm => 1,
+        AckMode.Alarm => 2,
+        _ => 0
+    };
+
+    private static AckMode IndexToAckMode(int idx) => idx switch
+    {
+        1 => AckMode.Confirm,
+        2 => AckMode.Alarm,
+        _ => AckMode.Notify
+    };
 
     private static TimeSpan MinutesToTimeSpan(int minutes)
     {
@@ -958,9 +1099,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             _ => peer.Platform
         };
 
-        string pairedText = $"配对于 {DateTimeOffset.FromUnixTimeMilliseconds(peer.PairedAtMs).ToLocalTime():yyyy-MM-dd HH:mm}";
+        // N-50: Format timestamps through RelativeTimeFormatter.
+        string pairedText = $"配对于 {RelativeTimeFormatter.FormatRelativeDateTime(peer.PairedAtMs)}";
         string lastSyncText = peer.LastSyncAtMs.HasValue
-            ? $"最近同步：{DateTimeOffset.FromUnixTimeMilliseconds(peer.LastSyncAtMs.Value).ToLocalTime():MM-dd HH:mm:ss}"
+            ? $"最近同步：{RelativeTimeFormatter.FormatDiagnosticLogTime(peer.LastSyncAtMs.Value)}"
             : "尚未完成同步";
 
         return new PairedDeviceDisplayItem(

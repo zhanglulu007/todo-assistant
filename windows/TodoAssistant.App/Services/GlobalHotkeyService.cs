@@ -1,21 +1,18 @@
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.Services;
 
 /// <summary>
-/// Registers a global Win32 hotkey (Alt+Shift+Space) via RegisterHotKey + comctl32 window subclassing.
+/// I-24 / F-31: Configurable global Win32 hotkey service via RegisterHotKey + comctl32 subclassing.
 /// Uses a distinct subclass ID (0x5442) so it never collides with PowerMonitorService (0x5441).
 /// </summary>
 public sealed class GlobalHotkeyService : IDisposable
 {
     private const uint WmHotkey = 0x0312;
     private const int HotkeyId = 0x54A1;
-    private const uint ModAlt = 0x0001;
-    private const uint ModShift = 0x0004;
-    private const uint ModNoRepeat = 0x4000;
-    private const uint VkSpace = 0x20;
-    private const nuint SubclassId = 0x5442; // Distinct from PowerMonitorService (0x5441)
+    private const nuint SubclassId = 0x5442;
 
     private readonly ILogger<GlobalHotkeyService> _logger;
 
@@ -23,21 +20,30 @@ public sealed class GlobalHotkeyService : IDisposable
     private SubclassProc? _subclassProc;
     private bool _subclassed;
     private bool _hotkeyRegistered;
+    private bool _enabled;
     private bool _disposed;
+    private HotkeySpec _currentSpec = HotkeySpec.Default;
 
     public event EventHandler? HotkeyPressed;
     public event EventHandler? StatusChanged;
 
-    public string ShortcutDisplayText => "Alt + Shift + Space";
+    public HotkeySpec CurrentSpec => _currentSpec;
+    public string ShortcutDisplayText => _currentSpec.ToDisplayString();
+    public string? ActiveHintOrNull => _hotkeyRegistered ? _currentSpec.ToDisplayString() : null;
     public bool IsRegistered => _hotkeyRegistered;
     public string StatusText { get; private set; } = "未初始化";
+
+    public void MarkIsolatedMode()
+    {
+        UpdateStatus("隔离测试模式（未注册系统全局热键）");
+    }
 
     public GlobalHotkeyService(ILogger<GlobalHotkeyService> logger)
     {
         _logger = logger;
     }
 
-    public void Attach(IntPtr hwnd, bool enabled)
+    public void Attach(IntPtr hwnd, bool enabled, string? configuredHotkey = null)
     {
         if (_disposed || hwnd == IntPtr.Zero)
         {
@@ -45,6 +51,10 @@ public sealed class GlobalHotkeyService : IDisposable
         }
 
         _hwnd = hwnd;
+        if (HotkeySpec.TryParse(configuredHotkey, out HotkeySpec parsed))
+        {
+            _currentSpec = parsed;
+        }
 
         if (!_subclassed)
         {
@@ -66,6 +76,8 @@ public sealed class GlobalHotkeyService : IDisposable
 
     public bool SetEnabled(bool enabled)
     {
+        _enabled = enabled;
+
         if (_disposed || _hwnd == IntPtr.Zero)
         {
             UpdateStatus(enabled ? "等待主窗口初始化" : "已关闭");
@@ -81,20 +93,70 @@ public sealed class GlobalHotkeyService : IDisposable
 
         if (_hotkeyRegistered)
         {
-            UpdateStatus($"已启用 ({ShortcutDisplayText})");
+            UpdateStatus($"已启用（{ShortcutDisplayText}）");
             return true;
         }
 
-        if (RegisterHotKey(_hwnd, HotkeyId, ModAlt | ModShift | ModNoRepeat, VkSpace))
+        return TryRegisterCurrentSpec();
+    }
+
+    /// <summary>
+    /// I-24 / F-31: Dynamically updates and tests a new global hotkey combination.
+    /// Rolls back to the previous hotkey if Windows reports a conflict.
+    /// </summary>
+    public (bool Success, string Message) TryUpdateSpec(HotkeySpec newSpec, bool? enabledOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(newSpec);
+        if (enabledOverride.HasValue)
+        {
+            _enabled = enabledOverride.Value;
+        }
+
+        HotkeySpec previous = _currentSpec;
+        bool wasRegistered = _hotkeyRegistered;
+
+        if (!_enabled || _hwnd == IntPtr.Zero)
+        {
+            _currentSpec = newSpec;
+            UpdateStatus(_enabled ? "等待主窗口初始化" : "已关闭");
+            return (true, $"已保存快捷键 {newSpec.ToDisplayString()}");
+        }
+
+        UnregisterInternal();
+        _currentSpec = newSpec;
+
+        if (TryRegisterCurrentSpec())
+        {
+            return (true, $"全局速记快捷键已更新为 {newSpec.ToDisplayString()}");
+        }
+
+        // Conflict: restore previous working hotkey.
+        string conflictMsg = $"{newSpec.ToDisplayString()} 已被其他应用占用，已保留原快捷键。";
+        _currentSpec = previous;
+        if (wasRegistered)
+        {
+            TryRegisterCurrentSpec();
+        }
+        else
+        {
+            UpdateStatus(conflictMsg);
+        }
+
+        return (false, conflictMsg);
+    }
+
+    private bool TryRegisterCurrentSpec()
+    {
+        if (RegisterHotKey(_hwnd, HotkeyId, _currentSpec.Win32Modifiers, _currentSpec.VirtualKeyCode))
         {
             _hotkeyRegistered = true;
-            UpdateStatus($"已启用 ({ShortcutDisplayText})");
+            UpdateStatus($"已启用（{ShortcutDisplayText}）");
             return true;
         }
 
         int err = Marshal.GetLastWin32Error();
-        _logger.LogWarning("RegisterHotKey(Alt+Shift+Space) failed with Win32 error {Error}.", err);
-        UpdateStatus($"注册失败（{ShortcutDisplayText} 可能已被其他应用占用，错误码 {err}）");
+        _logger.LogWarning("RegisterHotKey({Spec}) failed with Win32 error {Error}.", _currentSpec.ToCanonicalString(), err);
+        UpdateStatus($"注册失败（{ShortcutDisplayText} 可能已被其他应用占用）");
         return false;
     }
 

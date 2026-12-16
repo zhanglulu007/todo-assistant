@@ -9,331 +9,610 @@
     PrimaryButtonText="保存"
     CloseButtonText="取消"
     DefaultButton="Primary"
-    PrimaryButtonClick="ContentDialog_PrimaryButtonClick">
+    PrimaryButtonClick="ContentDialog_PrimaryButtonClick"
+    Closing="ContentDialog_Closing">
 
-    <ScrollViewer
-        x:Name="EditorScrollViewer"
-        MaxHeight="580"
-        VerticalScrollBarVisibility="Auto"
-        Padding="0,0,12,0">
-        <StackPanel Spacing="14" Width="504">
-            <InfoBar
-                x:Name="ValidationInfoBar"
-                IsOpen="False"
-                IsClosable="False"
-                Severity="Error" />
+    <Grid x:Name="RootContentGrid" PreviewKeyDown="RootContentGrid_PreviewKeyDown">
+        <ScrollViewer
+            x:Name="EditorScrollViewer"
+            MaxHeight="600"
+            VerticalScrollBarVisibility="Auto"
+            Padding="0,0,12,0">
+            <StackPanel Spacing="14" MinWidth="460" MaxWidth="540">
+                <InfoBar
+                    x:Name="ValidationInfoBar"
+                    IsOpen="False"
+                    IsClosable="False"
+                    Severity="Error" />
 
-            <!-- Title & Notes -->
-            <StackPanel Spacing="6">
-                <TextBlock Text="标题" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <TextBox
-                    x:Name="TitleBox"
-                    CornerRadius="8"
-                    PlaceholderText="例如：提交周报 / 每周一三五健身 / 妈妈农历生日" />
-            </StackPanel>
+                <!-- Title & Live NL Preview (F-18) -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="标题" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <TextBox
+                        x:Name="TitleBox"
+                        AutomationProperties.Name="待办标题"
+                        CornerRadius="{StaticResource RadiusControl}"
+                        PlaceholderText="例如：明晚 8 点提交周报 / 每周一三五健身 / 妈妈农历生日"
+                        TextChanged="TitleBox_TextChanged" />
 
-            <StackPanel Spacing="6">
-                <TextBlock Text="备注" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <TextBox
-                    x:Name="NotesBox"
-                    CornerRadius="8"
-                    PlaceholderText="可选备注内容..."
-                    AcceptsReturn="True"
-                    TextWrapping="Wrap"
-                    MinHeight="56"
-                    MaxHeight="104" />
-            </StackPanel>
-
-            <!-- Trigger Type Selector -->
-            <StackPanel Spacing="6">
-                <TextBlock Text="触发与周期类型" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <ComboBox
-                    x:Name="TriggerTypeCombo"
-                    CornerRadius="8"
-                    HorizontalAlignment="Stretch"
-                    SelectionChanged="TriggerTypeCombo_SelectionChanged">
-                    <ComboBoxItem Content="一次性定时" Tag="once" />
-                    <ComboBoxItem Content="固定周期" Tag="rrule" />
-                    <ComboBoxItem Content="完成后间隔（每隔 N 天）" Tag="interval" />
-                    <ComboBoxItem Content="计时模板（手动倒计时）" Tag="timer" />
-                    <ComboBoxItem Content="截止日 + 提前提醒" Tag="deadline" />
-                    <ComboBoxItem Content="农历年度周期" Tag="lunar" />
-                    <ComboBoxItem Content="中国法定工作日（含调休）" Tag="workday" />
-                    <ComboBoxItem Content="收件箱（无固定时间）" Tag="inbox" />
-                </ComboBox>
-            </StackPanel>
-
-            <!-- Dynamic Trigger Config Container -->
-            <Border Style="{StaticResource IosElevatedCardStyle}" Padding="16,14">
-                <StackPanel Spacing="10">
-                    <TextBlock
-                        x:Name="TimezoneHintText"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextSecondaryBrush}"
-                        Visibility="Collapsed" />
-                    <!-- 1. ONCE -->
-                    <StackPanel x:Name="OncePanel" Spacing="10">
-                        <Grid ColumnSpacing="12">
+                    <!-- F-18: Live 300ms offline NL preview bar -->
+                    <Border
+                        x:Name="NlPreviewBar"
+                        Background="{ThemeResource AccentSoftBgBrush}"
+                        BorderBrush="{ThemeResource AccentSoftBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="{StaticResource RadiusControl}"
+                        Padding="10,6"
+                        Visibility="Collapsed">
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="244" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <CalendarDatePicker x:Name="OnceDatePicker" Grid.Column="0" Header="提醒日期" MinWidth="0" HorizontalAlignment="Stretch" />
-                            <TimePicker x:Name="OnceTimePicker" Grid.Column="1" Header="提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
+                            <controls:FlowWrapPanel
+                                x:Name="NlPreviewPillsPanel"
+                                Grid.Column="0"
+                                HorizontalSpacing="6"
+                                VerticalSpacing="4"
+                                VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <Button
+                                    x:Name="ApplyNlPreviewButton"
+                                    Content="应用"
+                                    Style="{StaticResource IosChipButtonStyle}"
+                                    Padding="8,3"
+                                    AutomationProperties.Name="应用智能识别的时间规则"
+                                    Click="ApplyNlPreviewButton_Click" />
+                                <Button
+                                    x:Name="DismissNlPreviewButton"
+                                    Style="{StaticResource IosSubtleIconButtonStyle}"
+                                    AutomationProperties.Name="忽略识别结果"
+                                    Click="DismissNlPreviewButton_Click">
+                                    <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                </Button>
+                            </StackPanel>
                         </Grid>
-                    </StackPanel>
-
-                    <!-- 2. RRULE -->
-                    <StackPanel x:Name="RRulePanel" Spacing="10" Visibility="Collapsed">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="244" />
-                            </Grid.ColumnDefinitions>
-                            <CalendarDatePicker x:Name="RRuleStartDatePicker" Grid.Column="0" Header="起始日期" MinWidth="0" HorizontalAlignment="Stretch" />
-                            <TimePicker x:Name="RRuleTimePicker" Grid.Column="1" Header="提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
-                        </Grid>
-
-                        <Grid ColumnSpacing="10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="106" />
-                                <ColumnDefinition Width="118" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="RRulePresetCombo" Grid.Column="0" Header="重复频率" HorizontalAlignment="Stretch" SelectionChanged="RRulePresetCombo_SelectionChanged">
-                                <ComboBoxItem Content="每天" Tag="daily" />
-                                <ComboBoxItem Content="每周（选星期）" Tag="weekly" />
-                                <ComboBoxItem Content="每月几号" Tag="monthly" />
-                                <ComboBoxItem Content="每年" Tag="yearly" />
-                                <ComboBoxItem Content="自定义规则" Tag="custom" />
-                            </ComboBox>
-                            <NumberBox x:Name="RRuleIntervalBox" Grid.Column="1" Header="间隔" Minimum="1" Maximum="99" Value="1" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
-                            <NumberBox x:Name="RRuleCountBox" Grid.Column="2" Header="次数 (0=无限)" Minimum="0" Maximum="999" Value="0" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
-                        </Grid>
-
-                        <!-- Weekly weekday toggles -->
-                        <StackPanel x:Name="RRuleWeeklyDaysPanel" Spacing="6" Visibility="Collapsed">
-                            <TextBlock Text="重复星期" Style="{StaticResource IosCaptionStyle}" />
-                            <controls:FlowWrapPanel HorizontalSpacing="6" VerticalSpacing="6">
-                                <ToggleButton x:Name="DayMo" Content="周一" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DayTu" Content="周二" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DayWe" Content="周三" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DayTh" Content="周四" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DayFr" Content="周五" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DaySa" Content="周六" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                                <ToggleButton x:Name="DaySu" Content="周日" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
-                            </controls:FlowWrapPanel>
-                        </StackPanel>
-
-                        <!-- Monthly day -->
-                        <StackPanel x:Name="RRuleMonthlyPanel" Orientation="Horizontal" Spacing="14" Visibility="Collapsed">
-                            <NumberBox x:Name="RRuleMonthDayBox" Header="每月第几天" Minimum="1" Maximum="31" Value="1" Width="136" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
-                            <CheckBox x:Name="RRuleLastDayCheck" Content="每月最后一天" VerticalAlignment="Bottom" Margin="0,0,0,4" Click="RRuleDayToggle_Click" />
-                        </StackPanel>
-
-                        <!-- Custom rule input -->
-                        <TextBox
-                            x:Name="RRuleCustomBox"
-                            Header="自定义重复表达式"
-                            PlaceholderText="例如：FREQ=WEEKLY;INTERVAL=2;BYDAY=WE"
-                            Visibility="Collapsed"
-                            TextChanged="RRuleCustomBox_TextChanged" />
-
-                        <Border
-                            Background="{ThemeResource AccentSoftBgBrush}"
-                            CornerRadius="8"
-                            Padding="10,6"
-                            Visibility="Visible">
-                            <TextBlock
-                                x:Name="RRulePreviewText"
-                                FontSize="12"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource AccentSoftFgBrush}"
-                                TextWrapping="Wrap" />
-                        </Border>
-                    </StackPanel>
-
-                    <!-- 3. INTERVAL -->
-                    <StackPanel x:Name="IntervalPanel" Spacing="10" Visibility="Collapsed">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="244" />
-                            </Grid.ColumnDefinitions>
-                            <NumberBox x:Name="IntervalDaysBox" Grid.Column="0" Header="完成后每隔 N 天" Minimum="1" Maximum="3650" Value="7" SpinButtonPlacementMode="Compact" />
-                            <TimePicker x:Name="IntervalTimePicker" Grid.Column="1" Header="偏好提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
-                        </Grid>
-                        <CalendarDatePicker x:Name="IntervalFirstDatePicker" Header="首次提醒日期" HorizontalAlignment="Stretch" />
-                        <TextBlock Text="每次标记“完成”或“跳过”后，自动按完成日期 + N 天生成下一次提醒。" Style="{StaticResource IosCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-
-                    <!-- 4. TIMER -->
-                    <StackPanel x:Name="TimerPanel" Spacing="10" Visibility="Collapsed">
-                        <NumberBox x:Name="TimerMinutesBox" Header="倒计时时长（分钟）" Minimum="1" Maximum="1440" Value="30" SpinButtonPlacementMode="Compact" />
-                        <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-                            <Button Content="5 分钟" Tag="5" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                            <Button Content="15 分钟" Tag="15" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                            <Button Content="20 分钟" Tag="20" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                            <Button Content="30 分钟" Tag="30" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                            <Button Content="45 分钟" Tag="45" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                            <Button Content="60 分钟" Tag="60" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
-                        </controls:FlowWrapPanel>
-                        <TextBlock Text="计时模板不会自动触发，在“计时”页点击「开始计时」后启动倒计时提醒。" Style="{StaticResource IosCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-
-                    <!-- 5. DEADLINE -->
-                    <StackPanel x:Name="DeadlinePanel" Spacing="10" Visibility="Collapsed">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="244" />
-                            </Grid.ColumnDefinitions>
-                            <CalendarDatePicker x:Name="DeadlineDatePicker" Grid.Column="0" Header="截止日期" MinWidth="0" HorizontalAlignment="Stretch" />
-                            <TimePicker x:Name="DeadlineTimePicker" Grid.Column="1" Header="截止时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
-                        </Grid>
-                        <TextBlock Text="提前提醒节点" Style="{StaticResource IosCaptionStyle}" />
-                        <Grid ColumnSpacing="8" RowSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <CheckBox x:Name="Lead3DaysCheck" Grid.Row="0" Grid.Column="0" Content="提前 3 天" IsChecked="True" />
-                            <CheckBox x:Name="Lead1DayCheck" Grid.Row="0" Grid.Column="1" Content="提前 1 天" IsChecked="True" />
-                            <CheckBox x:Name="Lead2HoursCheck" Grid.Row="1" Grid.Column="0" Content="提前 2 小时" IsChecked="True" />
-                            <CheckBox x:Name="Lead30MinCheck" Grid.Row="1" Grid.Column="1" Content="提前 30 分钟" />
-                        </Grid>
-
-                        <!-- Preserved Non-Preset Custom Lead Reminders -->
-                        <StackPanel x:Name="CustomLeadsContainer" Spacing="6" Visibility="Collapsed">
-                            <TextBlock Text="保留的自定义提前提醒（点击可移除）" Style="{StaticResource IosCaptionStyle}" />
-                            <controls:FlowWrapPanel x:Name="CustomLeadRemindersPanel" HorizontalSpacing="6" VerticalSpacing="6" />
-                        </StackPanel>
-                    </StackPanel>
-
-                    <!-- 6. LUNAR -->
-                    <StackPanel x:Name="LunarPanel" Spacing="10" Visibility="Collapsed">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="LunarMonthCombo" Grid.Column="0" Header="农历月份" HorizontalAlignment="Stretch" />
-                            <ComboBox x:Name="LunarDayCombo" Grid.Column="1" Header="农历日期" HorizontalAlignment="Stretch" />
-                        </Grid>
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="244" />
-                            </Grid.ColumnDefinitions>
-                            <CheckBox x:Name="LunarLeapCheck" Grid.Column="0" Content="闰月" VerticalAlignment="Bottom" Margin="0,0,0,4" />
-                            <TimePicker x:Name="LunarTimePicker" Grid.Column="1" Header="提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
-                        </Grid>
-                        <TextBlock Text="若当年小月无三十自动回退至廿九；若当年无该闰月则自动按对应平月提醒。" Style="{StaticResource IosCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-
-                    <!-- 7. WORKDAY -->
-                    <StackPanel x:Name="WorkdayPanel" Spacing="10" Visibility="Collapsed">
-                        <TimePicker x:Name="WorkdayTimePicker" Header="工作日提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Left" Width="244" />
-                        <TextBlock Text="自动跳过中国法定节假日，并在调休补班日正常提醒。" Style="{StaticResource IosCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-
-                    <!-- 8. INBOX -->
-                    <StackPanel x:Name="InboxPanel" Spacing="6" Visibility="Collapsed">
-                        <TextBlock Text="收件箱待办不设提醒时间，可在「今天」的收件箱分区或「全部」列表中随时整理。" Style="{StaticResource IosCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
+                    </Border>
                 </StackPanel>
-            </Border>
 
-            <!-- Reminder Policy & Calendar Mode -->
-            <StackPanel x:Name="PolicyPanel" Spacing="10">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition x:Name="CalendarModeColumn" Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="AckModeCombo" Grid.Column="0" Header="提醒方式" CornerRadius="8" HorizontalAlignment="Stretch" SelectionChanged="AckModeCombo_SelectionChanged">
-                        <ComboBoxItem Content="仅通知（响一次）" Tag="notify" />
-                        <ComboBoxItem Content="需确认（未处理重复提醒）" Tag="confirm" />
-                        <ComboBoxItem Content="强提醒（闹钟级重复提醒）" Tag="alarm" />
-                    </ComboBox>
-                    <ComboBox x:Name="CalendarModeCombo" Grid.Column="1" Header="日历同步模式" CornerRadius="8" HorizontalAlignment="Stretch">
-                        <ComboBoxItem Content="关闭" Tag="off" />
-                        <ComboBoxItem Content="仅日历显示" Tag="display" />
-                        <ComboBoxItem Content="由日历提醒" Tag="remind" />
-                    </ComboBox>
-                </Grid>
-
-                <Grid x:Name="NagPolicyPanel" ColumnSpacing="12" Visibility="Collapsed">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <NumberBox x:Name="NagIntervalBox" Grid.Column="0" Header="重复间隔（分钟）" Minimum="1" Maximum="240" Value="10" SpinButtonPlacementMode="Compact" />
-                    <NumberBox x:Name="NagMaxCountBox" Grid.Column="1" Header="最多提醒次数 (0=不限)" Minimum="0" Maximum="100" Value="6" SpinButtonPlacementMode="Compact" />
-                </Grid>
-            </StackPanel>
-
-            <!-- Subtasks Section -->
-            <StackPanel Spacing="8">
-                <TextBlock Text="子任务清单" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <StackPanel x:Name="SubtasksListPanel" Spacing="4" />
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                <!-- Notes -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="备注" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
                     <TextBox
-                        x:Name="NewSubtaskBox"
-                        Grid.Column="0"
-                        CornerRadius="8"
-                        PlaceholderText="输入子任务，按 Enter 添加..."
-                        PreviewKeyDown="NewSubtaskBox_PreviewKeyDown" />
-                    <Button Grid.Column="1" Content="添加" CornerRadius="8" Click="AddSubtaskButton_Click" />
-                </Grid>
-            </StackPanel>
+                        x:Name="NotesBox"
+                        AutomationProperties.Name="待办备注"
+                        CornerRadius="{StaticResource RadiusControl}"
+                        PlaceholderText="可选备注内容（支持网址链接）…"
+                        AcceptsReturn="True"
+                        TextWrapping="Wrap"
+                        MinHeight="56"
+                        MaxHeight="110" />
+                </StackPanel>
 
-            <!-- Tags Section -->
-            <StackPanel Spacing="8">
-                <TextBlock Text="标签" FontWeight="SemiBold" FontSize="13" Foreground="{ThemeResource TextPrimaryBrush}" />
-                <controls:FlowWrapPanel x:Name="TagsWrapPanel" HorizontalSpacing="6" VerticalSpacing="6" />
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBox
-                        x:Name="NewTagBox"
-                        Grid.Column="0"
-                        CornerRadius="8"
-                        PlaceholderText="新建标签名称，按 Enter 创建..."
-                        PreviewKeyDown="NewTagBox_PreviewKeyDown" />
-                    <Button Grid.Column="1" Content="新建标签" CornerRadius="8" Click="AddTagButton_Click" />
-                </Grid>
-            </StackPanel>
+                <!-- I-05: 5 User-Centric Schedule Intents -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="提醒安排" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <Border Style="{StaticResource IosSegmentContainerStyle}">
+                        <Grid ColumnSpacing="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="IntentOnceBtn"
+                                Grid.Column="0"
+                                Content="某个时间"
+                                Tag="once"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="安排到某个时间"
+                                Click="IntentButton_Click" />
+                            <Button
+                                x:Name="IntentRepeatBtn"
+                                Grid.Column="1"
+                                Content="重复"
+                                Tag="repeat"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="按规律重复提醒"
+                                Click="IntentButton_Click" />
+                            <Button
+                                x:Name="IntentDeadlineBtn"
+                                Grid.Column="2"
+                                Content="截止日"
+                                Tag="deadline"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="设置截止日与提前提醒"
+                                Click="IntentButton_Click" />
+                            <Button
+                                x:Name="IntentTimerBtn"
+                                Grid.Column="3"
+                                Content="倒计时"
+                                Tag="timer"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="新建计时模板"
+                                Click="IntentButton_Click" />
+                            <Button
+                                x:Name="IntentInboxBtn"
+                                Grid.Column="4"
+                                Content="不提醒"
+                                Tag="inbox"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="放入收件箱不设提醒"
+                                Click="IntentButton_Click" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
 
-            <!-- Edit-only Actions (Archive / Delete with Inline Confirm Flyout) -->
-            <Border x:Name="DangerZonePanel" Style="{StaticResource IosDangerCardStyle}" Padding="14,10" Visibility="Collapsed">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="任务管理" VerticalAlignment="Center" FontSize="13" Foreground="{ThemeResource TextSecondaryBrush}" />
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ArchiveButton" Content="归档任务" CornerRadius="8" Click="ArchiveButton_Click" />
-                        <Button
-                            x:Name="DeleteButton"
-                            Content="删除任务"
-                            CornerRadius="8"
-                            Foreground="{ThemeResource DangerSoftFgBrush}"
-                            Click="DeleteButton_Click" />
+                <!-- Dynamic Trigger Config Card -->
+                <Border Style="{StaticResource IosElevatedCardStyle}" Padding="16,14">
+                    <StackPanel Spacing="10">
+                        <!-- N-19: Non-local timezone warning banner -->
+                        <TextBlock
+                            x:Name="TimezoneDiffBanner"
+                            Style="{StaticResource CaptionTextStyle}"
+                            Foreground="{ThemeResource WarningPrimaryBrush}"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+
+                        <!-- N-22: Past time validation inline warning -->
+                        <Border
+                            x:Name="PastTimeWarningBanner"
+                            Background="{ThemeResource WarningSoftBgBrush}"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            Padding="10,7"
+                            Visibility="Collapsed">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="PastTimeWarningText"
+                                    Grid.Column="0"
+                                    Text="提醒时间已过，保存后将立即提醒"
+                                    Style="{StaticResource CaptionTextStyle}"
+                                    Foreground="{ThemeResource WarningPrimaryBrush}"
+                                    VerticalAlignment="Center"
+                                    TextWrapping="Wrap" />
+                                <Button
+                                    x:Name="MoveToTomorrowButton"
+                                    Grid.Column="1"
+                                    Content="改到明天同一时间"
+                                    Style="{StaticResource IosChipButtonStyle}"
+                                    Padding="8,3"
+                                    AutomationProperties.Name="改到明天同一时间"
+                                    Click="MoveToTomorrowButton_Click" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 1. ONCE -->
+                        <StackPanel x:Name="OncePanel" Spacing="8">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CalendarDatePicker
+                                    x:Name="OnceDatePicker"
+                                    Grid.Column="0"
+                                    Header="提醒日期"
+                                    MinWidth="0"
+                                    HorizontalAlignment="Stretch"
+                                    DateChanged="OnceDateOrTime_Changed" />
+                                <TimePicker
+                                    x:Name="OnceTimePicker"
+                                    Grid.Column="1"
+                                    Header="提醒时间"
+                                    ClockIdentifier="24HourClock"
+                                    MinWidth="0"
+                                    HorizontalAlignment="Stretch"
+                                    TimeChanged="OnceDateOrTime_TimeChanged" />
+                            </Grid>
+                            <StackPanel x:Name="AvoidedNightBadgeRow" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                                <controls:SemanticBadge Text="已避开夜间" Tone="Accent" />
+                                <TextBlock
+                                    Text="已自动顺延至 09:00，避免深夜打扰"
+                                    Style="{StaticResource CaptionTextStyle}"
+                                    VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 2. REPEAT CONTAINER (RRule / Interval / Workday / Lunar) -->
+                        <StackPanel x:Name="RepeatPanel" Spacing="10" Visibility="Collapsed">
+                            <ComboBox
+                                x:Name="RepeatKindCombo"
+                                Header="重复方式"
+                                CornerRadius="{StaticResource RadiusControl}"
+                                HorizontalAlignment="Stretch"
+                                AutomationProperties.Name="重复方式"
+                                SelectionChanged="RepeatKindCombo_SelectionChanged">
+                                <ComboBoxItem Content="每天" Tag="rrule_daily" />
+                                <ComboBoxItem Content="每周（选星期）" Tag="rrule_weekly" />
+                                <ComboBoxItem Content="每月几号" Tag="rrule_monthly" />
+                                <ComboBoxItem Content="每年" Tag="rrule_yearly" />
+                                <ComboBoxItem Content="完成后间隔（每隔 N 天）" Tag="interval" />
+                                <ComboBoxItem Content="中国法定工作日（含调休）" Tag="workday" />
+                                <ComboBoxItem Content="农历年度周期" Tag="lunar" />
+                                <ComboBoxItem Content="自定义规则" Tag="rrule_custom" />
+                            </ComboBox>
+
+                            <!-- 2a. RRULE Sub-panel -->
+                            <StackPanel x:Name="RRuleSubPanel" Spacing="10">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <CalendarDatePicker x:Name="RRuleStartDatePicker" Grid.Column="0" Header="起始日期" MinWidth="0" HorizontalAlignment="Stretch" />
+                                    <TimePicker x:Name="RRuleTimePicker" Grid.Column="1" Header="提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
+                                </Grid>
+
+                                <Grid x:Name="RRuleIntervalCountRow" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <NumberBox x:Name="RRuleIntervalBox" Grid.Column="0" Header="间隔" Minimum="1" Maximum="99" Value="1" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
+                                    <NumberBox x:Name="RRuleCountBox" Grid.Column="1" Header="次数 (0 = 无限)" Minimum="0" Maximum="999" Value="0" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
+                                </Grid>
+
+                                <StackPanel x:Name="RRuleWeeklyDaysPanel" Spacing="6" Visibility="Collapsed">
+                                    <TextBlock Text="重复星期" Style="{StaticResource CaptionTextStyle}" />
+                                    <controls:FlowWrapPanel HorizontalSpacing="6" VerticalSpacing="6">
+                                        <ToggleButton x:Name="DayMo" Content="周一" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DayTu" Content="周二" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DayWe" Content="周三" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DayTh" Content="周四" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DayFr" Content="周五" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DaySa" Content="周六" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                        <ToggleButton x:Name="DaySu" Content="周日" Click="RRuleDayToggle_Click" Style="{StaticResource IosChipToggleStyle}" Padding="11,4" />
+                                    </controls:FlowWrapPanel>
+                                </StackPanel>
+
+                                <StackPanel x:Name="RRuleMonthlyPanel" Orientation="Horizontal" Spacing="14" Visibility="Collapsed">
+                                    <NumberBox x:Name="RRuleMonthDayBox" Header="每月第几天" Minimum="1" Maximum="31" Value="1" Width="136" SpinButtonPlacementMode="Compact" ValueChanged="RRuleFieldChanged" />
+                                    <CheckBox x:Name="RRuleLastDayCheck" Content="每月最后一天" VerticalAlignment="Bottom" Margin="0,0,0,4" Click="RRuleDayToggle_Click" />
+                                </StackPanel>
+
+                                <TextBox
+                                    x:Name="RRuleCustomBox"
+                                    Header="自定义重复表达式"
+                                    PlaceholderText="例如：FREQ=WEEKLY;INTERVAL=2;BYDAY=WE"
+                                    Visibility="Collapsed"
+                                    TextChanged="RRuleCustomBox_TextChanged" />
+
+                                <Border
+                                    Background="{ThemeResource AccentSoftBgBrush}"
+                                    CornerRadius="{StaticResource RadiusControl}"
+                                    Padding="10,6">
+                                    <TextBlock
+                                        x:Name="RRulePreviewText"
+                                        Style="{StaticResource CaptionTextStyle}"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource AccentSoftFgBrush}"
+                                        TextWrapping="Wrap" />
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 2b. INTERVAL Sub-panel -->
+                            <StackPanel x:Name="IntervalSubPanel" Spacing="10" Visibility="Collapsed">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <NumberBox x:Name="IntervalDaysBox" Grid.Column="0" Header="完成后每隔 N 天" Minimum="1" Maximum="3650" Value="7" SpinButtonPlacementMode="Compact" />
+                                    <TimePicker x:Name="IntervalTimePicker" Grid.Column="1" Header="偏好提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <CalendarDatePicker x:Name="IntervalFirstDatePicker" Header="首次提醒日期" HorizontalAlignment="Stretch" />
+                                <TextBlock Text="每次标记“完成”或“跳过”后，自动按完成日期 + N 天生成下一次提醒。" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <!-- 2c. WORKDAY Sub-panel -->
+                            <StackPanel x:Name="WorkdaySubPanel" Spacing="10" Visibility="Collapsed">
+                                <TimePicker x:Name="WorkdayTimePicker" Header="工作日提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Left" />
+                                <TextBlock Text="自动跳过中国法定节假日，并在调休补班日正常提醒。" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <!-- 2d. LUNAR Sub-panel -->
+                            <StackPanel x:Name="LunarSubPanel" Spacing="10" Visibility="Collapsed">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="LunarMonthCombo" Grid.Column="0" Header="农历月份" HorizontalAlignment="Stretch" />
+                                    <ComboBox x:Name="LunarDayCombo" Grid.Column="1" Header="农历日期" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="LunarLeapCheck" Grid.Column="0" Content="闰月" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                    <TimePicker x:Name="LunarTimePicker" Grid.Column="1" Header="提醒时间" ClockIdentifier="24HourClock" MinWidth="0" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <TextBlock Text="若当年小月无三十自动回退至廿九；若当年无该闰月则自动按对应平月提醒。" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 3. DEADLINE -->
+                        <StackPanel x:Name="DeadlinePanel" Spacing="10" Visibility="Collapsed">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CalendarDatePicker
+                                    x:Name="DeadlineDatePicker"
+                                    Grid.Column="0"
+                                    Header="截止日期"
+                                    MinWidth="0"
+                                    HorizontalAlignment="Stretch"
+                                    DateChanged="DeadlineDateOrTime_Changed" />
+                                <TimePicker
+                                    x:Name="DeadlineTimePicker"
+                                    Grid.Column="1"
+                                    Header="截止时间"
+                                    ClockIdentifier="24HourClock"
+                                    MinWidth="0"
+                                    HorizontalAlignment="Stretch"
+                                    TimeChanged="DeadlineDateOrTime_TimeChanged" />
+                            </Grid>
+                            <TextBlock Text="提前提醒节点" Style="{StaticResource CaptionTextStyle}" />
+                            <Grid ColumnSpacing="8" RowSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <CheckBox x:Name="Lead3DaysCheck" Grid.Row="0" Grid.Column="0" Content="提前 3 天" IsChecked="True" Click="DeadlineLeadCheck_Click" />
+                                <CheckBox x:Name="Lead1DayCheck" Grid.Row="0" Grid.Column="1" Content="提前 1 天" IsChecked="True" Click="DeadlineLeadCheck_Click" />
+                                <CheckBox x:Name="Lead2HoursCheck" Grid.Row="1" Grid.Column="0" Content="提前 2 小时" IsChecked="True" Click="DeadlineLeadCheck_Click" />
+                                <CheckBox x:Name="Lead30MinCheck" Grid.Row="1" Grid.Column="1" Content="提前 30 分钟" Click="DeadlineLeadCheck_Click" />
+                            </Grid>
+
+                            <TextBlock
+                                x:Name="PastLeadHintText"
+                                Style="{StaticResource CaptionTextStyle}"
+                                Foreground="{ThemeResource WarningPrimaryBrush}"
+                                TextWrapping="Wrap"
+                                Visibility="Collapsed" />
+
+                            <StackPanel x:Name="CustomLeadsContainer" Spacing="6" Visibility="Collapsed">
+                                <TextBlock Text="自定义提前提醒（点击可移除）" Style="{StaticResource CaptionTextStyle}" />
+                                <controls:FlowWrapPanel x:Name="CustomLeadRemindersPanel" HorizontalSpacing="6" VerticalSpacing="6" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 4. TIMER -->
+                        <StackPanel x:Name="TimerPanel" Spacing="10" Visibility="Collapsed">
+                            <NumberBox x:Name="TimerMinutesBox" Header="倒计时时长（分钟）" Minimum="1" Maximum="1440" Value="30" SpinButtonPlacementMode="Compact" />
+                            <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                <Button Content="5 分钟" Tag="5" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                                <Button Content="15 分钟" Tag="15" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                                <Button Content="20 分钟" Tag="20" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                                <Button Content="30 分钟" Tag="30" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                                <Button Content="45 分钟" Tag="45" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                                <Button Content="60 分钟" Tag="60" Style="{StaticResource IosChipButtonStyle}" Click="TimerQuickChip_Click" />
+                            </controls:FlowWrapPanel>
+                            <TextBlock Text="计时模板不会自动触发，在「计时」页点击开始后启动倒计时提醒。" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <!-- 5. INBOX -->
+                        <StackPanel x:Name="InboxPanel" Spacing="6" Visibility="Collapsed">
+                            <TextBlock Text="收件箱待办不设提醒时间，可在「今天」的收件箱分区或「计划」列表中随时安排。" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </StackPanel>
-                </Grid>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                </Border>
+
+                <!-- I-19: Segmented AckMode Selector (hidden for Inbox) -->
+                <StackPanel x:Name="AckSectionPanel" Spacing="6">
+                    <TextBlock Text="提醒强度" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <Border Style="{StaticResource IosSegmentContainerStyle}">
+                        <Grid ColumnSpacing="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="AckNotifyBtn"
+                                Grid.Column="0"
+                                Content="仅通知"
+                                Tag="notify"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="提醒强度：仅通知"
+                                Click="AckSegment_Click" />
+                            <Button
+                                x:Name="AckConfirmBtn"
+                                Grid.Column="1"
+                                Content="需确认"
+                                Tag="confirm"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="提醒强度：需确认"
+                                Click="AckSegment_Click" />
+                            <Button
+                                x:Name="AckAlarmBtn"
+                                Grid.Column="2"
+                                Content="强提醒"
+                                Tag="alarm"
+                                Style="{StaticResource IosSegmentButtonStyle}"
+                                AutomationProperties.Name="提醒强度：强提醒"
+                                Click="AckSegment_Click" />
+                        </Grid>
+                    </Border>
+                    <TextBlock x:Name="AckDescriptionText" Style="{StaticResource CaptionTextStyle}" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <!-- Subtasks Section (F-29: inline rename + reorder) -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="子任务清单" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <StackPanel x:Name="SubtasksListPanel" Spacing="4" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="NewSubtaskBox"
+                            Grid.Column="0"
+                            AutomationProperties.Name="新建子任务"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            PlaceholderText="输入子任务，按 Enter 添加…"
+                            PreviewKeyDown="NewSubtaskBox_PreviewKeyDown" />
+                        <Button
+                            Grid.Column="1"
+                            Content="添加"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            AutomationProperties.Name="添加子任务"
+                            Click="AddSubtaskButton_Click" />
+                    </Grid>
+                </StackPanel>
+
+                <!-- Tags Section (U-06 / U-07) -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="标签" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                    <controls:FlowWrapPanel x:Name="TagsWrapPanel" HorizontalSpacing="6" VerticalSpacing="6" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="NewTagBox"
+                            Grid.Column="0"
+                            AutomationProperties.Name="新建标签名称"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            PlaceholderText="新建标签名称，按 Enter 创建…"
+                            PreviewKeyDown="NewTagBox_PreviewKeyDown" />
+                        <Button
+                            Grid.Column="1"
+                            Content="新建标签"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            AutomationProperties.Name="新建标签"
+                            Click="AddTagButton_Click" />
+                    </Grid>
+                </StackPanel>
+
+                <!-- I-05 / N-02 / N-19: Collapsible Advanced Options Expander -->
+                <Expander
+                    x:Name="AdvancedExpander"
+                    Header="高级选项（催办策略、宽限期、手机日历、时区）"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    CornerRadius="{StaticResource RadiusControl}">
+                    <StackPanel Spacing="12" Padding="0,6,0,4">
+                        <Grid x:Name="NagPolicyPanel" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <NumberBox
+                                x:Name="NagIntervalBox"
+                                Grid.Column="0"
+                                Header="催办间隔(分)"
+                                Minimum="1"
+                                Maximum="240"
+                                Value="10"
+                                SpinButtonPlacementMode="Compact" />
+                            <NumberBox
+                                x:Name="NagMaxCountBox"
+                                Grid.Column="1"
+                                Header="最多次数(0不限)"
+                                Minimum="0"
+                                Maximum="100"
+                                Value="6"
+                                SpinButtonPlacementMode="Compact" />
+                            <NumberBox
+                                x:Name="GraceMinutesBox"
+                                Grid.Column="2"
+                                Header="宽限期(分)"
+                                Minimum="0"
+                                Maximum="1440"
+                                Value="120"
+                                SpinButtonPlacementMode="Compact" />
+                        </Grid>
+
+                        <!-- Custom deadline lead input (visible when Deadline) -->
+                        <Grid x:Name="AddCustomLeadRow" ColumnSpacing="8" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <NumberBox
+                                x:Name="CustomLeadValueBox"
+                                Grid.Column="0"
+                                Header="自定义提前提醒"
+                                Minimum="1"
+                                Maximum="999"
+                                Value="6"
+                                SpinButtonPlacementMode="Compact" />
+                            <ComboBox
+                                x:Name="CustomLeadUnitCombo"
+                                Grid.Column="1"
+                                Header="单位"
+                                SelectedIndex="1"
+                                VerticalAlignment="Bottom">
+                                <ComboBoxItem Content="分钟" Tag="1" />
+                                <ComboBoxItem Content="小时" Tag="60" />
+                                <ComboBoxItem Content="天" Tag="1440" />
+                            </ComboBox>
+                            <Button
+                                Grid.Column="2"
+                                Content="添加"
+                                VerticalAlignment="Bottom"
+                                CornerRadius="{StaticResource RadiusControl}"
+                                AutomationProperties.Name="添加自定义提前提醒"
+                                Click="AddCustomLeadButton_Click" />
+                        </Grid>
+
+                        <!-- N-02: Explicitly label Android-only phone calendar sync -->
+                        <ComboBox
+                            x:Name="CalendarModeCombo"
+                            Header="手机日历（仅 Android 生效）"
+                            CornerRadius="{StaticResource RadiusControl}"
+                            HorizontalAlignment="Stretch"
+                            AutomationProperties.Name="手机日历同步模式（仅 Android 生效）">
+                            <ComboBoxItem Content="关闭" Tag="off" />
+                            <ComboBoxItem Content="仅日历显示" Tag="display" />
+                            <ComboBoxItem Content="由日历提醒" Tag="remind" />
+                        </ComboBox>
+
+                        <TextBlock
+                            x:Name="TimezoneInfoText"
+                            Style="{StaticResource CaptionTextStyle}"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </Expander>
+
+                <!-- Edit-only Management Panel -->
+                <Border x:Name="DangerZonePanel" Style="{StaticResource IosDangerCardStyle}" Padding="14,10" Visibility="Collapsed">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="任务管理" VerticalAlignment="Center" Style="{StaticResource BodySecondaryStyle}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ArchiveButton" Content="归档任务" CornerRadius="{StaticResource RadiusControl}" Click="ArchiveButton_Click" />
+                            <Button
+                                x:Name="DeleteButton"
+                                Content="删除任务"
+                                CornerRadius="{StaticResource RadiusControl}"
+                                Foreground="{ThemeResource DangerSoftFgBrush}"
+                                Click="DeleteButton_Click" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </ContentDialog>

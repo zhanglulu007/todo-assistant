@@ -5,11 +5,19 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:TodoAssistant.App.Controls"
     xmlns:vm="using:TodoAssistant.App.ViewModels"
-    xmlns:views="using:TodoAssistant.App.Views"
+    NavigationCacheMode="Enabled"
     Background="Transparent">
 
-    <ScrollViewer Padding="28,24,28,36">
-        <StackPanel Spacing="20" MaxWidth="940" HorizontalAlignment="Stretch">
+    <ScrollViewer
+        x:Name="PageScrollViewer"
+        VerticalScrollBarVisibility="Auto"
+        HorizontalScrollMode="Disabled"
+        HorizontalScrollBarVisibility="Disabled">
+        <StackPanel
+            MaxWidth="960"
+            HorizontalAlignment="Stretch"
+            Padding="{StaticResource PageContentPadding}"
+            Spacing="20">
 
             <!-- Header -->
             <Grid ColumnSpacing="16">
@@ -17,33 +25,86 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0" Spacing="5">
-                    <TextBlock Text="计时" Style="{StaticResource IosPageTitleStyle}" />
-                    <TextBlock
-                        Text="常用倒计时模板与一键快捷计时，到点自动弹出确认提醒"
-                        Style="{StaticResource IosBodySecondaryStyle}" />
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="计时" Style="{StaticResource PageTitleStyle}" />
+                    <TextBlock Text="一键启动临时倒计时，或复用你的常用计时模板" Style="{StaticResource BodySecondaryStyle}" />
                 </StackPanel>
 
                 <Button
                     Grid.Column="1"
+                    Style="{StaticResource IosPrimaryButtonStyle}"
                     VerticalAlignment="Center"
-                    CornerRadius="8"
-                    Padding="14,7"
-                    Style="{StaticResource AccentButtonStyle}"
+                    AutomationProperties.Name="新建计时模板"
                     Click="NewTimerTemplate_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <FontIcon Glyph="&#xE710;" FontSize="12" VerticalAlignment="Center" />
-                        <TextBlock Text="新建模板" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                        <TextBlock Text="新建模板" />
                     </StackPanel>
                 </Button>
             </Grid>
 
-            <!-- Active Running Countdowns Hero Cards -->
-            <StackPanel Spacing="10" Visibility="{x:Bind views:TimerPage.BoolToVis(ViewModel.HasActiveTimers), Mode=OneWay}">
+            <!-- Quick Ad-hoc Launch Bar (F-23 / U-10) -->
+            <Border Style="{StaticResource IosCardStyle}" Padding="16,14">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE916;" FontSize="14" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                        <TextBlock Text="快速临时倒计时" Style="{StaticResource SectionTitleStyle}" Foreground="{ThemeResource TextPrimaryBrush}" />
+                        <TextBlock Text="结束自动清理，不污染模板列表" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                        <Button Tag="5" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="启动 5 分钟临时倒计时" Click="QuickLaunchTimer_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                                <TextBlock Text="5 分钟" />
+                            </StackPanel>
+                        </Button>
+                        <Button Tag="10" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="启动 10 分钟临时倒计时" Click="QuickLaunchTimer_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                                <TextBlock Text="10 分钟" />
+                            </StackPanel>
+                        </Button>
+                        <Button Tag="15" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="启动 15 分钟临时倒计时" Click="QuickLaunchTimer_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                                <TextBlock Text="15 分钟" />
+                            </StackPanel>
+                        </Button>
+                        <Button Tag="25" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="启动 25 分钟临时倒计时" Click="QuickLaunchTimer_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                                <TextBlock Text="25 分钟" />
+                            </StackPanel>
+                        </Button>
+                        <Button Tag="45" Style="{StaticResource IosChipButtonStyle}" AutomationProperties.Name="启动 45 分钟临时倒计时" Click="QuickLaunchTimer_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource WarningPrimaryBrush}" />
+                                <TextBlock Text="45 分钟" />
+                            </StackPanel>
+                        </Button>
+                        <Button
+                            x:Name="CustomTimerButton"
+                            Style="{StaticResource IosChipButtonStyle}"
+                            AutomationProperties.Name="启动自定义时长临时倒计时"
+                            Click="CustomTimerButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE70F;" FontSize="11" />
+                                <TextBlock Text="自定义…" />
+                            </StackPanel>
+                        </Button>
+                    </controls:FlowWrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Active Timers Section (U-10 / F-24: Shared TimerCard) -->
+            <StackPanel
+                x:Name="ActiveTimersSection"
+                Spacing="10"
+                Visibility="{x:Bind BoolToVis(ViewModel.HasActiveTimers), Mode=OneWay}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <controls:StatusDot Tone="Warning" DotSize="8" />
-                    <TextBlock Text="进行中的倒计时" Style="{StaticResource IosSectionHeaderStyle}" VerticalAlignment="Center" />
+                    <controls:StatusDot Tone="Warning" />
+                    <TextBlock Text="进行中" Style="{StaticResource SectionTitleStyle}" />
                     <controls:SemanticBadge Text="{x:Bind ViewModel.ActiveTimersCountText, Mode=OneWay}" Tone="Warning" />
                 </StackPanel>
 
@@ -53,169 +114,42 @@
                     </ItemsRepeater.Layout>
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:ActiveTimerDisplayItem">
-                            <Grid>
-                                <Border Style="{StaticResource IosGroupedCardStyle}" Padding="20,16">
-                                    <Grid ColumnSpacing="18">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <!-- Circular Clock Ring (Warning vs Overdue Danger) -->
-                                        <Grid Grid.Column="0" Width="60" Height="60" VerticalAlignment="Center">
-                                            <ProgressRing
-                                                Width="60"
-                                                Height="60"
-                                                IsIndeterminate="False"
-                                                Minimum="0"
-                                                Maximum="100"
-                                                Value="{x:Bind ProgressPercent, Mode=OneWay}"
-                                                Foreground="{ThemeResource WarningPrimaryBrush}"
-                                                Background="{ThemeResource InputFillBrush}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToInverseVis(IsOverdue), Mode=OneWay}" />
-                                            <ProgressRing
-                                                Width="60"
-                                                Height="60"
-                                                IsIndeterminate="False"
-                                                Minimum="0"
-                                                Maximum="100"
-                                                Value="100"
-                                                Foreground="{ThemeResource DangerPrimaryBrush}"
-                                                Background="{ThemeResource DangerSoftBgBrush}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToVis(IsOverdue), Mode=OneWay}" />
-                                            <FontIcon
-                                                Glyph="&#xE916;"
-                                                FontSize="18"
-                                                Foreground="{ThemeResource WarningPrimaryBrush}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToInverseVis(IsOverdue), Mode=OneWay}"
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center" />
-                                            <FontIcon
-                                                Glyph="&#xE916;"
-                                                FontSize="18"
-                                                Foreground="{ThemeResource DangerPrimaryBrush}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToVis(IsOverdue), Mode=OneWay}"
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center" />
-                                        </Grid>
-
-                                        <!-- Title + Badges -->
-                                        <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center">
-                                            <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="4">
-                                                <TextBlock Text="{x:Bind Title}" FontSize="17" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                                                <controls:SemanticBadge Text="{x:Bind StatusText, Mode=OneWay}" Tone="{x:Bind StatusTone, Mode=OneWay}" ShowDot="True" />
-                                                <controls:SemanticBadge
-                                                    Text="{x:Bind AckBadgeText}"
-                                                    Tone="{x:Bind AckTone}"
-                                                    Visibility="{x:Bind views:TimerPage.BoolToVis(HasAckBadge)}" />
-                                            </controls:FlowWrapPanel>
-                                            <TextBlock Text="{x:Bind TargetTimeText}" Style="{StaticResource IosCaptionStyle}" />
-                                        </StackPanel>
-
-                                        <!-- Hero Tabular Countdown -->
-                                        <Grid Grid.Column="2" VerticalAlignment="Center">
-                                            <TextBlock
-                                                Text="{x:Bind RemainingText, Mode=OneWay}"
-                                                Style="{StaticResource IosTimerHeroStyle}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToInverseVis(IsOverdue), Mode=OneWay}" />
-                                            <TextBlock
-                                                Text="{x:Bind RemainingText, Mode=OneWay}"
-                                                Style="{StaticResource IosTimerHeroStyle}"
-                                                Foreground="{ThemeResource DangerPrimaryBrush}"
-                                                Visibility="{x:Bind views:TimerPage.BoolToVis(IsOverdue), Mode=OneWay}" />
-                                        </Grid>
-
-                                        <!-- Actions -->
-                                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <Button Content="+10分" CornerRadius="8" Tag="{x:Bind}" Click="ActiveTimerExtend10_Click" />
-                                            <Button Content="完成" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" Tag="{x:Bind}" Click="ActiveTimerDone_Click" />
-                                            <Button
-                                                Style="{StaticResource IosSubtleIconButtonStyle}"
-                                                ToolTipService.ToolTip="取消计时"
-                                                Tag="{x:Bind}"
-                                                Click="ActiveTimerCancel_Click">
-                                                <FontIcon Glyph="&#xE711;" FontSize="13" Foreground="{ThemeResource DangerSoftFgBrush}" />
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Overdue Highlight Ring -->
-                                <Border
-                                    CornerRadius="12"
-                                    BorderBrush="{ThemeResource DangerBorderBrush}"
-                                    BorderThickness="1.5"
-                                    IsHitTestVisible="False"
-                                    Visibility="{x:Bind views:TimerPage.BoolToVis(IsOverdue), Mode=OneWay}" />
-                            </Grid>
+                            <controls:TimerCard
+                                TimerItem="{x:Bind}"
+                                ExtendFiveRequested="TimerCard_ExtendFiveRequested"
+                                ExtendTenRequested="TimerCard_ExtendTenRequested"
+                                CompleteRequested="TimerCard_CompleteRequested"
+                                CancelRequested="TimerCard_CancelRequested" />
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
             </StackPanel>
 
-            <!-- Compact Quick-Launch & Recommended Templates Strip (Always Accessible) -->
-            <Border Style="{StaticResource IosGroupedCardStyle}" Padding="16,14">
-                <StackPanel Spacing="12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="一键快速计时" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" />
-                        <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-                            <Button Tag="5" Style="{StaticResource IosChipButtonStyle}" Click="QuickLaunchTimer_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource WarningPrimaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Text="5 分钟" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button Tag="15" Style="{StaticResource IosChipButtonStyle}" Click="QuickLaunchTimer_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource WarningPrimaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Text="15 分钟" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button Tag="25" Style="{StaticResource IosChipButtonStyle}" Click="QuickLaunchTimer_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource WarningPrimaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Text="25 分钟番茄" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button Tag="45" Style="{StaticResource IosChipButtonStyle}" Click="QuickLaunchTimer_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource WarningPrimaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Text="45 分钟" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                        </controls:FlowWrapPanel>
-                    </StackPanel>
-
-                    <Border Height="1" Background="{ThemeResource DividerBrush}" />
-
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="快捷添加常用模板" Style="{StaticResource IosCaptionStyle}" />
-                        <controls:FlowWrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-                            <Button Content="+ 洗衣服 · 45 分" Tag="洗衣服|45" Style="{StaticResource IosChipButtonStyle}" Click="StarterTemplate_Click" />
-                            <Button Content="+ 煮饭 · 30 分" Tag="煮饭|30" Style="{StaticResource IosChipButtonStyle}" Click="StarterTemplate_Click" />
-                            <Button Content="+ 休息眼睛 · 20 分" Tag="休息眼睛|20" Style="{StaticResource IosChipButtonStyle}" Click="StarterTemplate_Click" />
-                            <Button Content="+ 泡茶 · 5 分" Tag="泡茶|5" Style="{StaticResource IosChipButtonStyle}" Click="StarterTemplate_Click" />
-                        </controls:FlowWrapPanel>
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- Reusable Timer Templates Responsive Multi-Column Grid -->
+            <!-- Saved Templates Section -->
             <StackPanel Spacing="10">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock Text="我的计时模板" Style="{StaticResource IosSectionHeaderStyle}" VerticalAlignment="Center" />
-                    <controls:SemanticBadge Text="{x:Bind ViewModel.TemplatesCountText, Mode=OneWay}" Tone="Accent" />
+                    <TextBlock Text="计时模板" Style="{StaticResource SectionTitleStyle}" />
+                    <controls:SemanticBadge Text="{x:Bind ViewModel.TemplatesCountText, Mode=OneWay}" Tone="Neutral" />
                 </StackPanel>
 
+                <!-- Empty State (U-17) -->
+                <controls:EmptyState
+                    Visibility="{x:Bind BoolToVis(ViewModel.HasNoTemplates), Mode=OneWay}"
+                    IconGlyph="&#xE916;"
+                    Tone="Warning"
+                    Title="还没有计时模板"
+                    Subtitle="将常用的番茄钟、午休、泡茶时长存为模板，下次一键开启。"
+                    PrimaryActionText="新建模板"
+                    PrimaryActionClicked="NewTimerTemplate_Click" />
+
+                <!-- Template Cards -->
                 <ItemsRepeater
                     ItemsSource="{x:Bind ViewModel.Templates}"
-                    Visibility="{x:Bind views:TimerPage.BoolToVis(ViewModel.HasTemplates), Mode=OneWay}">
+                    Visibility="{x:Bind BoolToVis(ViewModel.HasTemplates), Mode=OneWay}">
                     <ItemsRepeater.Layout>
                         <UniformGridLayout
-                            MinItemWidth="270"
-                            MinItemHeight="132"
+                            MinItemWidth="260"
+                            MinItemHeight="134"
                             MinColumnSpacing="12"
                             MinRowSpacing="12"
                             ItemsStretch="Fill" />
@@ -223,113 +157,113 @@
                     <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:TaskListDisplayItem">
                             <Border
-                                Style="{StaticResource IosGroupedCardStyle}"
+                                Style="{StaticResource IosCardStyle}"
                                 Padding="16,14"
-                                Loaded="TemplateTile_Loaded">
-                                <Grid RowSpacing="12">
+                                Tag="{x:Bind}"
+                                Loaded="TemplateTile_Loaded"
+                                RightTapped="TemplateTile_RightTapped">
+                                <Grid RowSpacing="10">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="*" />
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
 
-                                    <!-- Clickable Header Body -> Edit -->
-                                    <Grid
-                                        Grid.Row="0"
-                                        Background="Transparent"
-                                        Tag="{x:Bind}"
-                                        Tapped="TemplateBody_Tapped">
-                                        <StackPanel Spacing="8">
-                                            <Grid ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-
-                                                <TextBlock
-                                                    Grid.Column="0"
-                                                    Text="{x:Bind Title}"
-                                                    Style="{StaticResource IosItemTitleStyle}"
-                                                    VerticalAlignment="Center" />
-
-                                                <controls:SemanticBadge
-                                                    Grid.Column="1"
-                                                    Text="{x:Bind DurationBadgeText}"
-                                                    Tone="Accent" />
-                                            </Grid>
-
-                                            <controls:FlowWrapPanel HorizontalSpacing="6" VerticalSpacing="4">
-                                                <controls:SemanticBadge
-                                                    Text="运行中"
-                                                    Tone="Warning"
-                                                    ShowDot="True"
-                                                    Visibility="{x:Bind views:TimerPage.BoolToVis(IsRunningTimer)}" />
-                                                <controls:SemanticBadge
-                                                    Text="{x:Bind AckBadgeText}"
-                                                    Tone="{x:Bind AckTone}"
-                                                    Visibility="{x:Bind views:TimerPage.BoolToVis(HasAckBadge)}" />
-                                            </controls:FlowWrapPanel>
-                                        </StackPanel>
-                                    </Grid>
-
-                                    <!-- Tile Footer Actions -->
-                                    <Grid Grid.Row="1" ColumnSpacing="6">
+                                    <Grid Grid.Row="0" ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-
-                                        <Button
+                                        <StackPanel
                                             Grid.Column="0"
-                                            HorizontalAlignment="Stretch"
-                                            CornerRadius="8"
-                                            Style="{StaticResource AccentButtonStyle}"
+                                            Spacing="4"
                                             Tag="{x:Bind}"
-                                            Click="StartTemplate_Click">
-                                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <FontIcon Glyph="&#xE768;" FontSize="11" VerticalAlignment="Center" />
-                                                <TextBlock Text="开始计时" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            Tapped="TemplateBody_Tapped">
+                                            <TextBlock Text="{x:Bind Title}" Style="{StaticResource ItemTitleStyle}" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <controls:SemanticBadge Text="{x:Bind DurationBadgeText}" Tone="Warning" />
+                                                <controls:SemanticBadge
+                                                    Text="{x:Bind AckBadgeText}"
+                                                    Tone="{x:Bind AckTone}"
+                                                    Visibility="{x:Bind HasAckBadge}" />
                                             </StackPanel>
-                                        </Button>
+                                        </StackPanel>
 
                                         <Button
                                             Grid.Column="1"
-                                            Style="{StaticResource IosSubtleIconButtonStyle}"
-                                            ToolTipService.ToolTip="编辑模板"
                                             Tag="{x:Bind}"
-                                            Click="EditTemplate_Click">
-                                            <FontIcon Glyph="&#xE70F;" FontSize="13" />
-                                        </Button>
-
-                                        <Button
-                                            Grid.Column="2"
                                             Style="{StaticResource IosSubtleIconButtonStyle}"
-                                            ToolTipService.ToolTip="删除模板"
-                                            Tag="{x:Bind}"
-                                            Click="DeleteTemplate_Click">
-                                            <FontIcon Glyph="&#xE74D;" FontSize="13" Foreground="{ThemeResource DangerSoftFgBrush}" />
+                                            VerticalAlignment="Top"
+                                            AutomationProperties.Name="模板更多操作"
+                                            Click="TemplateMore_Click">
+                                            <FontIcon Glyph="&#xE712;" FontSize="14" />
                                         </Button>
                                     </Grid>
+
+                                    <Button
+                                        Grid.Row="1"
+                                        Tag="{x:Bind}"
+                                        HorizontalAlignment="Stretch"
+                                        Style="{StaticResource IosChipButtonStyle}"
+                                        AutomationProperties.Name="{x:Bind RunningTimerLabel}"
+                                        Click="StartTemplate_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                            <FontIcon Glyph="&#xE768;" FontSize="11" Foreground="{ThemeResource AccentPrimaryBrush}" />
+                                            <TextBlock Text="{x:Bind RunningTimerLabel}" FontWeight="SemiBold" />
+                                        </StackPanel>
+                                    </Button>
                                 </Grid>
                             </Border>
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
-
-                <!-- Empty State -->
-                <Border
-                    Style="{StaticResource IosGroupedCardStyle}"
-                    Visibility="{x:Bind views:TimerPage.BoolToVis(ViewModel.HasNoTemplates), Mode=OneWay}">
-                    <StackPanel Spacing="8" HorizontalAlignment="Center" Padding="12,18">
-                        <FontIcon Glyph="&#xE916;" FontSize="28" Foreground="{ThemeResource TextTertiaryBrush}" HorizontalAlignment="Center" />
-                        <TextBlock Text="还没有保存的计时模板" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" HorizontalAlignment="Center" />
-                        <TextBlock
-                            Text="点击上方常用模板芯片即可一键添加，或点击右上角「新建模板」自定义时长与提醒方式。"
-                            Style="{StaticResource IosCaptionStyle}"
-                            TextAlignment="Center" />
-                    </StackPanel>
-                </Border>
             </StackPanel>
+
+            <!-- Recommended Starter Templates (N-27: hides already-created titles + Add All CTA) -->
+            <Border
+                Style="{StaticResource IosCardStyle}"
+                Padding="16,14"
+                Visibility="{x:Bind BoolToVis(ViewModel.HasAvailableStarters), Mode=OneWay}">
+                <StackPanel Spacing="10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Grid.Column="0"
+                            Text="推荐模板（点击一键添加）"
+                            Style="{StaticResource SectionTitleStyle}"
+                            VerticalAlignment="Center" />
+                        <Button
+                            Grid.Column="1"
+                            Content="全部添加"
+                            Style="{StaticResource IosChipButtonStyle}"
+                            Padding="10,4"
+                            AutomationProperties.Name="添加全部推荐计时模板"
+                            Click="AddAllStarters_Click" />
+                    </Grid>
+
+                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.AvailableStarters}">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Orientation="Horizontal" Spacing="8" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="vm:StarterTemplateSpec">
+                                <Button
+                                    Tag="{x:Bind}"
+                                    Style="{StaticResource IosChipButtonStyle}"
+                                    AutomationProperties.Name="{x:Bind DisplayLabel}"
+                                    Click="StarterTemplate_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE710;" FontSize="11" Foreground="{ThemeResource AccentPrimaryBrush}" />
+                                        <TextBlock Text="{x:Bind DisplayLabel}" />
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

@@ -1,8 +1,12 @@
+using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -11,27 +15,41 @@ using Microsoft.UI.Xaml.Navigation;
 using TodoAssistant.App.Controls;
 using TodoAssistant.App.Services;
 using TodoAssistant.Core.Data;
+using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Presentation;
 using Windows.Graphics;
 using Windows.System;
+using Windows.UI.Core;
 using WinRT.Interop;
 
 namespace TodoAssistant.App.Views;
 
 public sealed partial class MainWindow : Window
 {
+    private const int DefaultLogicalWidth = 1140;
+    private const int DefaultLogicalHeight = 780;
+    private const int MinLogicalWidth = 860;
+    private const int MinLogicalHeight = 620;
+
     private readonly IntPtr _hwnd;
     private readonly AppWindow _appWindow;
     private readonly PowerMonitorService _powerMonitor;
     private readonly DiagnosticsState _diagnostics;
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
+    private readonly SettingsStore _settingsStore;
     private readonly ReminderOrchestratorService _orchestrator;
     private readonly DialogService _dialogService;
+    private readonly UndoService _undoService;
+    private readonly BannerQueueService _bannerQueue;
 
-    private readonly DispatcherTimer _bannerAutoDismissTimer;
+    private readonly DispatcherTimer _bannerTickTimer;
     private readonly DispatcherTimer _trayMemoryTrimTimer;
-    private Func<Task>? _pendingBannerAction;
+    private BannerMessage? _activeBanner;
+    private int _bannerTotalMs;
+    private int _bannerRemainingMs;
+    private bool _bannerPaused;
     private string _currentPageTag = "today";
     private bool _hasActivated;
     private bool _forceClosing;
@@ -40,17 +58,10 @@ public sealed partial class MainWindow : Window
     private bool _pageUnloadedForTray;
 
     public IntPtr WindowHandle => _hwnd;
-
-    /// <summary>
-    /// S-13 / N-43: True when the main window is visible to the user; false when hidden to system tray.
-    /// </summary>
     public bool IsUserVisible => _isUserVisible;
+    public string CurrentPageTag => _currentPageTag;
 
     public event EventHandler<bool>? UserVisibilityChanged;
-
-    /// <summary>
-    /// Returns true if the application is genuinely exiting; false means hide to tray.
-    /// </summary>
     public event Func<bool>? ClosingToTrayRequested;
 
     public MainWindow(
@@ -62,8 +73,11 @@ public sealed partial class MainWindow : Window
         _powerMonitor = powerMonitor;
         _repository = App.Services.GetRequiredService<TodoRepository>();
         _settings = App.Services.GetRequiredService<AppSettings>();
+        _settingsStore = App.Services.GetRequiredService<SettingsStore>();
         _orchestrator = App.Services.GetRequiredService<ReminderOrchestratorService>();
         _dialogService = App.Services.GetRequiredService<DialogService>();
+        _undoService = App.Services.GetRequiredService<UndoService>();
+        _bannerQueue = App.Services.GetRequiredService<BannerQueueService>();
 
         InitializeComponent();
 
@@ -79,6 +93,7 @@ public sealed partial class MainWindow : Window
         }
 
         SetTitleBar(TitleBarDragArea);
+        ShellBannerOverlay.Translation = new Vector3(0, 0, 24);
 
         string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
         if (File.Exists(icoPath))
@@ -93,24 +108,23 @@ public sealed partial class MainWindow : Window
         }
 
         ContentFrame.NavigationFailed += OnContentFrameNavigationFailed;
+        ContentFrame.Navigated += OnContentFrameNavigated;
 
         ConfigureMinimumSize();
-        ResizeForDpi(1140, 780);
+        RestoreWindowBoundsOrDefault();
         UpdateTitleBarInsets();
 
         _appWindow.Closing += OnAppWindowClosing;
         _appWindow.Changed += OnAppWindowChanged;
         SizeChanged += (_, _) => UpdateTitleBarInsets();
+        RootGrid.PreviewKeyDown += RootGrid_PreviewKeyDown;
         RootGrid.ActualThemeChanged += (_, _) =>
             ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
         Closed += OnWindowClosed;
 
-        _bannerAutoDismissTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4500) };
-        _bannerAutoDismissTimer.Tick += (_, _) =>
-        {
-            _bannerAutoDismissTimer.Stop();
-            ShellInfoBar.IsOpen = false;
-        };
+        // I-18: Smooth 50ms tick timer drives banner auto-dismiss & undo countdown bar (pauses on hover/focus).
+        _bannerTickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        _bannerTickTimer.Tick += OnBannerTick;
 
         // S-17: After 5 minutes hidden in tray, release heavy page tree and trim working set.
         _trayMemoryTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
@@ -126,21 +140,20 @@ public sealed partial class MainWindow : Window
         _powerMonitor.Attach(_hwnd);
         _powerMonitor.DpiChanged += OnMonitorDpiChanged;
         _orchestrator.RemindersUpdated += OnRemindersUpdated;
+        _diagnostics.PropertyChanged += OnDiagnosticsPropertyChanged;
+        _bannerQueue.ActiveBannerChanged += OnActiveBannerChanged;
+        _undoService.EntryChanged += OnUndoEntryChanged;
+        _undoService.UndoCompleted += OnUndoCompleted;
+        _undoService.UndoFailed += OnUndoFailed;
 
-        // Navigate to Today page by default without triggering duplicate selection navigation.
-        _suppressNavSelection = true;
-        try
-        {
-            NavView.SelectedItem = TodayNavItem;
-        }
-        finally
-        {
-            _suppressNavSelection = false;
-        }
+        // I-13: Restore last visited page (or default to "today").
+        string initialTag = NormalizePageTag(_settings.LastPageTag);
+        _currentPageTag = initialTag;
+        SelectNavItemByTag(initialTag);
 
         if (!deferInitialNavigation)
         {
-            NavigateTo("today", useTransition: false);
+            NavigateTo(initialTag, useTransition: false);
         }
         else
         {
@@ -148,6 +161,7 @@ public sealed partial class MainWindow : Window
             TrimProcessWorkingSet();
         }
 
+        UpdateSettingsHealthDot();
         _ = RefreshNavBadgesAsync();
     }
 
@@ -157,15 +171,71 @@ public sealed partial class MainWindow : Window
         ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
     }
 
+    public void UpdateHotkeyHint(string? activeHotkeyDisplay)
+    {
+        _diagnostics.RunOnUi(() =>
+        {
+            string tip = string.IsNullOrWhiteSpace(activeHotkeyDisplay)
+                ? "速记 (Ctrl+K)"
+                : $"速记 (Ctrl+K / {activeHotkeyDisplay})";
+            ToolTipService.SetToolTip(TitleBarQuickAddButton, tip);
+        });
+    }
+
+    public void UpdateSettingsHealthDot()
+    {
+        _diagnostics.RunOnUi(() =>
+        {
+            bool hasIssue = !_diagnostics.ToastRegistered ||
+                            !_diagnostics.ServerRunning ||
+                            !_diagnostics.FirewallTcpRuleExists ||
+                            !_diagnostics.FirewallUdpRuleExists;
+            SettingsHealthDot.Visibility = hasIssue ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(SettingsNavItem, hasIssue ? "设置（检测到待排查异常）" : "设置");
+        });
+    }
+
+    private void OnDiagnosticsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(DiagnosticsState.ToastRegistered)
+            or nameof(DiagnosticsState.ServerRunning)
+            or nameof(DiagnosticsState.FirewallTcpRuleExists)
+            or nameof(DiagnosticsState.FirewallUdpRuleExists))
+        {
+            UpdateSettingsHealthDot();
+        }
+    }
+
+    // =========================================================================
+    // I-18 / I-09a / N-30 / N-31: Global Overlay Banner & Undo Queue
+    // =========================================================================
+
     public static void ShowGlobalBanner(
         string message,
         string? title = null,
         InfoBarSeverity severity = InfoBarSeverity.Informational,
         string? actionLabel = null,
         Func<Task>? actionCallback = null,
-        int autoDismissMs = 4500)
+        int autoDismissMs = 4500,
+        string? technicalDetails = null)
     {
-        App.MainWindowInstance?.ShowBanner(message, title, severity, actionLabel, actionCallback, autoDismissMs);
+        App.MainWindowInstance?.ShowBanner(message, title, severity, actionLabel, actionCallback, autoDismissMs, technicalDetails);
+    }
+
+    public static void ShowErrorBanner(string friendlyMessage, string? title = null, string? technicalDetails = null)
+    {
+        App.MainWindowInstance?.ShowBanner(
+            friendlyMessage,
+            title: title ?? "操作未能完成",
+            severity: InfoBarSeverity.Error,
+            autoDismissMs: 0,
+            technicalDetails: technicalDetails);
+    }
+
+    public static void ShowUndoBanner(string message, Func<Task> undoAction, int ttlMs = 8000)
+    {
+        UndoService undo = App.Services.GetRequiredService<UndoService>();
+        undo.Push(message, undoAction, ttlMs);
     }
 
     public void ShowBanner(
@@ -174,58 +244,201 @@ public sealed partial class MainWindow : Window
         InfoBarSeverity severity = InfoBarSeverity.Informational,
         string? actionLabel = null,
         Func<Task>? actionCallback = null,
-        int autoDismissMs = 4500)
+        int autoDismissMs = 4500,
+        string? technicalDetails = null)
     {
-        _diagnostics.RunOnUi(() =>
+        BannerSeverity mapped = severity switch
         {
-            _bannerAutoDismissTimer.Stop();
-            _pendingBannerAction = actionCallback;
+            InfoBarSeverity.Success => BannerSeverity.Success,
+            InfoBarSeverity.Warning => BannerSeverity.Warning,
+            InfoBarSeverity.Error => BannerSeverity.Error,
+            _ => BannerSeverity.Informational
+        };
 
-            ShellInfoBar.Title = title ?? string.Empty;
-            ShellInfoBar.Message = message;
-            ShellInfoBar.Severity = severity;
+        int? overrideMs = mapped is BannerSeverity.Warning or BannerSeverity.Error
+            ? 0
+            : (autoDismissMs > 0 ? autoDismissMs : (int?)null);
 
-            if (!string.IsNullOrWhiteSpace(actionLabel) && actionCallback is not null)
-            {
-                ShellInfoBarActionButton.Content = actionLabel;
-                ShellInfoBarActionButton.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
-            }
-
-            ShellInfoBar.IsOpen = true;
-            MotionHelper.AnimateFadeSlideIn(ShellInfoBar, offsetY: -8, durationMs: 200);
-
-            if (autoDismissMs > 0)
-            {
-                int effectiveMs = actionCallback is not null ? Math.Max(autoDismissMs, 6000) : autoDismissMs;
-                _bannerAutoDismissTimer.Interval = TimeSpan.FromMilliseconds(effectiveMs);
-                _bannerAutoDismissTimer.Start();
-            }
-        });
+        _bannerQueue.Enqueue(new BannerMessage(
+            Id: Guid.NewGuid(),
+            Message: message,
+            Title: title,
+            Severity: mapped,
+            ActionLabel: actionLabel,
+            ActionCallback: actionCallback,
+            IsUndo: false,
+            TechnicalDetails: technicalDetails,
+            OverrideAutoDismissMs: overrideMs));
     }
+
+    private void OnUndoEntryChanged(object? sender, UndoEntry? entry)
+    {
+        if (entry is null)
+        {
+            return;
+        }
+
+        _bannerQueue.Enqueue(new BannerMessage(
+            Id: entry.Id,
+            Message: entry.Message,
+            Title: null,
+            Severity: BannerSeverity.Success,
+            ActionLabel: "撤销 (Ctrl+Z)",
+            ActionCallback: () => _undoService.TryUndoLatestAsync(),
+            IsUndo: true,
+            OverrideAutoDismissMs: entry.TtlMs));
+    }
+
+    private void OnUndoCompleted(object? sender, string originalMessage)
+    {
+        ShowBanner("已撤销上一项操作。", severity: InfoBarSeverity.Informational, autoDismissMs: 3000);
+        _ = RefreshCurrentPageAsync();
+    }
+
+    private void OnUndoFailed(object? sender, Exception ex)
+    {
+        App.WriteCrashLog("UndoService", ex);
+        UserFacingErrorInfo err = UserFacingError.From(ex, "撤销操作");
+        ShowBanner(err.FriendlyMessage, title: "撤销失败", severity: InfoBarSeverity.Error, technicalDetails: err.TechnicalDetails);
+    }
+
+    private void OnActiveBannerChanged(object? sender, BannerMessage? banner)
+    {
+        _diagnostics.RunOnUi(() => RenderActiveBanner(banner));
+    }
+
+    private void RenderActiveBanner(BannerMessage? banner)
+    {
+        _bannerTickTimer.Stop();
+        _activeBanner = banner;
+        _bannerPaused = false;
+
+        if (banner is null)
+        {
+            ShellInfoBar.IsOpen = false;
+            ShellBannerOverlay.Visibility = Visibility.Collapsed;
+            ShellBannerCountdownBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ShellInfoBar.Title = banner.Title ?? string.Empty;
+        ShellInfoBar.Message = banner.Message;
+        ShellInfoBar.Severity = banner.Severity switch
+        {
+            BannerSeverity.Success => InfoBarSeverity.Success,
+            BannerSeverity.Warning => InfoBarSeverity.Warning,
+            BannerSeverity.Error => InfoBarSeverity.Error,
+            _ => InfoBarSeverity.Informational
+        };
+
+        if (!string.IsNullOrWhiteSpace(banner.ActionLabel) && banner.ActionCallback is not null)
+        {
+            ShellInfoBarActionButton.Content = banner.ActionLabel;
+            ShellInfoBarActionButton.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(ShellInfoBarActionButton, banner.ActionLabel);
+        }
+        else
+        {
+            ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
+        }
+
+        ShellInfoBarCopyDetailsButton.Visibility = !string.IsNullOrWhiteSpace(banner.TechnicalDetails)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        ShellBannerOverlay.Visibility = Visibility.Visible;
+        ShellInfoBar.IsOpen = true;
+        MotionHelper.AnimateFadeSlideIn(ShellBannerOverlay, offsetY: -10, durationMs: 200);
+
+        int effectiveMs = banner.EffectiveAutoDismissMs;
+        if (effectiveMs > 0)
+        {
+            _bannerTotalMs = effectiveMs;
+            _bannerRemainingMs = effectiveMs;
+            ShellBannerCountdownBar.Value = 100;
+            ShellBannerCountdownBar.Visibility = banner.IsUndo ? Visibility.Visible : Visibility.Collapsed;
+            _bannerTickTimer.Start();
+        }
+        else
+        {
+            _bannerTotalMs = 0;
+            _bannerRemainingMs = 0;
+            ShellBannerCountdownBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnBannerTick(object? sender, object e)
+    {
+        if (_bannerPaused || _activeBanner is null || _bannerTotalMs <= 0)
+        {
+            return;
+        }
+
+        _bannerRemainingMs -= 50;
+        if (_bannerRemainingMs <= 0)
+        {
+            _bannerTickTimer.Stop();
+            Guid id = _activeBanner.Id;
+            if (_activeBanner.IsUndo)
+            {
+                _undoService.Clear(id);
+            }
+
+            _bannerQueue.DismissCurrent(id);
+            return;
+        }
+
+        if (ShellBannerCountdownBar.Visibility == Visibility.Visible)
+        {
+            ShellBannerCountdownBar.Value = Math.Clamp(_bannerRemainingMs * 100.0 / _bannerTotalMs, 0, 100);
+        }
+    }
+
+    private void ShellBannerOverlay_PointerEntered(object sender, PointerRoutedEventArgs e) => _bannerPaused = true;
+    private void ShellBannerOverlay_PointerExited(object sender, PointerRoutedEventArgs e) => _bannerPaused = false;
+    private void ShellBannerOverlay_GotFocus(object sender, RoutedEventArgs e) => _bannerPaused = true;
+    private void ShellBannerOverlay_LostFocus(object sender, RoutedEventArgs e) => _bannerPaused = false;
 
     private void ShellInfoBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
     {
-        _bannerAutoDismissTimer.Stop();
-        _pendingBannerAction = null;
-        ShellInfoBarActionButton.Visibility = Visibility.Collapsed;
+        _bannerTickTimer.Stop();
+        if (_activeBanner is BannerMessage current)
+        {
+            if (current.IsUndo)
+            {
+                _undoService.Clear(current.Id);
+            }
+
+            _bannerQueue.DismissCurrent(current.Id);
+        }
     }
 
     private void ShellInfoBarActionButton_Click(object sender, RoutedEventArgs e)
     {
-        Func<Task>? callback = _pendingBannerAction;
-        _pendingBannerAction = null;
-        _bannerAutoDismissTimer.Stop();
-        ShellInfoBar.IsOpen = false;
-
-        if (callback is not null)
+        BannerMessage? current = _activeBanner;
+        if (current?.ActionCallback is null)
         {
-            UiSafe.Run(callback, "执行横幅操作");
+            return;
+        }
+
+        Func<Task> callback = current.ActionCallback;
+        _bannerTickTimer.Stop();
+        _bannerQueue.DismissCurrent(current.Id);
+        UiSafe.Run(callback, current.IsUndo ? "撤销操作" : "执行操作");
+    }
+
+    private void ShellInfoBarCopyDetails_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_activeBanner?.TechnicalDetails))
+        {
+            ClipboardHelper.TrySetText(_activeBanner.TechnicalDetails);
+            ShellInfoBarCopyDetailsButton.Content = "已复制";
         }
     }
+
+    // =========================================================================
+    // Window Lifecycle, Persistence (I-13) & Hide Side Effects (I-25)
+    // =========================================================================
 
     public void ShowAndActivate()
     {
@@ -239,12 +452,24 @@ public sealed partial class MainWindow : Window
 
         if (!_hasActivated)
         {
-            // WinUI 3 requires Window.Activate() FIRST so DesktopWindowXamlSource attaches and paints cleanly.
             _hasActivated = true;
             Activate();
             _appWindow.Show(activateWindow: true);
+            if (_settings.WindowMaximized && _appWindow.Presenter is OverlappedPresenter maxPres)
+            {
+                maxPres.Maximize();
+            }
+
             UpdateTitleBarInsets();
             ThemeResourceLookup.ApplyTitleBarCaptionColors(_appWindow, RootGrid.ActualTheme);
+            // U-16: Move initial focus off the title bar quick-add button without drawing a keyboard focus ring.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ContentFrame.Content is IInitialFocusTarget target)
+                {
+                    target.FocusPrimaryControl();
+                }
+            });
         }
         else
         {
@@ -268,8 +493,6 @@ public sealed partial class MainWindow : Window
         }
 
         SetUserVisible(true);
-
-        // Briefly toggle topmost to reliably surface above PowerShell/Explorer when launched or woken from tray.
         SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetWindowPos(_hwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
         SetForegroundWindow(_hwnd);
@@ -284,6 +507,75 @@ public sealed partial class MainWindow : Window
 
         _isUserVisible = visible;
         UserVisibilityChanged?.Invoke(this, visible);
+    }
+
+    private void PersistWindowState()
+    {
+        if (Program.IsIsolatedDataDir)
+        {
+            return;
+        }
+
+        try
+        {
+            bool isMax = _appWindow.Presenter is OverlappedPresenter p && p.State == OverlappedPresenterState.Maximized;
+            _settings.WindowMaximized = isMax;
+            _settings.LastPageTag = _currentPageTag;
+
+            if (!isMax && !IsIconic(_hwnd))
+            {
+                PointInt32 pos = _appWindow.Position;
+                SizeInt32 size = _appWindow.Size;
+                if (size.Width >= 400 && size.Height >= 300)
+                {
+                    _settings.WindowX = pos.X;
+                    _settings.WindowY = pos.Y;
+                    _settings.WindowWidth = size.Width;
+                    _settings.WindowHeight = size.Height;
+                }
+            }
+
+            _settingsStore.Save(_settings);
+        }
+        catch
+        {
+            // Non-fatal window state save failure.
+        }
+    }
+
+    private void RestoreWindowBoundsOrDefault()
+    {
+        if (!Program.IsIsolatedDataDir &&
+            _settings.WindowWidth is int savedW && savedW >= 600 &&
+            _settings.WindowHeight is int savedH && savedH >= 480 &&
+            _settings.WindowX is int savedX &&
+            _settings.WindowY is int savedY)
+        {
+            try
+            {
+                var savedRect = new RectInt32(savedX, savedY, savedW, savedH);
+                DisplayArea display = DisplayArea.GetFromRect(savedRect, DisplayAreaFallback.None);
+                if (display is not null && display.WorkArea.Width > 0 && display.WorkArea.Height > 0)
+                {
+                    RectInt32 work = display.WorkArea;
+                    double scale = GetDpiScale();
+                    int minW = (int)Math.Round(MinLogicalWidth * scale);
+                    int minH = (int)Math.Round(MinLogicalHeight * scale);
+                    int w = Math.Clamp(savedW, minW, work.Width);
+                    int h = Math.Clamp(savedH, minH, work.Height);
+                    int x = Math.Clamp(savedX, work.X, Math.Max(work.X, work.X + work.Width - w));
+                    int y = Math.Clamp(savedY, work.Y, Math.Max(work.Y, work.Y + work.Height - h));
+                    _appWindow.MoveAndResize(new RectInt32(x, y, w, h));
+                    return;
+                }
+            }
+            catch
+            {
+                // Fallback to primary screen center when saved display is disconnected (I-13).
+            }
+        }
+
+        ResizeForDpi(DefaultLogicalWidth, DefaultLogicalHeight);
     }
 
     private void TrimMemoryWhileHidden()
@@ -316,7 +608,6 @@ public sealed partial class MainWindow : Window
 
     private void OnMonitorDpiChanged(object? sender, uint dpi)
     {
-        // S-38: Recompute DPI-scaled minimum size & title bar insets when dragged across monitors.
         _diagnostics.RunOnUi(() =>
         {
             ConfigureMinimumSize();
@@ -359,8 +650,8 @@ public sealed partial class MainWindow : Window
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
             double scale = GetDpiScale();
-            presenter.PreferredMinimumWidth = (int)Math.Round(860 * scale);
-            presenter.PreferredMinimumHeight = (int)Math.Round(620 * scale);
+            presenter.PreferredMinimumWidth = (int)Math.Round(MinLogicalWidth * scale);
+            presenter.PreferredMinimumHeight = (int)Math.Round(MinLogicalHeight * scale);
         }
     }
 
@@ -391,8 +682,8 @@ public sealed partial class MainWindow : Window
             RectInt32 work = display.WorkArea;
             if (work.Width > 0 && work.Height > 0)
             {
-                int minW = (int)Math.Round(860 * scale);
-                int minH = (int)Math.Round(620 * scale);
+                int minW = (int)Math.Round(MinLogicalWidth * scale);
+                int minH = (int)Math.Round(MinLogicalHeight * scale);
                 int maxW = Math.Max(minW, work.Width - 60);
                 int maxH = Math.Max(minH, work.Height - 60);
                 targetW = Math.Clamp(targetW, minW, maxW);
@@ -406,11 +697,15 @@ public sealed partial class MainWindow : Window
         }
         catch
         {
-            // Fall through to default resize.
+            // Fall through.
         }
 
-        _appWindow.Resize(new SizeInt32(Math.Max(860, targetW), Math.Max(620, targetH)));
+        _appWindow.Resize(new SizeInt32(Math.Max(MinLogicalWidth, targetW), Math.Max(MinLogicalHeight, targetH)));
     }
+
+    // =========================================================================
+    // Navigation & Badges (I-01 / U-16)
+    // =========================================================================
 
     private void OnRemindersUpdated(object? sender, EventArgs e)
     {
@@ -423,9 +718,8 @@ public sealed partial class MainWindow : Window
         {
             TodayViewData data = await _repository.GetTodayViewAsync().ConfigureAwait(false);
             int overdueCount = data.Overdue.Count;
-            int overdueTimerCount = data.Overdue.Count(x => x.Task.TriggerType == TodoAssistant.Core.Models.TriggerType.Timer);
+            int overdueTimerCount = data.Overdue.Count(x => x.Task.TriggerType == TriggerType.Timer);
             int activeTimerCount = data.ActiveTimers.Count + overdueTimerCount;
-            // N-57: Deduplicate overdue timers so tray tooltip doesn't count the same timer in both buckets.
             int trayAttentionCount = Math.Max(0, overdueCount - overdueTimerCount);
 
             _diagnostics.RunOnUi(() =>
@@ -448,38 +742,78 @@ public sealed partial class MainWindow : Window
 
     private void OnContentFrameNavigationFailed(object sender, NavigationFailedEventArgs e)
     {
-        try
-        {
-            string logPath = Path.Combine(AppPaths.DefaultDataDirectory, "navigation-error.log");
-            Directory.CreateDirectory(AppPaths.DefaultDataDirectory);
-            File.AppendAllText(logPath, $"[{DateTimeOffset.Now:O}] Page={e.SourcePageType?.FullName} Error={e.Exception}{Environment.NewLine}");
-        }
-        catch
-        {
-            // Ignore secondary logging failure.
-        }
-
-        ShowBanner($"{e.SourcePageType?.Name}: {e.Exception?.Message}", title: "页面加载失败", severity: InfoBarSeverity.Error, autoDismissMs: 0);
+        App.WriteCrashLog("navigation-error", e.Exception);
+        UserFacingErrorInfo err = UserFacingError.From(e.Exception, "加载页面");
+        ShowBanner(err.FriendlyMessage, title: "页面加载失败", severity: InfoBarSeverity.Error, autoDismissMs: 0, technicalDetails: err.TechnicalDetails);
         e.Handled = true;
     }
 
-    public void ShowQuickAddPlaceholder()
+    private void OnContentFrameNavigated(object sender, NavigationEventArgs e)
     {
-        App.ShowQuickAddGlobal();
+        // U-16: Avoid programmatic focus box artifacts while ensuring keyboard focus leaves title bar buttons.
+        if (ContentFrame.Content is IInitialFocusTarget focusTarget)
+        {
+            DispatcherQueue.TryEnqueue(() => focusTarget.FocusPrimaryControl());
+        }
     }
 
     public void ForceClose()
     {
+        PersistWindowState();
         _forceClosing = true;
         Close();
     }
 
-    public void NavigateToTag(string tag)
+    public void NavigateToTag(string tag, object? parameter = null)
+    {
+        // I-01: Map legacy "diagnostics" tag into Settings › 高级与诊断, and "all" into "plan".
+        if (string.Equals(tag, "diagnostics", StringComparison.OrdinalIgnoreCase))
+        {
+            NavigateToTag("settings", parameter: "advanced");
+            return;
+        }
+
+        string normalized = NormalizePageTag(tag);
+        SelectNavItemByTag(normalized);
+        NavigateTo(normalized, useTransition: true, parameter: parameter);
+    }
+
+    public void NavigateToPlanWithFilter(TriggerType? triggerType = null, string? tagId = null, string? searchQuery = null)
+    {
+        PlanFilterState filter = App.Services.GetRequiredService<PlanFilterState>();
+        if (triggerType.HasValue)
+        {
+            filter.SelectedTriggerType = triggerType;
+        }
+
+        if (tagId is not null)
+        {
+            filter.SelectedTagId = tagId;
+        }
+
+        if (searchQuery is not null)
+        {
+            filter.SearchQuery = searchQuery;
+        }
+
+        NavigateToTag("plan", parameter: "apply_filter");
+    }
+
+    private static string NormalizePageTag(string? tag) => (tag?.Trim().ToLowerInvariant()) switch
+    {
+        "plan" or "all" => "plan",
+        "timer" => "timer",
+        "ai" => "ai",
+        "settings" => "settings",
+        _ => "today"
+    };
+
+    private void SelectNavItemByTag(string normalizedTag)
     {
         NavigationViewItem? targetItem = NavView.MenuItems
             .Concat(NavView.FooterMenuItems)
             .OfType<NavigationViewItem>()
-            .FirstOrDefault(i => string.Equals(i.Tag as string, tag, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(i => string.Equals(i.Tag as string, normalizedTag, StringComparison.OrdinalIgnoreCase));
 
         if (targetItem is not null && !ReferenceEquals(NavView.SelectedItem, targetItem))
         {
@@ -493,8 +827,6 @@ public sealed partial class MainWindow : Window
                 _suppressNavSelection = false;
             }
         }
-
-        NavigateTo(tag, useTransition: true);
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -506,67 +838,107 @@ public sealed partial class MainWindow : Window
 
         if (args.SelectedItem is NavigationViewItem item && item.Tag is string tag)
         {
-            NavigateTo(tag, useTransition: true);
+            NavigateTo(NormalizePageTag(tag), useTransition: true);
         }
     }
 
-    private void NavigateTo(string tag, bool useTransition)
+    private void NavigateTo(string tag, bool useTransition, object? parameter = null)
     {
         _currentPageTag = tag;
         Type pageType = tag switch
         {
             "today" => typeof(TodayPage),
-            "all" => typeof(AllTasksPage),
+            "plan" => typeof(AllTasksPage),
             "timer" => typeof(TimerPage),
             "ai" => typeof(AiAssistantPage),
-            "diagnostics" => typeof(DiagnosticsPage),
             "settings" => typeof(SettingsPage),
             _ => typeof(TodayPage)
         };
 
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
-            NavigationTransitionInfo transition = useTransition
+            NavigationTransitionInfo transition = useTransition && MotionHelper.AnimationsEnabled
                 ? new EntranceNavigationTransitionInfo()
                 : new SuppressNavigationTransitionInfo();
-            ContentFrame.Navigate(pageType, null, transition);
+            ContentFrame.Navigate(pageType, parameter, transition);
+        }
+        else if (parameter is not null)
+        {
+            if (ContentFrame.Content is SettingsPage sp && parameter is string section)
+            {
+                sp.SelectSection(section);
+            }
+            else if (ContentFrame.Content is AllTasksPage ap)
+            {
+                ap.ApplyFilterStateFromSingleton();
+            }
         }
     }
 
-    private void TitleBarQuickAdd_Click(object sender, RoutedEventArgs e)
+    // =========================================================================
+    // Global Shortcuts & Title Bar Actions (I-01 / I-02 / I-11)
+    // =========================================================================
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        App.ShowQuickAddGlobal();
+        // Ctrl+, opens Settings (WinUI KeyboardAccelerator cannot express OEM comma cleanly in XAML).
+        if ((int)e.Key == 188) // VK_OEM_COMMA
+        {
+            CoreVirtualKeyStates ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+            if ((ctrl & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down)
+            {
+                e.Handled = true;
+                NavigateToTag("settings");
+            }
+        }
     }
 
-    private void TitleBarNewTask_Click(object sender, RoutedEventArgs e)
-    {
-        UiSafe.Run(OpenNewTaskDialogAsync, "新建待办");
-    }
+    private void TitleBarQuickAdd_Click(object sender, RoutedEventArgs e) => App.ShowQuickAddGlobal();
+
+    private void TitleBarNewTask_Click(object sender, RoutedEventArgs e) =>
+        UiSafe.Run(() => OpenNewTaskDialogAsync(), "新建待办");
 
     private void ShortcutNav_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        string? tag = sender.Key switch
+        switch (sender.Key)
         {
-            VirtualKey.Number1 => "today",
-            VirtualKey.Number2 => "all",
-            VirtualKey.Number3 => "timer",
-            VirtualKey.Number4 => "ai",
-            VirtualKey.Number5 => "diagnostics",
-            VirtualKey.Number6 => "settings",
-            _ => null
-        };
-
-        if (tag is not null)
-        {
-            NavigateToTag(tag);
-            args.Handled = true;
+            case VirtualKey.Number1:
+                NavigateToTag("today");
+                args.Handled = true;
+                break;
+            case VirtualKey.Number2:
+                NavigateToTag("plan");
+                args.Handled = true;
+                break;
+            case VirtualKey.Number3:
+                NavigateToTag("timer");
+                args.Handled = true;
+                break;
+            case VirtualKey.Number4:
+                NavigateToTag("ai");
+                args.Handled = true;
+                break;
+            case VirtualKey.Number5:
+                NavigateToTag("settings", parameter: "advanced");
+                args.Handled = true;
+                break;
+            case VirtualKey.Number6:
+                NavigateToTag("settings");
+                args.Handled = true;
+                break;
         }
+    }
+
+    private void ShortcutDiagnostics_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        NavigateToTag("settings", parameter: "advanced");
     }
 
     private void ShortcutNewTask_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        UiSafe.Run(OpenNewTaskDialogAsync, "新建待办");
+        UiSafe.Run(() => OpenNewTaskDialogAsync(), "新建待办");
     }
 
     private void ShortcutQuickAdd_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -575,20 +947,169 @@ public sealed partial class MainWindow : Window
         App.ShowQuickAddGlobal();
     }
 
+    private void ShortcutUndo_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        // Preserve native text undo when editing inside TextBox / PasswordBox / RichEditBox.
+        if (RootGrid.XamlRoot is not null)
+        {
+            object? focused = FocusManager.GetFocusedElement(RootGrid.XamlRoot);
+            if (focused is TextBox or PasswordBox or RichEditBox or NumberBox or AutoSuggestBox)
+            {
+                return;
+            }
+        }
+
+        if (_undoService.CanUndo)
+        {
+            args.Handled = true;
+            UiSafe.Run(() => _undoService.TryUndoLatestAsync(), "撤销操作");
+        }
+    }
+
+    private void ShortcutSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (ContentFrame.Content is SettingsPage sp)
+        {
+            sp.FocusSearchBox();
+            return;
+        }
+
+        if (ContentFrame.Content is AllTasksPage ap)
+        {
+            ap.FocusSearchBox();
+            return;
+        }
+
+        NavigateToTag("plan", parameter: "focus_search");
+    }
+
     private void ShortcutRefresh_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
         UiSafe.Run(RefreshCurrentPageAsync, "刷新页面");
     }
 
-    public async Task OpenNewTaskDialogAsync()
+    private void ShortcutHelp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        UiSafe.Run(ShowKeyboardHelpDialogAsync, "快捷键帮助");
+    }
+
+    private async Task ShowKeyboardHelpDialogAsync()
+    {
+        GlobalHotkeyService hotkey = App.Services.GetRequiredService<GlobalHotkeyService>();
+        string globalHotkeyStr = hotkey.ActiveHintOrNull ?? "未启用";
+
+        var rows = new (string Section, (string Keys, string Desc)[] Items)[]
+        {
+            ("全局导航与动作", [
+                ("Ctrl + N", "新建待办"),
+                ("Ctrl + K", "打开速记浮窗"),
+                (globalHotkeyStr, "系统全局呼出速记"),
+                ("Ctrl + F", "聚焦搜索"),
+                ("Ctrl + Z", "撤销最近一项操作"),
+                ("Ctrl + 1 / 2 / 3 / 4", "切换 今天 / 计划 / 计时 / 助手"),
+                ("Ctrl + ,", "打开设置"),
+                ("Ctrl + Shift + D", "打开设置 › 高级与诊断"),
+                ("F5 / F1", "刷新页面 / 查看快捷键帮助")
+            ]),
+            ("今天页与列表操作", [
+                ("↑ / ↓", "移动选中行并联动右侧详情"),
+                ("Space", "完成当前选中任务"),
+                ("Enter", "打开右侧详情 / 窄窗详情"),
+                ("Ctrl + Enter", "编辑任务完整规则"),
+                ("S / T", "推迟 10 分钟 / 推迟到今晚"),
+                ("Delete", "删除任务（可 Ctrl+Z 撤销）"),
+                ("Alt + ← / →", "今天页切换前/后一天"),
+                ("Home / Esc", "回到今天 / 关闭详情面板")
+            ]),
+            ("速记与编辑器", [
+                ("Enter / Shift + Enter", "速记连续添加 / 添加并关闭"),
+                ("Ctrl + Enter", "速记智能解析 / 编辑器保存并关闭"),
+                ("Ctrl + S", "编辑器保存")
+            ])
+        };
+
+        var panel = new StackPanel { Spacing = 14 };
+        foreach (var (section, items) in rows)
+        {
+            var group = new StackPanel { Spacing = 6 };
+            group.Children.Add(new TextBlock
+            {
+                Text = section,
+                Style = Application.Current.Resources["SectionTitleTextStyle"] as Style
+            });
+
+            foreach (var (keys, desc) in items)
+            {
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(168) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var keyBorder = new Border
+                {
+                    Background = ThemeResourceLookup.GetBrush(RootGrid, "InputFillBrush"),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Child = new TextBlock
+                    {
+                        Text = keys,
+                        Style = Application.Current.Resources["MonoTextStyle"] as Style,
+                        Foreground = ThemeResourceLookup.GetBrush(RootGrid, "TextPrimaryBrush")
+                    }
+                };
+                Grid.SetColumn(keyBorder, 0);
+
+                var descBlock = new TextBlock
+                {
+                    Text = desc,
+                    Style = Application.Current.Resources["CaptionTextStyle"] as Style,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(descBlock, 1);
+
+                row.Children.Add(keyBorder);
+                row.Children.Add(descBlock);
+                group.Children.Add(row);
+            }
+
+            panel.Children.Add(group);
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "键盘快捷键",
+            Content = new ScrollViewer { MaxHeight = 480, Content = panel },
+            CloseButtonText = "知道了",
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        await _dialogService.ShowAsync(dialog, RootGrid);
+    }
+
+    public async Task OpenNewTaskDialogAsync(
+        TriggerType? initialTriggerType = null,
+        string? initialTitle = null,
+        string? initialNotes = null,
+        long? initialDueAtMs = null,
+        AckMode? initialAckMode = null)
     {
         if (RootGrid.XamlRoot is null)
         {
             return;
         }
 
-        var dialog = new TaskEditorDialog(_repository, _settings);
+        var dialog = new TaskEditorDialog(
+            _repository,
+            _settings,
+            existingTask: null,
+            initialTriggerType: initialTriggerType,
+            initialTitle: initialTitle,
+            initialNotes: initialNotes,
+            initialDueAtMs: initialDueAtMs,
+            initialAckMode: initialAckMode);
         ContentDialogResult? result = await _dialogService.ShowAsync(dialog, RootGrid);
         if (result is null)
         {
@@ -598,15 +1119,16 @@ public sealed partial class MainWindow : Window
         if (dialog.WasSaved || dialog.WasDeleted || dialog.WasArchiveToggled)
         {
             await RefreshCurrentPageAsync();
-            await RefreshNavBadgesAsync();
-            if (dialog.WasSaved)
+            if (dialog.WasSaved && !string.IsNullOrWhiteSpace(dialog.SavedTaskTitle))
             {
-                ShowBanner("已保存待办。", severity: InfoBarSeverity.Success);
+                ShowBanner(
+                    ActionCopyCatalog.FormatSaved(dialog.SavedTaskTitle, dialog.SavedTriggerType, isEdit: false),
+                    severity: InfoBarSeverity.Success);
             }
         }
     }
 
-    private async Task RefreshCurrentPageAsync()
+    public async Task RefreshCurrentPageAsync()
     {
         if (ContentFrame.Content is IRefreshablePage refreshable)
         {
@@ -618,6 +1140,7 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        PersistWindowState();
         bool shouldExit = _forceClosing || (ClosingToTrayRequested?.Invoke() ?? false);
         if (!shouldExit)
         {
@@ -633,8 +1156,13 @@ public sealed partial class MainWindow : Window
     {
         _orchestrator.RemindersUpdated -= OnRemindersUpdated;
         _powerMonitor.DpiChanged -= OnMonitorDpiChanged;
+        _diagnostics.PropertyChanged -= OnDiagnosticsPropertyChanged;
+        _bannerQueue.ActiveBannerChanged -= OnActiveBannerChanged;
+        _undoService.EntryChanged -= OnUndoEntryChanged;
+        _undoService.UndoCompleted -= OnUndoCompleted;
+        _undoService.UndoFailed -= OnUndoFailed;
         _appWindow.Changed -= OnAppWindowChanged;
-        _bannerAutoDismissTimer.Stop();
+        _bannerTickTimer.Stop();
         _trayMemoryTrimTimer.Stop();
         SetUserVisible(false);
     }
@@ -687,4 +1215,9 @@ public sealed partial class MainWindow : Window
         nint dwMinimumWorkingSetSize,
         nint dwMaximumWorkingSetSize,
         uint flags);
+}
+
+public interface IInitialFocusTarget
+{
+    void FocusPrimaryControl();
 }

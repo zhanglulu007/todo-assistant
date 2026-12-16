@@ -1,19 +1,27 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using TodoAssistant.App.Services;
 using TodoAssistant.App.Views;
 using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
+using TodoAssistant.Core.Recurrence;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
 
-public sealed record TagFilterOption(string? TagId, string DisplayName);
+public sealed record TagFilterOption(string? TagId, string DisplayName, string? ColorHex = null)
+{
+    public bool HasColorDot => !string.IsNullOrEmpty(ColorHex);
+    public SolidColorBrush DotBrush => new(TagBadgeItem.ParseColorOrDefault(ColorHex));
+}
 
 public sealed partial class AllTasksViewModel : ObservableObject
 {
     private readonly TodoRepository _repository;
     private readonly DiagnosticsState _diagnostics;
+    private readonly PlanFilterState _filterState;
     private CancellationTokenSource? _loadCts;
     private long _loadSequence;
 
@@ -39,24 +47,57 @@ public sealed partial class AllTasksViewModel : ObservableObject
     public partial bool HasActiveFilters { get; set; }
 
     [ObservableProperty]
+    public partial int ArchivedCount { get; set; }
+
+    [ObservableProperty]
     public partial string EmptyTitle { get; set; }
 
     [ObservableProperty]
     public partial string EmptySubtitle { get; set; }
 
     [ObservableProperty]
+    public partial string EmptyPrimaryActionText { get; set; }
+
+    [ObservableProperty]
+    public partial string EmptySecondaryActionText { get; set; }
+
+    [ObservableProperty]
     public partial string SummaryText { get; set; }
 
     public event EventHandler? TagOptionsRefreshed;
 
-    public AllTasksViewModel(TodoRepository repository, DiagnosticsState diagnostics)
+    public AllTasksViewModel(
+        TodoRepository repository,
+        DiagnosticsState diagnostics,
+        PlanFilterState filterState)
     {
         _repository = repository;
         _diagnostics = diagnostics;
-        SearchQuery = string.Empty;
-        SummaryText = "加载中...";
+        _filterState = filterState;
+
+        SearchQuery = _filterState.SearchQuery;
+        SelectedTriggerType = _filterState.SelectedTriggerType;
+        SelectedTagId = _filterState.SelectedTagId;
+        ShowArchived = _filterState.ShowArchived;
+
+        SummaryText = "加载中…";
         EmptyTitle = "暂无待办";
         EmptySubtitle = "支持一次性定时、固定周期、完成后间隔、截止日提前提醒、农历周期、工作日与倒计时。";
+        EmptyPrimaryActionText = "新建待办";
+        EmptySecondaryActionText = string.Empty;
+    }
+
+    partial void OnSearchQueryChanged(string value) => _filterState.SearchQuery = value ?? string.Empty;
+    partial void OnSelectedTriggerTypeChanged(TriggerType? value) => _filterState.SelectedTriggerType = value;
+    partial void OnSelectedTagIdChanged(string? value) => _filterState.SelectedTagId = value;
+    partial void OnShowArchivedChanged(bool value) => _filterState.ShowArchived = value;
+
+    public void PullFromFilterState()
+    {
+        SearchQuery = _filterState.SearchQuery;
+        SelectedTriggerType = _filterState.SelectedTriggerType;
+        SelectedTagId = _filterState.SelectedTagId;
+        ShowArchived = _filterState.ShowArchived;
     }
 
     public async Task LoadDebouncedAsync(int delayMs = 250)
@@ -69,7 +110,7 @@ public sealed partial class AllTasksViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
-            // Superseded by newer search/filter input.
+            // Superseded by newer filter input.
         }
         finally
         {
@@ -96,7 +137,6 @@ public sealed partial class AllTasksViewModel : ObservableObject
 
     public void CancelPendingLoads()
     {
-        // S-10: Cancel only; never dispose an in-flight CTS while LoadCoreAsync still reads its Token!
         CancellationTokenSource? prev = Interlocked.Exchange(ref _loadCts, null);
         if (prev is not null)
         {
@@ -120,7 +160,6 @@ public sealed partial class AllTasksViewModel : ObservableObject
     {
         long mySeq = Interlocked.Increment(ref _loadSequence);
 
-        // Snapshot current filter state atomically for this query.
         TriggerType? triggerFilter = SelectedTriggerType;
         string? tagFilter = SelectedTagId;
         string searchFilter = SearchQuery;
@@ -137,24 +176,33 @@ public sealed partial class AllTasksViewModel : ObservableObject
             cancellationToken: ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
-        var tagOpts = new List<TagFilterOption> { new(null, "全部标签") };
-        tagOpts.AddRange(tags.Select(t => new TagFilterOption(t.Id, t.Name)));
+        int archivedCount = await _repository.GetArchivedTaskCountAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
 
+        var tagOpts = new List<TagFilterOption> { new(null, "全部标签") };
+        tagOpts.AddRange(tags.Select(t => new TagFilterOption(t.Id, t.Name, t.ColorHex)));
+
+        // N-39: ShowArchived MUST be included in HasActiveFilters!
         bool hasFilters = !string.IsNullOrWhiteSpace(searchFilter) ||
                           triggerFilter.HasValue ||
-                          !string.IsNullOrEmpty(tagFilter);
+                          !string.IsNullOrEmpty(tagFilter) ||
+                          includeArchived;
+
+        DateTimeOffset nowLocal = DateTimeOffset.Now;
 
         _diagnostics.RunOnUi(() =>
         {
-            // Drop stale responses if a newer query has already been issued.
             if (mySeq != Volatile.Read(ref _loadSequence) || ct.IsCancellationRequested)
             {
                 return;
             }
 
-            List<TaskListDisplayItem> display = items.Select(x => new TaskListDisplayItem(x)).ToList();
+            List<TaskListDisplayItem> display = items.Select(x => new TaskListDisplayItem(x, nowLocal: nowLocal)).ToList();
 
-            bool tagsChanged = TagOptions.Count != tagOpts.Count || !TagOptions.SequenceEqual(tagOpts);
+            bool tagsChanged = TagOptions.Count != tagOpts.Count ||
+                               TagOptions.Zip(tagOpts).Any(p => p.First.TagId != p.Second.TagId ||
+                                                                p.First.DisplayName != p.Second.DisplayName ||
+                                                                p.First.ColorHex != p.Second.ColorHex);
             if (tagsChanged)
             {
                 TagOptions.Clear();
@@ -163,7 +211,6 @@ public sealed partial class AllTasksViewModel : ObservableObject
                     TagOptions.Add(opt);
                 }
 
-                // Clear SelectedTagId only if the tag was deleted.
                 if (SelectedTagId is not null && !tagOpts.Any(o => o.TagId == SelectedTagId))
                 {
                     SelectedTagId = null;
@@ -178,55 +225,137 @@ public sealed partial class AllTasksViewModel : ObservableObject
                 Tasks.Add(item);
             }
 
+            ArchivedCount = archivedCount;
             HasActiveFilters = hasFilters;
             IsEmpty = Tasks.Count == 0;
+
             if (IsEmpty)
             {
                 if (hasFilters)
                 {
                     EmptyTitle = "无匹配结果";
-                    EmptySubtitle = "没有找到符合当前搜索或筛选条件的待办，可尝试清除筛选条件。";
+                    EmptySubtitle = "没有找到符合当前搜索或筛选条件的任务，可清除筛选重试。";
+                    EmptyPrimaryActionText = "清除筛选";
+                    EmptySecondaryActionText = string.Empty;
+                }
+                else if (archivedCount > 0)
+                {
+                    EmptyTitle = "当前没有活跃计划";
+                    EmptySubtitle = $"有 {archivedCount} 项已归档任务处于隐藏状态。";
+                    EmptyPrimaryActionText = "新建待办";
+                    EmptySecondaryActionText = $"显示 {archivedCount} 项已归档";
                 }
                 else
                 {
-                    EmptyTitle = "暂无待办";
+                    EmptyTitle = "还没有计划";
                     EmptySubtitle = "支持一次性定时、固定周期、完成后间隔、截止日提前提醒、农历周期、工作日与倒计时。";
+                    EmptyPrimaryActionText = "新建待办";
+                    EmptySecondaryActionText = string.Empty;
                 }
             }
 
-            SummaryText = hasFilters
-                ? $"筛选结果 {Tasks.Count} 项任务"
-                : $"共 {Tasks.Count} 项任务";
+            int shownArchived = display.Count(d => d.IsArchived);
+            if (includeArchived && shownArchived > 0)
+            {
+                SummaryText = $"共 {Tasks.Count} 项（含 {shownArchived} 项已归档）";
+            }
+            else if (hasFilters)
+            {
+                SummaryText = $"筛选结果 {Tasks.Count} 项";
+            }
+            else
+            {
+                SummaryText = archivedCount > 0
+                    ? $"共 {Tasks.Count} 项（另有 {archivedCount} 项已归档）"
+                    : $"共 {Tasks.Count} 项";
+            }
         });
     }
 
     public async Task ClearFiltersAsync()
     {
-        SearchQuery = string.Empty;
-        SelectedTriggerType = null;
-        SelectedTagId = null;
-        ShowArchived = false;
+        _filterState.Clear();
+        PullFromFilterState();
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    public async Task CompleteOccurrenceAsync(string occurrenceId, string title)
+    {
+        OccurrenceActionResult res = await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatCompleted(title, res.NextIntervalOccurrence?.ScheduledAtMs),
+            async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    public async Task SkipOccurrenceAsync(string occurrenceId, string title)
+    {
+        OccurrenceActionResult res = await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatSkipped(title, res.NextIntervalOccurrence?.ScheduledAtMs),
+            async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    public async Task SnoozeOccurrenceAsync(Occurrence occ, string presetKey, int? minutes = null)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+        long targetMs = presetKey switch
+        {
+            "tonight" => ReminderStateMachine.ComputeSnoozeTonightMs(nowMs, tzId),
+            "tomorrow" => ReminderStateMachine.ComputeSnoozeTomorrowMorningMs(nowMs, tzId),
+            _ => nowMs + Math.Max(1, minutes ?? 10) * 60_000L
+        };
+
+        OccurrenceState prevState = occ.State;
+        long? prevSnooze = occ.SnoozeUntilMs;
+        long? prevNext = occ.NextFireAtMs;
+        int prevNag = occ.NagCount;
+
+        await _repository.SnoozeOccurrenceAsync(occ.Id, targetMs, nowMs, minutes).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatSnoozedTo(targetMs),
+            async () => await _repository.RestoreSnoozeStateAsync(occ.Id, prevState, prevSnooze, prevNext, prevNag).ConfigureAwait(false));
+        await LoadAsync().ConfigureAwait(false);
+    }
+
+    public async Task ScheduleInboxAsync(string taskId, string title, long targetMs)
+    {
+        await _repository.ScheduleInboxTaskAsync(taskId, targetMs).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatScheduledInbox(title, targetMs),
+            async () => await _repository.RevertTaskToInboxAsync(taskId).ConfigureAwait(false));
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task StartTimerAsync(string taskId, string title)
     {
-        await _repository.StartTimerAsync(taskId).ConfigureAwait(false);
-        MainWindow.ShowGlobalBanner($"已开始计时「{title}」。", severity: InfoBarSeverity.Success);
+        Occurrence occ = await _repository.StartTimerAsync(taskId).ConfigureAwait(false);
+        MainWindow.ShowGlobalBanner(
+            ActionCopyCatalog.FormatTimerStarted(title, occ.ScheduledAtMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            severity: InfoBarSeverity.Success);
         await LoadAsync().ConfigureAwait(false);
     }
 
-    public async Task ToggleArchiveAsync(string taskId, bool archived, string title)
+    public async Task ToggleArchiveAsync(string taskId, bool currentlyArchived, string title)
     {
-        await _repository.SetTaskArchivedAsync(taskId, !archived).ConfigureAwait(false);
-        MainWindow.ShowGlobalBanner(!archived ? $"已归档「{title}」。" : $"已恢复「{title}」。");
+        bool next = !currentlyArchived;
+        await _repository.SetTaskArchivedAsync(taskId, next).ConfigureAwait(false);
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatArchived(title, next),
+            async () => await _repository.SetTaskArchivedAsync(taskId, currentlyArchived).ConfigureAwait(false));
         await LoadAsync().ConfigureAwait(false);
     }
 
     public async Task DeleteTaskAsync(string taskId, string title)
     {
+        IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(taskId).ConfigureAwait(false);
+        List<string> tagIds = tags.Select(t => t.Id).ToList();
         await _repository.SoftDeleteTaskAsync(taskId).ConfigureAwait(false);
-        MainWindow.ShowGlobalBanner($"已删除「{title}」。");
+        MainWindow.ShowUndoBanner(
+            ActionCopyCatalog.FormatDeleted(title),
+            async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds).ConfigureAwait(false));
         await LoadAsync().ConfigureAwait(false);
     }
 }

@@ -1,13 +1,15 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using TodoAssistant.App.Views;
+using TodoAssistant.Presentation;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace TodoAssistant.App.Services;
 
 /// <summary>
-/// S-09: Centralized safe wrapper for async void UI event handlers, single-flight action guards,
-/// and COM-resilient clipboard writes.
+/// S-09 / N-55: Centralized safe wrapper for async void UI event handlers, single-flight action guards,
+/// UserFacingError mapping with technical-detail copy, and COM-resilient clipboard writes.
 /// </summary>
 public static class UiSafe
 {
@@ -29,17 +31,7 @@ public static class UiSafe
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "UI action failed in {Context}.", context);
-            App.WriteCrashLog($"UiSafe:{context}", ex);
-            string friendly = FormatFriendlyError(context);
-            if (onError is not null)
-            {
-                onError(friendly);
-            }
-            else
-            {
-                App.ShowGlobalBanner(friendly, Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
-            }
+            ReportError(ex, context, onError, logger);
         }
     }
 
@@ -65,17 +57,7 @@ public static class UiSafe
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "UI single-flight action failed in {Context}.", context);
-            App.WriteCrashLog($"UiSafe:{context}", ex);
-            string friendly = FormatFriendlyError(context);
-            if (onError is not null)
-            {
-                onError(friendly);
-            }
-            else
-            {
-                App.ShowGlobalBanner(friendly, Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
-            }
+            ReportError(ex, context, onError, logger);
         }
         finally
         {
@@ -83,10 +65,20 @@ public static class UiSafe
         }
     }
 
-    private static string FormatFriendlyError(string context) =>
-        string.IsNullOrWhiteSpace(context)
-            ? "操作未能完成，请稍后重试。"
-            : $"{context}未能完成，请稍后重试。";
+    private static void ReportError(Exception ex, string context, Action<string>? onError, ILogger? logger)
+    {
+        logger?.LogError(ex, "UI action failed in {Context}.", context);
+        App.WriteCrashLog($"UiSafe:{context}", ex);
+        UserFacingErrorInfo mapped = UserFacingError.From(ex, context);
+        if (onError is not null)
+        {
+            onError(mapped.FriendlyMessage);
+        }
+        else
+        {
+            MainWindow.ShowErrorBanner(mapped.FriendlyMessage, title: context, technicalDetails: mapped.TechnicalDetails);
+        }
+    }
 }
 
 /// <summary>

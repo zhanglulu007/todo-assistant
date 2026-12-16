@@ -266,6 +266,90 @@ public sealed class TodoRepository
             cancelledOccurrenceIds: cancelledIds));
     }
 
+    /// <summary>
+    /// I-09a: Resurrects a soft-deleted task (and its soft-deleted non-terminal occurrences + optional tags)
+    /// using monotonic HLC so LWW sync converges cleanly after Undo.
+    /// </summary>
+    public async Task<TaskItem?> RestoreDeletedTaskAsync(
+        string taskId,
+        IReadOnlyList<string>? tagIds = null,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        long now = NowMs(nowMs);
+
+        TaskItem? restored = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            TaskItem? task = await GetTaskByIdInTxAsync(conn, tx, taskId, includeDeleted: true, cancellationToken).ConfigureAwait(false);
+            if (task is null)
+            {
+                return null;
+            }
+
+            if (task.Deleted)
+            {
+                task.Deleted = false;
+                task.UpdatedAtMs = now;
+                task.Hlc = _hlc.Tick(now);
+                task.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await UpsertTaskVerbatimInTxAsync(conn, tx, task, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Resurrect soft-deleted non-terminal occurrences and recompute NextFireAtMs.
+            var deletedOccs = new List<Occurrence>();
+            await using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = """
+                    SELECT * FROM occurrences
+                    WHERE task_id = $taskId AND deleted = 1 AND state IN ('pending', 'fired', 'snoozed', 'missed');
+                    """;
+                sel.Parameters.AddWithValue("$taskId", taskId);
+                await using var reader = await sel.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    deletedOccs.Add(ReadOccurrence(reader));
+                }
+            }
+
+            foreach (Occurrence occ in deletedOccs)
+            {
+                occ.Deleted = false;
+                occ.UpdatedAtMs = now;
+                occ.NextFireAtMs = occ.State switch
+                {
+                    OccurrenceState.Snoozed when occ.SnoozeUntilMs.HasValue => occ.SnoozeUntilMs.Value,
+                    OccurrenceState.Pending => ReminderStateMachine.ComputeInitialNextFireAt(task, occ.ScheduledAtMs, now, occ.GetFiredLeadIndices()),
+                    OccurrenceState.Fired when task.AckMode != AckMode.Notify => now + Math.Max(1, task.GetNagPolicy().IntervalMinutes) * 60_000L,
+                    _ => null
+                };
+                occ.Hlc = _hlc.Tick(now);
+                occ.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+                await UpdateOccurrenceRowAsync(conn, tx, occ, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (deletedOccs.Count == 0 && !task.Archived)
+            {
+                await EnsureInitialOccurrencesInTxAsync(conn, tx, task, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (tagIds is { Count: > 0 })
+            {
+                await ReconcileTaskTagsInTxAsync(conn, tx, taskId, tagIds, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            return task;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (restored is not null)
+        {
+            RaiseDataChanged();
+        }
+
+        return restored;
+    }
+
     public async Task SetTaskArchivedAsync(
         string taskId,
         bool archived,
@@ -409,7 +493,7 @@ public sealed class TodoRepository
 
     public async Task<TagItem> CreateOrGetTagAsync(
         string name,
-        string colorHex = "#2563EB",
+        string? colorHex = null,
         long? nowMs = null,
         CancellationToken cancellationToken = default)
     {
@@ -419,11 +503,32 @@ public sealed class TodoRepository
             throw new ArgumentException("Tag name cannot be empty.", nameof(name));
         }
 
-        string color = string.IsNullOrWhiteSpace(colorHex) ? "#2563EB" : colorHex.Trim();
         long now = NowMs(nowMs);
 
         TagItem result = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
+            // U-07 / N-16: When colorHex is omitted, pick the least-used color from the 8-color iOS palette.
+            string color;
+            if (!string.IsNullOrWhiteSpace(colorHex))
+            {
+                color = colorHex.Trim();
+            }
+            else
+            {
+                var existingColors = new List<string>();
+                await using (var colCmd = conn.CreateCommand())
+                {
+                    colCmd.Transaction = tx;
+                    colCmd.CommandText = "SELECT color_hex FROM tags WHERE deleted = 0;";
+                    await using var colReader = await colCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await colReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        existingColors.Add(colReader.GetString(0));
+                    }
+                }
+
+                color = TagPalette.PickLeastUsedColor(existingColors);
+            }
             await using (var findCmd = conn.CreateCommand())
             {
                 findCmd.Transaction = tx;
@@ -1163,7 +1268,8 @@ public sealed class TodoRepository
     public async Task<Occurrence> ReopenOccurrenceAsync(
         string occurrenceId,
         long? nowMs = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool isUndo = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
         long now = NowMs(nowMs);
@@ -1171,6 +1277,7 @@ public sealed class TodoRepository
         Occurrence updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
         {
             (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+            OccurrenceState prevState = occ.State;
 
             OccurrenceTransitionResult transition = ReminderStateMachine.OnReopen(occ, task, now);
             Occurrence next = transition.Updated;
@@ -1180,7 +1287,11 @@ public sealed class TodoRepository
             await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
             if (transition.LogAction.HasValue)
             {
-                await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, null, cancellationToken).ConfigureAwait(false);
+                // N-61 / spec/data-model.md §4: Include {"undo":true,"from":"<prev_state>"} payload on undo/reopen.
+                string payload = JsonSerializer.Serialize(
+                    new ActionLogPayload(Undo: isUndo ? true : null, From: prevState.ToWireString()),
+                    DomainJsonContext.Default.ActionLogPayload);
+                await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, transition.LogAction.Value, now, payload, cancellationToken).ConfigureAwait(false);
             }
 
             // F-23: Revive auto-deleted ad-hoc timer task if reopened (e.g., via Undo).
@@ -1198,6 +1309,145 @@ public sealed class TodoRepository
 
         RaiseDataChanged();
         return updated;
+    }
+
+    /// <summary>
+    /// I-09a: Restores an occurrence's pre-snooze state, SnoozeUntilMs, and NextFireAtMs for undo.
+    /// </summary>
+    public async Task<Occurrence?> RestoreSnoozeStateAsync(
+        string occurrenceId,
+        OccurrenceState prevState,
+        long? prevSnoozeUntilMs,
+        long? prevNextFireAtMs,
+        int prevNagCount,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        long now = NowMs(nowMs);
+
+        Occurrence? updated = await _database.ExecuteWriteAsync(async (conn, tx) =>
+        {
+            (Occurrence occ, TaskItem task) = await GetOccurrenceAndTaskRequiredInTxAsync(conn, tx, occurrenceId, cancellationToken).ConfigureAwait(false);
+            OccurrenceState fromState = occ.State;
+
+            Occurrence next = occ.Clone();
+            next.State = prevState;
+            next.SnoozeUntilMs = prevSnoozeUntilMs;
+            next.NagCount = prevNagCount;
+            next.NextFireAtMs = prevNextFireAtMs ?? (prevState == OccurrenceState.Pending && occ.ScheduledAtMs.HasValue
+                ? ReminderStateMachine.ComputeInitialNextFireAt(task, occ.ScheduledAtMs.Value, now, occ.GetFiredLeadIndices())
+                : null);
+            next.UpdatedAtMs = now;
+            next.Hlc = _hlc.Tick(now);
+            next.LocalSeq = await AppDatabase.NextLocalSeqAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+
+            await UpdateOccurrenceRowAsync(conn, tx, next, cancellationToken).ConfigureAwait(false);
+            string payload = JsonSerializer.Serialize(
+                new ActionLogPayload(Undo: true, From: fromState.ToWireString()),
+                DomainJsonContext.Default.ActionLogPayload);
+            await InsertActionLogInTxAsync(conn, tx, next.Id, task.Id, ActionLogType.Reopen, now, payload, cancellationToken).ConfigureAwait(false);
+            return next;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (updated is not null)
+        {
+            RaiseDataChanged();
+        }
+
+        return updated;
+    }
+
+    /// <summary>
+    /// I-07 / F-03: Schedules an Inbox task to a specific Once timestamp (reversible via RevertTaskToInboxAsync).
+    /// </summary>
+    public async Task<TaskItem?> ScheduleInboxTaskAsync(
+        string taskId,
+        long dueAtMs,
+        AckMode? ackMode = null,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        TaskItem? existing = await GetTaskByIdAsync(taskId, includeDeleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        existing.TriggerType = TriggerType.Once;
+        existing.DueAtMs = dueAtMs;
+        if (ackMode.HasValue)
+        {
+            existing.AckMode = ackMode.Value;
+        }
+
+        return await UpdateTaskAsync(existing, tagIds: null, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// I-09a: Reverts a scheduled task back into Inbox (undo for ScheduleInboxTaskAsync).
+    /// </summary>
+    public async Task<TaskItem?> RevertTaskToInboxAsync(
+        string taskId,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        TaskItem? existing = await GetTaskByIdAsync(taskId, includeDeleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        existing.TriggerType = TriggerType.Inbox;
+        existing.DueAtMs = null;
+        existing.CalendarMode = CalendarMode.Off;
+        return await UpdateTaskAsync(existing, tagIds: null, nowMs: nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// F-12 / F-13: Marks multiple occurrences done cleanly, returning the list of actually completed IDs for batch undo.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> MarkMultipleDoneAsync(
+        IEnumerable<string> occurrenceIds,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        var completed = new List<string>();
+        foreach (string id in occurrenceIds.Distinct(StringComparer.Ordinal))
+        {
+            OccurrenceActionResult res = await MarkDoneAsync(id, nowMs, cancellationToken).ConfigureAwait(false);
+            if (res.UpdatedOccurrence.State == OccurrenceState.Done)
+            {
+                completed.Add(id);
+            }
+        }
+
+        return completed;
+    }
+
+    /// <summary>
+    /// F-12 / F-13: Snoozes multiple occurrences to target timestamp, returning pre-snooze snapshots for batch undo.
+    /// </summary>
+    public async Task<IReadOnlyList<(string OccurrenceId, OccurrenceState PrevState, long? PrevSnoozeUntilMs, long? PrevNextFireAtMs, int PrevNagCount)>> SnoozeMultipleAsync(
+        IEnumerable<string> occurrenceIds,
+        long snoozeUntilMs,
+        long? nowMs = null,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshots = new List<(string, OccurrenceState, long?, long?, int)>();
+        foreach (string id in occurrenceIds.Distinct(StringComparer.Ordinal))
+        {
+            OccurrenceWithTask? before = await GetOccurrenceWithTaskAsync(id, cancellationToken).ConfigureAwait(false);
+            if (before is null || before.Occurrence.State is OccurrenceState.Done or OccurrenceState.Skipped)
+            {
+                continue;
+            }
+
+            await SnoozeOccurrenceAsync(id, snoozeUntilMs, nowMs, cancellationToken: cancellationToken).ConfigureAwait(false);
+            snapshots.Add((id, before.Occurrence.State, before.Occurrence.SnoozeUntilMs, before.Occurrence.NextFireAtMs, before.Occurrence.NagCount));
+        }
+
+        return snapshots;
     }
 
     public Task<FireTransitionResult?> ProcessFireAsync(
@@ -1507,10 +1757,233 @@ public sealed class TodoRepository
             Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
             Dictionary<string, Occurrence> nextOccMap = await LoadNextActiveOccurrenceByTaskIdsAsync(conn, ids, cancellationToken).ConfigureAwait(false);
 
-            return (IReadOnlyList<TaskWithTags>)tasks.Select(t => new TaskWithTags(
+            // I-23 / N-48: Default sort by next reminder time (SnoozeUntilMs ?? ScheduledAtMs), undated/inbox after timed, archived last.
+            var assembled = tasks.Select(t => new TaskWithTags(
                 t,
                 tagsMap.TryGetValue(t.Id, out List<TagItem>? list) ? list : [],
                 nextOccMap.TryGetValue(t.Id, out Occurrence? occ) ? occ : null)).ToList();
+
+            assembled.Sort((a, b) =>
+            {
+                int archCmp = a.Task.Archived.CompareTo(b.Task.Archived);
+                if (archCmp != 0)
+                {
+                    return archCmp;
+                }
+
+                long? timeA = GetEffectiveSortTimeMs(a);
+                long? timeB = GetEffectiveSortTimeMs(b);
+                if (timeA.HasValue && timeB.HasValue)
+                {
+                    int timeCmp = timeA.Value.CompareTo(timeB.Value);
+                    if (timeCmp != 0)
+                    {
+                        return timeCmp;
+                    }
+                }
+                else if (timeA.HasValue != timeB.HasValue)
+                {
+                    return timeA.HasValue ? -1 : 1;
+                }
+
+                return b.Task.UpdatedAtMs.CompareTo(a.Task.UpdatedAtMs);
+            });
+
+            return (IReadOnlyList<TaskWithTags>)assembled;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static long? GetEffectiveSortTimeMs(TaskWithTags item)
+    {
+        if (item.Task.TriggerType is TriggerType.Inbox or TriggerType.Timer)
+        {
+            return item.NextActiveOccurrence?.SnoozeUntilMs ?? item.NextActiveOccurrence?.ScheduledAtMs;
+        }
+
+        return item.NextActiveOccurrence?.SnoozeUntilMs
+               ?? item.NextActiveOccurrence?.ScheduledAtMs
+               ?? item.Task.DueAtMs;
+    }
+
+    public async Task<int> GetArchivedTaskCountAsync(CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT COUNT(*)
+                FROM tasks t
+                WHERE t.deleted = 0
+                  AND t.archived = 1
+                  AND NOT EXISTS (SELECT 1 FROM adhoc_timer_tasks a WHERE a.task_id = t.id);
+                """;
+            object? scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return scalar is null || scalar is DBNull ? 0 : Convert.ToInt32(scalar);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// N-06 / I-03: Fetches upcoming future occurrences in (fromMsExclusive, toMsInclusive] for Today's "接下来" preview.
+    /// </summary>
+    public async Task<IReadOnlyList<OccurrenceWithTask>> GetUpcomingPreviewAsync(
+        long fromMsExclusive,
+        long toMsInclusive,
+        int limit = 5,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                      AND t.trigger_type NOT IN ('inbox', 'timer')
+                      AND o.state IN ('pending', 'snoozed')
+                      AND COALESCE(o.snooze_until_ms, o.scheduled_at_ms) > $fromMs
+                      AND COALESCE(o.snooze_until_ms, o.scheduled_at_ms) <= $toMs
+                    ORDER BY COALESCE(o.snooze_until_ms, o.scheduled_at_ms) ASC
+                    LIMIT $limit;
+                    """;
+                cmd.Parameters.AddWithValue("$fromMs", fromMsExclusive);
+                cmd.Parameters.AddWithValue("$toMs", toMsInclusive);
+                cmd.Parameters.AddWithValue("$limit", Math.Max(1, limit));
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(
+                conn,
+                rows.Select(r => r.Task.Id).Distinct(StringComparer.Ordinal).ToList(),
+                cancellationToken).ConfigureAwait(false);
+
+            return (IReadOnlyList<OccurrenceWithTask>)rows
+                .Select(r => new OccurrenceWithTask(r.Occ, r.Task, tagsMap.TryGetValue(r.Task.Id, out List<TagItem>? list) ? list : []))
+                .ToList();
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// I-03: Fetches occurrences scheduled on a specific local date (used by Today's 7-day date strip).
+    /// </summary>
+    public async Task<(IReadOnlyList<OccurrenceWithTask> Active, IReadOnlyList<OccurrenceWithTask> Completed)> GetOccurrencesForDateAsync(
+        DateOnly localDate,
+        CancellationToken cancellationToken = default)
+    {
+        TimeZoneInfo localTz = TimeZoneInfo.Local;
+        (long dayStartMs, long dayEndMs) = TimeZoneHelper.GetLocalDayBoundsMs(localDate, localTz);
+
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var rows = new List<(Occurrence Occ, TaskItem Task)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                        o.id, o.task_id, o.scheduled_at_ms, o.state, o.snooze_until_ms, o.nag_count,
+                        o.fired_lead_indices_json, o.next_fire_at_ms, o.last_fired_at_ms, o.completed_at_ms,
+                        o.updated_at_ms, o.hlc, o.deleted, o.local_seq,
+                        t.id, t.title, t.notes, t.trigger_type, t.rrule, t.interval_days, t.timer_minutes,
+                        t.due_at_ms, t.time_of_day_minutes, t.timezone, t.lead_reminders_json,
+                        t.lunar_month, t.lunar_day, t.lunar_is_leap, t.ack_mode, t.nag_policy_json,
+                        t.calendar_mode, t.subtasks_json, t.archived, t.created_at_ms, t.updated_at_ms,
+                        t.hlc, t.deleted, t.local_seq
+                    FROM occurrences o
+                    INNER JOIN tasks t ON t.id = o.task_id
+                    WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                      AND t.trigger_type != 'inbox'
+                      AND COALESCE(o.snooze_until_ms, o.scheduled_at_ms) BETWEEN $startMs AND $endMs
+                    ORDER BY COALESCE(o.snooze_until_ms, o.scheduled_at_ms) ASC;
+                    """;
+                cmd.Parameters.AddWithValue("$startMs", dayStartMs);
+                cmd.Parameters.AddWithValue("$endMs", dayEndMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add((ReadOccurrence(reader, 0), ReadTask(reader, 14)));
+                }
+            }
+
+            Dictionary<string, List<TagItem>> tagsMap = await LoadTagsByTaskIdsAsync(
+                conn,
+                rows.Select(r => r.Task.Id).Distinct(StringComparer.Ordinal).ToList(),
+                cancellationToken).ConfigureAwait(false);
+
+            var active = new List<OccurrenceWithTask>();
+            var completed = new List<OccurrenceWithTask>();
+            foreach (var (occ, task) in rows)
+            {
+                var item = new OccurrenceWithTask(occ, task, tagsMap.TryGetValue(task.Id, out List<TagItem>? list) ? list : []);
+                if (occ.State is OccurrenceState.Done or OccurrenceState.Skipped)
+                {
+                    completed.Add(item);
+                }
+                else
+                {
+                    active.Add(item);
+                }
+            }
+
+            return ((IReadOnlyList<OccurrenceWithTask>)active, (IReadOnlyList<OccurrenceWithTask>)completed);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// I-03: Returns the set of local dates in [startDate, startDate + days - 1] that have at least one active occurrence.
+    /// </summary>
+    public async Task<HashSet<DateOnly>> GetDatesWithActiveTasksAsync(
+        DateOnly startDate,
+        int days,
+        CancellationToken cancellationToken = default)
+    {
+        TimeZoneInfo localTz = TimeZoneInfo.Local;
+        (long rangeStartMs, _) = TimeZoneHelper.GetLocalDayBoundsMs(startDate, localTz);
+        (_, long rangeEndMs) = TimeZoneHelper.GetLocalDayBoundsMs(startDate.AddDays(Math.Max(1, days) - 1), localTz);
+
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var dates = new HashSet<DateOnly>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT COALESCE(o.snooze_until_ms, o.scheduled_at_ms) AS eff_ms
+                FROM occurrences o
+                INNER JOIN tasks t ON t.id = o.task_id
+                WHERE o.deleted = 0 AND t.deleted = 0 AND t.archived = 0
+                  AND t.trigger_type NOT IN ('inbox', 'timer')
+                  AND o.state IN ('pending', 'fired', 'snoozed', 'missed')
+                  AND COALESCE(o.snooze_until_ms, o.scheduled_at_ms) BETWEEN $startMs AND $endMs;
+                """;
+            cmd.Parameters.AddWithValue("$startMs", rangeStartMs);
+            cmd.Parameters.AddWithValue("$endMs", rangeEndMs);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!reader.IsDBNull(0))
+                {
+                    long ms = reader.GetInt64(0);
+                    DateOnly d = DateOnly.FromDateTime(TimeZoneHelper.UtcMsToZoned(ms, localTz).DateTime);
+                    dates.Add(d);
+                }
+            }
+
+            return dates;
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1751,6 +2224,47 @@ public sealed class TodoRepository
                 ORDER BY at_ms ASC, local_seq ASC;
                 """;
             cmd.Parameters.AddWithValue("$occId", occurrenceId);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list.Add(new ActionLog
+                {
+                    Id = reader.GetString(0),
+                    OccurrenceId = reader.GetString(1),
+                    TaskId = reader.GetString(2),
+                    Action = EnumWireExtensions.ParseActionLogType(reader.GetString(3)),
+                    DeviceId = reader.GetString(4),
+                    AtMs = reader.GetInt64(5),
+                    PayloadJson = reader.IsDBNull(6) ? null : reader.GetString(6),
+                    LocalSeq = reader.GetInt64(7)
+                });
+            }
+
+            return (IReadOnlyList<ActionLog>)list;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// F-02 / I-04: Returns the most recent action logs across all occurrences of a task for the detail history timeline.
+    /// </summary>
+    public async Task<IReadOnlyList<ActionLog>> GetActionLogsForTaskAsync(
+        string taskId,
+        int limit = 25,
+        CancellationToken cancellationToken = default)
+    {
+        return await _database.ExecuteReadAsync(async conn =>
+        {
+            var list = new List<ActionLog>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, occurrence_id, task_id, action, device_id, at_ms, payload_json, local_seq
+                FROM action_logs
+                WHERE task_id = $taskId
+                ORDER BY at_ms DESC, local_seq DESC
+                LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$taskId", taskId);
+            cmd.Parameters.AddWithValue("$limit", Math.Max(1, limit));
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -2107,7 +2621,7 @@ public sealed class TodoRepository
                     """;
                 upsert.Parameters.AddWithValue("$id", remote.Id);
                 upsert.Parameters.AddWithValue("$name", remote.Name ?? string.Empty);
-                upsert.Parameters.AddWithValue("$color_hex", string.IsNullOrWhiteSpace(remote.ColorHex) ? "#2563EB" : remote.ColorHex);
+                upsert.Parameters.AddWithValue("$color_hex", string.IsNullOrWhiteSpace(remote.ColorHex) ? TagPalette.Colors[0] : remote.ColorHex);
                 upsert.Parameters.AddWithValue("$hlc", remote.Hlc);
                 upsert.Parameters.AddWithValue("$deleted", remote.Deleted ? 1 : 0);
                 upsert.Parameters.AddWithValue("$local_seq", seq);

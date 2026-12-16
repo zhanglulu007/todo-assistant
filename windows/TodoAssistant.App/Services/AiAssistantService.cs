@@ -75,17 +75,11 @@ public sealed class AiAssistantService : IDisposable
     public string GetActiveModeSummary()
     {
         AiRuntimeConfig cfg = GetRuntimeConfig();
-        if (cfg.PreferOfflineAiParser)
-        {
-            return "离线规则模式";
-        }
-
-        if (!HasLlmApiKey)
-        {
-            return "未配置密钥 · 自动使用离线规则";
-        }
-
-        return $"DeepSeek 在线 · {cfg.LlmModel}";
+        return TodoAssistant.Presentation.ActionCopyCatalog.DescribeAiProviderMode(
+            preferOffline: cfg.PreferOfflineAiParser,
+            hasLlmApiKey: HasLlmApiKey,
+            llmBaseUrl: cfg.LlmBaseUrl,
+            llmModel: cfg.LlmModel);
     }
 
     public bool IsOnlineModeActive => !_settings.PreferOfflineAiParser && HasLlmApiKey;

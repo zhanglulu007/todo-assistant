@@ -7,11 +7,23 @@ using TodoAssistant.Core.Data;
 using TodoAssistant.Core.Models;
 using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Settings;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App.ViewModels;
 
+public sealed record StarterTemplateSpec(string Title, int Minutes, string DisplayLabel);
+
 public sealed partial class TimerViewModel : ObservableObject
 {
+    private static readonly StarterTemplateSpec[] AllStarters =
+    [
+        new("番茄专注", 25, "番茄专注 · 25 分钟"),
+        new("午间小憩", 15, "午间小憩 · 15 分钟"),
+        new("泡茶", 5, "泡茶 · 5 分钟"),
+        new("敷面膜", 20, "敷面膜 · 20 分钟"),
+        new("拉伸放松", 10, "拉伸放松 · 10 分钟")
+    ];
+
     private readonly TodoRepository _repository;
     private readonly AppSettings _settings;
     private readonly DiagnosticsState _diagnostics;
@@ -23,6 +35,7 @@ public sealed partial class TimerViewModel : ObservableObject
 
     public ObservableCollection<ActiveTimerDisplayItem> ActiveTimers { get; } = [];
     public ObservableCollection<TaskListDisplayItem> Templates { get; } = [];
+    public ObservableCollection<StarterTemplateSpec> AvailableStarters { get; } = [];
 
     [ObservableProperty]
     public partial bool HasActiveTimers { get; set; }
@@ -32,6 +45,9 @@ public sealed partial class TimerViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool HasNoTemplates { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasAvailableStarters { get; set; }
 
     [ObservableProperty]
     public partial string ActiveTimersCountText { get; set; }
@@ -60,7 +76,6 @@ public sealed partial class TimerViewModel : ObservableObject
         long mySeq = Interlocked.Increment(ref _loadSequence);
         IReadOnlyList<OccurrenceWithTask> active = await _repository.GetActiveTimersAsync().ConfigureAwait(false);
         IReadOnlyList<TaskWithTags> templates = await _repository.GetTimerTemplatesAsync().ConfigureAwait(false);
-        var runningTaskIds = active.Select(a => a.Task.Id).ToHashSet(StringComparer.Ordinal);
 
         _diagnostics.RunOnUi(() =>
         {
@@ -70,25 +85,39 @@ public sealed partial class TimerViewModel : ObservableObject
             }
 
             List<ActiveTimerDisplayItem> activeItems = active.Select(x => new ActiveTimerDisplayItem(x)).ToList();
+            var runningByTask = activeItems
+                .GroupBy(a => a.TaskId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().RemainingText, StringComparer.Ordinal);
+
             List<TaskListDisplayItem> templateItems = templates
-                .Select(x => new TaskListDisplayItem(x, isRunningTimer: runningTaskIds.Contains(x.Task.Id)))
+                .Select(x =>
+                {
+                    bool running = runningByTask.TryGetValue(x.Task.Id, out string? rem);
+                    return new TaskListDisplayItem(x, isRunningTimer: running, runningRemainingText: rem);
+                })
+                .ToList();
+
+            // N-27: Automatically hide starter template chips whose title already exists in Templates.
+            var existingTitles = templates
+                .Select(t => t.Task.Title.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            List<StarterTemplateSpec> remainingStarters = AllStarters
+                .Where(s => !existingTitles.Contains(s.Title))
                 .ToList();
 
             ActiveTimers.Clear();
-            foreach (ActiveTimerDisplayItem a in activeItems)
-            {
-                ActiveTimers.Add(a);
-            }
+            foreach (ActiveTimerDisplayItem a in activeItems) ActiveTimers.Add(a);
 
             Templates.Clear();
-            foreach (TaskListDisplayItem t in templateItems)
-            {
-                Templates.Add(t);
-            }
+            foreach (TaskListDisplayItem t in templateItems) Templates.Add(t);
+
+            AvailableStarters.Clear();
+            foreach (StarterTemplateSpec s in remainingStarters) AvailableStarters.Add(s);
 
             HasActiveTimers = ActiveTimers.Count > 0;
             HasTemplates = Templates.Count > 0;
             HasNoTemplates = Templates.Count == 0;
+            HasAvailableStarters = AvailableStarters.Count > 0;
             ActiveTimersCountText = ActiveTimers.Count.ToString();
             TemplatesCountText = Templates.Count.ToString();
 
@@ -98,10 +127,7 @@ public sealed partial class TimerViewModel : ObservableObject
 
     public void TickTimers()
     {
-        if (ActiveTimers.Count == 0)
-        {
-            return;
-        }
+        if (ActiveTimers.Count == 0) return;
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         bool crossedOvertime = false;
@@ -127,8 +153,10 @@ public sealed partial class TimerViewModel : ObservableObject
         try
         {
             Occurrence occ = await _repository.StartTimerAsync(taskId).ConfigureAwait(false);
-            DateTimeOffset dueLocal = DateTimeOffset.FromUnixTimeMilliseconds(occ.ScheduledAtMs!.Value).ToLocalTime();
-            MainWindow.ShowGlobalBanner($"已开始「{title}」，将于 {dueLocal:HH:mm:ss} 提醒。", severity: InfoBarSeverity.Success);
+            long dueMs = occ.ScheduledAtMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            MainWindow.ShowGlobalBanner(
+                ActionCopyCatalog.FormatTimerStarted(title, dueMs),
+                severity: InfoBarSeverity.Success);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -138,8 +166,7 @@ public sealed partial class TimerViewModel : ObservableObject
     }
 
     /// <summary>
-    /// F-23 / N-28: Starts a one-off ad-hoc countdown backed by local-only <c>adhoc_timer_tasks</c>.
-    /// Never creates permanent templates and never pollutes All Tasks or synced mobile devices.
+    /// F-23 / F-30: Starts an ad-hoc countdown backed by local-only adhoc_timer_tasks using TimerDefaultAckMode.
     /// </summary>
     public async Task QuickStartAdHocTimerAsync(int minutes, string? customTitle = null)
     {
@@ -147,17 +174,18 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
+            AckMode timerAck = EnumWireExtensions.ParseAckMode(_settings.TimerDefaultAckMode);
             var nagPolicy = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120);
             var (task, occ) = await _repository.StartAdhocTimerAsync(
                 minutes: clamped,
-                title: customTitle,
-                ackMode: AckMode.Confirm,
+                title: string.IsNullOrWhiteSpace(customTitle) ? null : customTitle.Trim(),
+                ackMode: timerAck,
                 nagPolicy: nagPolicy,
                 timezone: TimeZoneHelper.GetDefaultIanaTimeZoneId()).ConfigureAwait(false);
 
-            DateTimeOffset dueLocal = DateTimeOffset.FromUnixTimeMilliseconds(occ.ScheduledAtMs!.Value).ToLocalTime();
+            long dueMs = occ.ScheduledAtMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             MainWindow.ShowGlobalBanner(
-                $"已启动临时计时「{task.Title}」（{clamped} 分钟），预计 {dueLocal:HH:mm:ss} 结束。",
+                ActionCopyCatalog.FormatTimerStarted(task.Title, dueMs),
                 severity: InfoBarSeverity.Success);
             await LoadAsync().ConfigureAwait(false);
         }
@@ -173,15 +201,9 @@ public sealed partial class TimerViewModel : ObservableObject
         try
         {
             await _repository.MarkDoneAsync(occurrenceId).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner(
-                $"计时「{title}」已完成。",
-                severity: InfoBarSeverity.Success,
-                actionLabel: "撤销",
-                actionCallback: async () =>
-                {
-                    await _repository.ReopenOccurrenceAsync(occurrenceId).ConfigureAwait(false);
-                    await LoadAsync().ConfigureAwait(false);
-                });
+            MainWindow.ShowUndoBanner(
+                ActionCopyCatalog.FormatCompleted(title),
+                async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -190,13 +212,13 @@ public sealed partial class TimerViewModel : ObservableObject
         }
     }
 
-    public async Task ExtendTenMinutesAsync(string occurrenceId)
+    public async Task ExtendMinutesAsync(string occurrenceId, int minutes)
     {
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
-            await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, 10).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner("倒计时已延长 10 分钟。");
+            await _repository.ExtendOccurrenceMinutesAsync(occurrenceId, minutes).ConfigureAwait(false);
+            MainWindow.ShowGlobalBanner(ActionCopyCatalog.FormatExtendedTimer(minutes), severity: InfoBarSeverity.Success);
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -211,7 +233,9 @@ public sealed partial class TimerViewModel : ObservableObject
         try
         {
             await _repository.MarkSkippedAsync(occurrenceId).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner($"已取消计时「{title}」。");
+            MainWindow.ShowUndoBanner(
+                ActionCopyCatalog.FormatTimerCancelled(title),
+                async () => await _repository.ReopenOccurrenceAsync(occurrenceId, isUndo: true).ConfigureAwait(false));
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -225,8 +249,12 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
+            IReadOnlyList<TagItem> tags = await _repository.GetTagsForTaskAsync(taskId).ConfigureAwait(false);
+            List<string> tagIds = tags.Select(t => t.Id).ToList();
             await _repository.SoftDeleteTaskAsync(taskId).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner($"已删除计时模板「{title}」。");
+            MainWindow.ShowUndoBanner(
+                ActionCopyCatalog.FormatDeleted(title),
+                async () => await _repository.RestoreDeletedTaskAsync(taskId, tagIds).ConfigureAwait(false));
             await LoadAsync().ConfigureAwait(false);
         }
         finally
@@ -240,19 +268,57 @@ public sealed partial class TimerViewModel : ObservableObject
         Interlocked.Increment(ref _localMutationDepth);
         try
         {
+            AckMode timerAck = EnumWireExtensions.ParseAckMode(_settings.TimerDefaultAckMode);
             var task = new TaskItem
             {
                 Title = title,
                 TriggerType = TriggerType.Timer,
                 TimerMinutes = minutes,
                 Timezone = TimeZoneHelper.GetDefaultIanaTimeZoneId(),
-                AckMode = AckMode.Confirm,
+                AckMode = timerAck,
                 NagPolicyJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson(),
                 CalendarMode = CalendarMode.Off
             };
 
             await _repository.CreateTaskAsync(task).ConfigureAwait(false);
-            MainWindow.ShowGlobalBanner($"已添加模板：{title}（{minutes} 分钟）", severity: InfoBarSeverity.Success);
+            MainWindow.ShowGlobalBanner(
+                ActionCopyCatalog.FormatSaved(title, TriggerType.Timer, isEdit: false),
+                severity: InfoBarSeverity.Success);
+            await LoadAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _localMutationDepth);
+        }
+    }
+
+    public async Task AddAllRemainingStartersAsync()
+    {
+        List<StarterTemplateSpec> toAdd = AvailableStarters.ToList();
+        if (toAdd.Count == 0) return;
+
+        Interlocked.Increment(ref _localMutationDepth);
+        try
+        {
+            AckMode timerAck = EnumWireExtensions.ParseAckMode(_settings.TimerDefaultAckMode);
+            string tzId = TimeZoneHelper.GetDefaultIanaTimeZoneId();
+            string nagJson = new NagPolicy(_settings.DefaultNagIntervalMinutes, _settings.DefaultNagMaxCount, 120).ToJson();
+
+            foreach (StarterTemplateSpec spec in toAdd)
+            {
+                await _repository.CreateTaskAsync(new TaskItem
+                {
+                    Title = spec.Title,
+                    TriggerType = TriggerType.Timer,
+                    TimerMinutes = spec.Minutes,
+                    Timezone = tzId,
+                    AckMode = timerAck,
+                    NagPolicyJson = nagJson,
+                    CalendarMode = CalendarMode.Off
+                }).ConfigureAwait(false);
+            }
+
+            MainWindow.ShowGlobalBanner($"已添加 {toAdd.Count} 个常用计时模板", severity: InfoBarSeverity.Success);
             await LoadAsync().ConfigureAwait(false);
         }
         finally

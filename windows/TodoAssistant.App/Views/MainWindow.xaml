@@ -15,11 +15,16 @@
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="ShortcutNav_Invoked" />
             <KeyboardAccelerator Key="Number3" Modifiers="Control" Invoked="ShortcutNav_Invoked" />
             <KeyboardAccelerator Key="Number4" Modifiers="Control" Invoked="ShortcutNav_Invoked" />
+            <!-- Legacy compatibility aliases kept for one release (I-01) -->
             <KeyboardAccelerator Key="Number5" Modifiers="Control" Invoked="ShortcutNav_Invoked" />
             <KeyboardAccelerator Key="Number6" Modifiers="Control" Invoked="ShortcutNav_Invoked" />
+            <KeyboardAccelerator Key="D" Modifiers="Control,Shift" Invoked="ShortcutDiagnostics_Invoked" />
             <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="ShortcutNewTask_Invoked" />
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="ShortcutQuickAdd_Invoked" />
+            <KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="ShortcutUndo_Invoked" />
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="ShortcutSearch_Invoked" />
             <KeyboardAccelerator Key="F5" Invoked="ShortcutRefresh_Invoked" />
+            <KeyboardAccelerator Key="F1" Invoked="ShortcutHelp_Invoked" />
         </Grid.KeyboardAccelerators>
 
         <Grid.RowDefinitions>
@@ -52,14 +57,12 @@
                         VerticalAlignment="Center" />
                     <TextBlock
                         Text="待办助手"
-                        FontSize="13"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextPrimaryBrush}"
+                        Style="{StaticResource SectionTitleTextStyle}"
                         VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
 
-            <!-- Quick Action Cluster -->
+            <!-- Unified Global Action Cluster (I-02: Single New + QuickAdd entry) -->
             <StackPanel
                 Grid.Column="1"
                 Orientation="Horizontal"
@@ -67,8 +70,10 @@
                 VerticalAlignment="Center"
                 Margin="0,0,10,0">
                 <Button
+                    x:Name="TitleBarQuickAddButton"
+                    AutomationProperties.Name="速记"
                     Click="TitleBarQuickAdd_Click"
-                    ToolTipService.ToolTip="快速记录 (Ctrl+K / Alt+Shift+Space)"
+                    ToolTipService.ToolTip="速记 (Ctrl+K)"
                     CornerRadius="8"
                     Padding="11,5"
                     MinHeight="30"
@@ -77,12 +82,14 @@
                     BorderThickness="1">
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE945;" FontSize="12" Foreground="{ThemeResource AccentPrimaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="速记" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="Ctrl+K" FontSize="11" Foreground="{ThemeResource TextTertiaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="速记" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="Ctrl+K" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextTertiaryBrush}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
 
                 <Button
+                    x:Name="TitleBarNewTaskButton"
+                    AutomationProperties.Name="新建待办"
                     Click="TitleBarNewTask_Click"
                     ToolTipService.ToolTip="新建待办 (Ctrl+N)"
                     CornerRadius="8"
@@ -91,7 +98,7 @@
                     Style="{StaticResource AccentButtonStyle}">
                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center" />
-                        <TextBlock Text="新建" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="新建" Style="{StaticResource CaptionTextStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -100,18 +107,23 @@
             <Border x:Name="TitleBarRightSpacer" Grid.Column="2" Width="138" />
         </Grid>
 
-        <!-- Main Navigation Shell -->
+        <!-- Main Navigation Shell (I-01: 今天 / 计划 / 计时 / 助手 ‖ 设置) -->
         <NavigationView
             x:Name="NavView"
             Grid.Row="1"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="False"
             PaneDisplayMode="Auto"
-            OpenPaneLength="216"
+            OpenPaneLength="212"
             SelectionChanged="NavView_SelectionChanged">
 
             <NavigationView.MenuItems>
-                <NavigationViewItem x:Name="TodayNavItem" Tag="today" Content="今天" ToolTipService.ToolTip="今天 (Ctrl+1)">
+                <NavigationViewItem
+                    x:Name="TodayNavItem"
+                    Tag="today"
+                    Content="今天"
+                    AutomationProperties.Name="今天"
+                    ToolTipService.ToolTip="今天 (Ctrl+1)">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE787;" />
                     </NavigationViewItem.Icon>
@@ -119,16 +131,26 @@
                         <InfoBadge
                             x:Name="OverdueBadge"
                             Background="{ThemeResource DangerPrimaryBrush}"
-                            Foreground="White"
+                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
                             Visibility="Collapsed" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="AllNavItem" Tag="all" Content="全部" ToolTipService.ToolTip="全部待办 (Ctrl+2)">
+                <NavigationViewItem
+                    x:Name="PlanNavItem"
+                    Tag="plan"
+                    Content="计划"
+                    AutomationProperties.Name="计划"
+                    ToolTipService.ToolTip="计划 (Ctrl+2)">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE762;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="TimerNavItem" Tag="timer" Content="计时" ToolTipService.ToolTip="计时器 (Ctrl+3)">
+                <NavigationViewItem
+                    x:Name="TimerNavItem"
+                    Tag="timer"
+                    Content="计时"
+                    AutomationProperties.Name="计时"
+                    ToolTipService.ToolTip="计时 (Ctrl+3)">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE916;" />
                     </NavigationViewItem.Icon>
@@ -136,11 +158,16 @@
                         <InfoBadge
                             x:Name="ActiveTimerBadge"
                             Background="{ThemeResource WarningPrimaryBrush}"
-                            Foreground="White"
+                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
                             Visibility="Collapsed" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="AiNavItem" Tag="ai" Content="智能助手" ToolTipService.ToolTip="智能助手 (Ctrl+4)">
+                <NavigationViewItem
+                    x:Name="AiNavItem"
+                    Tag="ai"
+                    Content="助手"
+                    AutomationProperties.Name="助手"
+                    ToolTipService.ToolTip="助手 (Ctrl+4)">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE734;" />
                     </NavigationViewItem.Icon>
@@ -148,51 +175,88 @@
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
-                <NavigationViewItem x:Name="DiagnosticsNavItem" Tag="diagnostics" Content="系统诊断" ToolTipService.ToolTip="系统诊断 (Ctrl+5)">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D9;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem x:Name="SettingsNavItem" Tag="settings" Content="设置" ToolTipService.ToolTip="设置 (Ctrl+6)">
+                <NavigationViewItem
+                    x:Name="SettingsNavItem"
+                    Tag="settings"
+                    Content="设置"
+                    AutomationProperties.Name="设置"
+                    ToolTipService.ToolTip="设置 (Ctrl+,)">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge
+                            x:Name="SettingsHealthDot"
+                            Background="{ThemeResource DangerPrimaryBrush}"
+                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                            Visibility="Collapsed" />
+                    </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
-            <!-- Grouped Canvas Content Host (Explicit AppCanvasBrush + top-left rounded hairline against Mica sidebar) -->
+            <!-- Grouped Canvas Content Host (I-18: Single row; overlay banner NEVER shifts page layout!) -->
             <Grid
                 x:Name="ContentHostGrid"
                 Background="{ThemeResource AppCanvasBrush}"
                 CornerRadius="8,0,0,0"
                 BorderBrush="{ThemeResource NavigationViewContentGridBorderBrush}"
                 BorderThickness="1,1,0,0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
 
-                <!-- Fixed Non-Scrolling Global Feedback & Undo Banner -->
-                <InfoBar
-                    x:Name="ShellInfoBar"
-                    Grid.Row="0"
+                <Frame x:Name="ContentFrame" />
+
+                <!-- I-18 / N-30 / N-31: Floating Overlay Feedback & Undo Banner with Countdown Bar -->
+                <Grid
+                    x:Name="ShellBannerOverlay"
+                    VerticalAlignment="Top"
+                    HorizontalAlignment="Center"
                     Margin="28,12,28,0"
-                    MaxWidth="940"
-                    HorizontalAlignment="Stretch"
-                    IsOpen="False"
-                    Severity="Informational"
-                    Closed="ShellInfoBar_Closed">
-                    <InfoBar.ActionButton>
-                        <Button
-                            x:Name="ShellInfoBarActionButton"
-                            Visibility="Collapsed"
-                            Click="ShellInfoBarActionButton_Click" />
-                    </InfoBar.ActionButton>
-                </InfoBar>
+                    MaxWidth="720"
+                    MinWidth="340"
+                    Visibility="Collapsed"
+                    PointerEntered="ShellBannerOverlay_PointerEntered"
+                    PointerExited="ShellBannerOverlay_PointerExited"
+                    GotFocus="ShellBannerOverlay_GotFocus"
+                    LostFocus="ShellBannerOverlay_LostFocus">
+                    <Grid.Shadow>
+                        <ThemeShadow />
+                    </Grid.Shadow>
 
-                <Frame
-                    x:Name="ContentFrame"
-                    Grid.Row="1" />
+                    <StackPanel Spacing="0">
+                        <InfoBar
+                            x:Name="ShellInfoBar"
+                            IsOpen="False"
+                            Severity="Informational"
+                            Closed="ShellInfoBar_Closed">
+                            <InfoBar.ActionButton>
+                                <Button
+                                    x:Name="ShellInfoBarActionButton"
+                                    AutomationProperties.Name="执行横幅操作"
+                                    CornerRadius="6"
+                                    Visibility="Collapsed"
+                                    Click="ShellInfoBarActionButton_Click" />
+                            </InfoBar.ActionButton>
+                            <InfoBar.Content>
+                                <Button
+                                    x:Name="ShellInfoBarCopyDetailsButton"
+                                    Content="复制详情"
+                                    AutomationProperties.Name="复制错误详情"
+                                    CornerRadius="6"
+                                    Margin="0,0,0,10"
+                                    Visibility="Collapsed"
+                                    Click="ShellInfoBarCopyDetails_Click" />
+                            </InfoBar.Content>
+                        </InfoBar>
+
+                        <ProgressBar
+                            x:Name="ShellBannerCountdownBar"
+                            Height="2.5"
+                            Minimum="0"
+                            Maximum="100"
+                            Value="100"
+                            Margin="6,-2,6,0"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                </Grid>
             </Grid>
         </NavigationView>
     </Grid>

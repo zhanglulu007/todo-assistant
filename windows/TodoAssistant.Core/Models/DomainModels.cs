@@ -200,11 +200,67 @@ public sealed class ActionLog
     public long LocalSeq { get; set; }
 }
 
+public static class TagPalette
+{
+    public static readonly string[] Colors =
+    [
+        "#007AFF", // Blue
+        "#5856D6", // Indigo
+        "#34C759", // Green
+        "#FF9500", // Orange
+        "#FF3B30", // Red
+        "#06B6D4", // Cyan
+        "#EC4899", // Pink
+        "#8E8E93"  // Gray
+    ];
+
+    /// <summary>
+    /// U-07 / N-16: Picks the least-used color from the unified 8-color iOS palette,
+    /// preserving canonical order on ties.
+    /// </summary>
+    public static string PickLeastUsedColor(IEnumerable<string?> existingColors)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (string c in Colors)
+        {
+            counts[c] = 0;
+        }
+
+        foreach (string? hex in existingColors)
+        {
+            if (string.IsNullOrWhiteSpace(hex))
+            {
+                continue;
+            }
+
+            string normalized = hex.Trim();
+            if (counts.ContainsKey(normalized))
+            {
+                counts[normalized]++;
+            }
+        }
+
+        string best = Colors[0];
+        int minCount = int.MaxValue;
+        foreach (string c in Colors)
+        {
+            int count = counts[c];
+            if (count < minCount)
+            {
+                minCount = count;
+                best = c;
+            }
+        }
+
+        return best;
+    }
+}
+
 public sealed class TagItem
 {
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public string ColorHex { get; set; } = "#2563EB";
+    public string ColorHex { get; set; } = TagPalette.Colors[0];
     public string Hlc { get; set; } = string.Empty;
     public bool Deleted { get; set; }
     public long LocalSeq { get; set; }

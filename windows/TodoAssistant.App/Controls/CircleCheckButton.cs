@@ -1,5 +1,6 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
@@ -7,9 +8,11 @@ using Microsoft.UI.Xaml.Media;
 namespace TodoAssistant.App.Controls;
 
 /// <summary>
-/// iOS Reminders-inspired circular task completion button with 34x34 comfortable hit target,
-/// 22x22 semantic-colored ring, clean chromeless ControlTemplate (zero WinUI hover square),
-/// subtle hover fill preview, and spring bounce on click.
+/// U-06 / U-15 / V12: iOS Reminders-inspired circular task completion button with:
+/// - Hover preview, Pressed scale/tint, and Disabled states;
+/// - 600ms locked filled check state upon click (immune to PointerExited flicker);
+/// - High-contrast safe foreground (TextOnAccentFillColorPrimaryBrush instead of hardcoded White);
+/// - Hand cursor &amp; accessible AutomationProperties.Name.
 /// </summary>
 public sealed class CircleCheckButton : Button
 {
@@ -29,14 +32,30 @@ public sealed class CircleCheckButton : Button
             typeof(CircleCheckButton),
             new PropertyMetadata("Accent", OnToneChanged));
 
+    public static readonly DependencyProperty TaskTitleProperty =
+        DependencyProperty.Register(
+            nameof(TaskTitle),
+            typeof(string),
+            typeof(CircleCheckButton),
+            new PropertyMetadata(string.Empty, OnTaskTitleChanged));
+
     private readonly Border _ring;
     private readonly FontIcon _checkIcon;
+    private readonly DispatcherTimer _checkedLockTimer;
     private bool _isHovered;
+    private bool _isPressed;
+    private bool _isCheckedLocked;
 
     public string Tone
     {
         get => (string)GetValue(ToneProperty);
         set => SetValue(ToneProperty, value);
+    }
+
+    public string TaskTitle
+    {
+        get => (string)GetValue(TaskTitleProperty);
+        set => SetValue(TaskTitleProperty, value);
     }
 
     public CircleCheckButton()
@@ -51,6 +70,9 @@ public sealed class CircleCheckButton : Button
         BorderThickness = new Thickness(0);
         HorizontalContentAlignment = HorizontalAlignment.Center;
         VerticalContentAlignment = VerticalAlignment.Center;
+        UseSystemFocusVisuals = true;
+        AutomationProperties.SetName(this, "标记完成");
+        ThemeResourceLookup.SetHandCursor(this);
 
         _checkIcon = new FontIcon
         {
@@ -74,8 +96,17 @@ public sealed class CircleCheckButton : Button
 
         Content = _ring;
 
+        _checkedLockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _checkedLockTimer.Tick += (_, _) =>
+        {
+            _checkedLockTimer.Stop();
+            _isCheckedLocked = false;
+            ApplyVisuals();
+        };
+
         Loaded += (_, _) => ApplyVisuals();
         ActualThemeChanged += (_, _) => ApplyVisuals();
+        IsEnabledChanged += (_, _) => ApplyVisuals();
         PointerEntered += (_, _) =>
         {
             _isHovered = true;
@@ -84,13 +115,25 @@ public sealed class CircleCheckButton : Button
         PointerExited += (_, _) =>
         {
             _isHovered = false;
+            _isPressed = false;
+            ApplyVisuals();
+        };
+        PointerPressed += (_, _) =>
+        {
+            _isPressed = true;
+            ApplyVisuals();
+        };
+        PointerReleased += (_, _) =>
+        {
+            _isPressed = false;
             ApplyVisuals();
         };
         Click += (_, _) =>
         {
-            _ring.Background = ThemeResourceLookup.GetBrush(this, ResolvePrimaryKey());
-            _checkIcon.Foreground = new SolidColorBrush(Colors.White);
-            _checkIcon.Opacity = 1;
+            _isCheckedLocked = true;
+            _checkedLockTimer.Stop();
+            _checkedLockTimer.Start();
+            ApplyVisuals();
             MotionHelper.AnimateCheckBounce(_ring);
         };
     }
@@ -100,6 +143,15 @@ public sealed class CircleCheckButton : Button
         if (d is CircleCheckButton btn)
         {
             btn.ApplyVisuals();
+        }
+    }
+
+    private static void OnTaskTitleChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is CircleCheckButton btn)
+        {
+            string title = e.NewValue as string ?? string.Empty;
+            AutomationProperties.SetName(btn, string.IsNullOrWhiteSpace(title) ? "标记完成" : $"完成「{title}」");
         }
     }
 
@@ -124,9 +176,22 @@ public sealed class CircleCheckButton : Button
     private void ApplyVisuals()
     {
         Brush primary = ThemeResourceLookup.GetBrush(this, ResolvePrimaryKey());
+        _ring.Opacity = IsEnabled ? 1.0 : 0.4;
         _ring.BorderBrush = primary;
 
-        if (_isHovered)
+        if (_isCheckedLocked)
+        {
+            _ring.Background = primary;
+            _checkIcon.Foreground = ThemeResourceLookup.GetBrush(this, "TextOnAccentFillColorPrimaryBrush");
+            _checkIcon.Opacity = 1;
+        }
+        else if (_isPressed && IsEnabled)
+        {
+            _ring.Background = primary;
+            _checkIcon.Foreground = ThemeResourceLookup.GetBrush(this, "TextOnAccentFillColorPrimaryBrush");
+            _checkIcon.Opacity = 0.9;
+        }
+        else if (_isHovered && IsEnabled)
         {
             _ring.Background = ThemeResourceLookup.GetBrush(this, ResolveSoftKey());
             _checkIcon.Foreground = primary;

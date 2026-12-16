@@ -20,10 +20,25 @@ public sealed class AppSettings
 
     // M1 user reminder & hotkey preferences
     public string DefaultAckMode { get; set; } = "notify";
+    public string TimerDefaultAckMode { get; set; } = "confirm";
+    public string QuickAddDefaultPreset { get; set; } = "1h";
+    public string DefaultLeadRemindersJson { get; set; } = "[4320,1440,120]";
     public int DefaultNagIntervalMinutes { get; set; } = 10;
     public int DefaultNagMaxCount { get; set; } = 6;
     public string DefaultCalendarMode { get; set; } = "display";
     public bool QuickAddHotkeyEnabled { get; set; } = true;
+    public string QuickAddHotkey { get; set; } = "Alt+Shift+Space";
+
+    // M3 Desktop window behavior, persistence & feature flags (I-13, I-14, F-30)
+    public string CloseWindowBehavior { get; set; } = "tray"; // "tray" | "exit"
+    public bool HasShownCloseToTrayTip { get; set; }
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public int? WindowWidth { get; set; }
+    public int? WindowHeight { get; set; }
+    public bool WindowMaximized { get; set; }
+    public string LastPageTag { get; set; } = "today";
+    public bool ExperimentalDetailPane { get; set; } = true;
 
     // M3 Quiet Hours (DND) & Daily Missed Summary Digest preferences
     public bool QuietHoursEnabled { get; set; }
@@ -51,6 +66,35 @@ public sealed class AppSettings
     public MissedSummaryPolicy GetMissedSummaryPolicy() => new(
         Enabled: MissedSummaryEnabled,
         SummaryTimeMinutes: Math.Clamp(MissedSummaryTimeMinutes, 0, 1439));
+
+    public IReadOnlyList<int> GetDefaultLeadReminders()
+    {
+        if (string.IsNullOrWhiteSpace(DefaultLeadRemindersJson))
+        {
+            return [4320, 1440, 120];
+        }
+
+        try
+        {
+            List<int>? list = JsonSerializer.Deserialize(DefaultLeadRemindersJson, DomainJsonContext.Default.ListInt32);
+            if (list is null)
+            {
+                return [4320, 1440, 120];
+            }
+
+            return list.Where(m => m > 0).Distinct().OrderDescending().ToArray();
+        }
+        catch (JsonException)
+        {
+            return [4320, 1440, 120];
+        }
+    }
+
+    public void SetDefaultLeadReminders(IEnumerable<int> minutes)
+    {
+        var normalized = minutes.Where(m => m > 0).Distinct().OrderDescending().ToList();
+        DefaultLeadRemindersJson = JsonSerializer.Serialize(normalized, DomainJsonContext.Default.ListInt32);
+    }
 }
 
 [JsonSourceGenerationOptions(
@@ -82,6 +126,9 @@ public static class AppPaths
 
     public static string GetBackupsDirectory(string? dataDirectory = null) =>
         Path.Combine(dataDirectory ?? DefaultDataDirectory, "backups");
+
+    public static string GetAiTurnsPath(string? dataDirectory = null) =>
+        Path.Combine(dataDirectory ?? DefaultDataDirectory, "ai_turns.json");
 }
 
 public sealed class SettingsStore
@@ -185,6 +232,66 @@ public sealed class SettingsStore
             else
             {
                 settings.DefaultAckMode = parsedAck.ToWireString();
+            }
+
+            if (!EnumWireExtensions.TryParseAckMode(settings.TimerDefaultAckMode, out AckMode parsedTimerAck))
+            {
+                settings.TimerDefaultAckMode = AckMode.Confirm.ToWireString();
+                needsSave = true;
+            }
+            else
+            {
+                settings.TimerDefaultAckMode = parsedTimerAck.ToWireString();
+            }
+
+            string normalizedQuickPreset = (settings.QuickAddDefaultPreset?.Trim().ToLowerInvariant()) switch
+            {
+                "1h" => "1h",
+                "tonight" => "tonight",
+                "tomorrow" => "tomorrow",
+                "weekend" => "weekend",
+                "inbox" => "inbox",
+                _ => "1h"
+            };
+            if (!string.Equals(settings.QuickAddDefaultPreset, normalizedQuickPreset, StringComparison.Ordinal))
+            {
+                settings.QuickAddDefaultPreset = normalizedQuickPreset;
+                needsSave = true;
+            }
+
+            string normalizedCloseBehavior = (settings.CloseWindowBehavior?.Trim().ToLowerInvariant()) switch
+            {
+                "exit" => "exit",
+                _ => "tray"
+            };
+            if (!string.Equals(settings.CloseWindowBehavior, normalizedCloseBehavior, StringComparison.Ordinal))
+            {
+                settings.CloseWindowBehavior = normalizedCloseBehavior;
+                needsSave = true;
+            }
+
+            string normalizedHotkey = string.IsNullOrWhiteSpace(settings.QuickAddHotkey)
+                ? "Alt+Shift+Space"
+                : settings.QuickAddHotkey.Trim();
+            if (!string.Equals(settings.QuickAddHotkey, normalizedHotkey, StringComparison.Ordinal))
+            {
+                settings.QuickAddHotkey = normalizedHotkey;
+                needsSave = true;
+            }
+
+            string normalizedLastPage = (settings.LastPageTag?.Trim().ToLowerInvariant()) switch
+            {
+                "today" => "today",
+                "plan" or "all" => "plan",
+                "timer" => "timer",
+                "ai" => "ai",
+                "settings" => "settings",
+                _ => "today"
+            };
+            if (!string.Equals(settings.LastPageTag, normalizedLastPage, StringComparison.Ordinal))
+            {
+                settings.LastPageTag = normalizedLastPage;
+                needsSave = true;
             }
 
             if (settings.DefaultNagIntervalMinutes is < 1 or > 240)

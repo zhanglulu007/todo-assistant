@@ -125,10 +125,19 @@ function Run-ThemeCapture([string]$theme) {
 
             Send-KeysAndWait $hwnd "^3" 900
             Capture-Window $hwnd (Join-Path $OutDir "03-timer-light.png")
+            & $uiaScript -WindowHandle $hwnd.ToInt64() -OutPath (Join-Path $uiaDir "03-timer-light.txt") | Out-Null
+
+            Send-KeysAndWait $hwnd "^4" 900
+            Capture-Window $hwnd (Join-Path $OutDir "04-ai-light.png")
+            & $uiaScript -WindowHandle $hwnd.ToInt64() -OutPath (Join-Path $uiaDir "04-ai-light.txt") | Out-Null
 
             Send-KeysAndWait $hwnd "^6" 900
             Capture-Window $hwnd (Join-Path $OutDir "06-settings-light.png")
             & $uiaScript -WindowHandle $hwnd.ToInt64() -OutPath (Join-Path $uiaDir "06-settings-light.txt") | Out-Null
+
+            Send-KeysAndWait $hwnd "^+d" 900
+            Capture-Window $hwnd (Join-Path $OutDir "07-settings-advanced-light.png")
+            & $uiaScript -WindowHandle $hwnd.ToInt64() -OutPath (Join-Path $uiaDir "07-settings-advanced-light.txt") | Out-Null
         }
         else {
             Capture-Window $hwnd (Join-Path $OutDir "10-today-dark.png")

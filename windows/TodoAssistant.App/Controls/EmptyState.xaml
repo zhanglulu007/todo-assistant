@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="TodoAssistant.App.Controls.EmptyState"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Border Style="{StaticResource IosGroupedCardStyle}" Padding="24,28">
+        <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="460">
+            <Border
+                x:Name="IconCircle"
+                Width="56"
+                Height="56"
+                CornerRadius="28"
+                Background="{ThemeResource AccentSoftBgBrush}"
+                HorizontalAlignment="Center">
+                <FontIcon
+                    x:Name="GlyphIcon"
+                    Glyph="&#xE73E;"
+                    FontSize="24"
+                    Foreground="{ThemeResource AccentPrimaryBrush}"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center" />
+            </Border>
+
+            <TextBlock
+                x:Name="TitleText"
+                Style="{StaticResource ItemTitleStyle}"
+                HorizontalAlignment="Center"
+                TextAlignment="Center" />
+
+            <TextBlock
+                x:Name="SubtitleText"
+                Style="{StaticResource CaptionTextStyle}"
+                TextWrapping="Wrap"
+                HorizontalAlignment="Center"
+                TextAlignment="Center" />
+
+            <Border
+                x:Name="HighlightBorder"
+                Background="{ThemeResource InputFillBrush}"
+                CornerRadius="8"
+                Padding="12,8"
+                Margin="0,4,0,0"
+                HorizontalAlignment="Center"
+                Visibility="Collapsed">
+                <TextBlock
+                    x:Name="HighlightText"
+                    Style="{StaticResource CaptionTextStyle}"
+                    Foreground="{ThemeResource TextPrimaryBrush}"
+                    TextWrapping="Wrap"
+                    TextAlignment="Center" />
+            </Border>
+
+            <StackPanel
+                x:Name="ActionPanel"
+                Orientation="Horizontal"
+                Spacing="10"
+                HorizontalAlignment="Center"
+                Margin="0,6,0,0"
+                Visibility="Collapsed">
+                <Button
+                    x:Name="SecondaryButton"
+                    CornerRadius="8"
+                    Visibility="Collapsed"
+                    Click="SecondaryButton_Click" />
+                <Button
+                    x:Name="PrimaryButton"
+                    CornerRadius="8"
+                    Style="{StaticResource AccentButtonStyle}"
+                    Visibility="Collapsed"
+                    Click="PrimaryButton_Click" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

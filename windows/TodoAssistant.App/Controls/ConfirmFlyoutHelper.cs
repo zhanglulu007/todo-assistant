@@ -86,7 +86,7 @@ public static class ConfirmFlyoutHelper
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(14, 5, 14, 5),
             Background = ThemeResourceLookup.GetBrush(anchor, "DangerPrimaryBrush"),
-            Foreground = new SolidColorBrush(Colors.White),
+            Foreground = ThemeResourceLookup.GetBrush(anchor, "TextOnAccentFillColorPrimaryBrush"),
             BorderThickness = new Thickness(0),
             FontWeight = FontWeights.SemiBold
         };

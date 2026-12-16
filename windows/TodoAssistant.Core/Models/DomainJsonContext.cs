@@ -38,4 +38,6 @@ public sealed record ActionLogPayload(
     [property: JsonPropertyName("snoozeUntilMs")] long? SnoozeUntilMs = null,
     [property: JsonPropertyName("nagCount")] int? NagCount = null,
     [property: JsonPropertyName("leadMinutes")] int? LeadMinutes = null,
-    [property: JsonPropertyName("timerMinutes")] int? TimerMinutes = null);
+    [property: JsonPropertyName("timerMinutes")] int? TimerMinutes = null,
+    [property: JsonPropertyName("undo")] bool? Undo = null,
+    [property: JsonPropertyName("from")] string? From = null);

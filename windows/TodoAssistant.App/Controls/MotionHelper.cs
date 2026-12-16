@@ -2,18 +2,18 @@ using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
-using Microsoft.UI.Xaml.Input;
+using Windows.UI.ViewManagement;
 
 namespace TodoAssistant.App.Controls;
 
 /// <summary>
-/// Reusable Microsoft.UI.Composition motion helpers aligned with TodoAssistant's iOS Fluid Motion spec:
-/// - Spring micro-interactions (dampingRatio = 0.82, snappy ~180ms period)
-/// - Cubic-bezier (0.22, 1, 0.36, 1) ease-out entrance & layout transitions
-/// - Soft breathing opacity pulse for live recording / overdue indicators
+/// Reusable Microsoft.UI.Composition motion helpers aligned with TodoAssistant's iOS Fluid Motion spec.
+/// Respects the OS "Show animations in Windows" (UISettings.AnimationsEnabled) accessibility preference.
 /// </summary>
 public static class MotionHelper
 {
+    private static readonly UISettings SystemUiSettings = new();
+
     private static readonly DependencyProperty HoverScaleAttachedProperty =
         DependencyProperty.RegisterAttached(
             "HoverScaleAttached",
@@ -21,14 +21,9 @@ public static class MotionHelper
             typeof(MotionHelper),
             new PropertyMetadata(false));
 
-    private static readonly DependencyProperty ImplicitOffsetAttachedProperty =
-        DependencyProperty.RegisterAttached(
-            "ImplicitOffsetAttached",
-            typeof(bool),
-            typeof(MotionHelper),
-            new PropertyMetadata(false));
+    public static bool AnimationsEnabled => SystemUiSettings.AnimationsEnabled;
 
-    public static void AttachHoverScale(UIElement element, float hoverScale = 1.012f, float pressScale = 0.985f)
+    public static void AttachHoverScale(UIElement element, float hoverScale = 1.01f, float pressScale = 0.99f)
     {
         if ((bool)element.GetValue(HoverScaleAttachedProperty))
         {
@@ -48,6 +43,11 @@ public static class MotionHelper
 
         void AnimateScale(float target)
         {
+            if (!AnimationsEnabled)
+            {
+                return;
+            }
+
             try
             {
                 UpdateCenterPoint();
@@ -82,6 +82,11 @@ public static class MotionHelper
 
     public static void AnimateFadeSlideIn(UIElement element, double offsetY = 12, int durationMs = 240, int delayMs = 0)
     {
+        if (!AnimationsEnabled)
+        {
+            return;
+        }
+
         try
         {
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
@@ -117,8 +122,52 @@ public static class MotionHelper
         }
     }
 
+    public static void AnimateSlideInFromRight(UIElement element, double offsetX = 24, int durationMs = 260)
+    {
+        if (!AnimationsEnabled)
+        {
+            return;
+        }
+
+        try
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            Visual visual = ElementCompositionPreview.GetElementVisual(element);
+            Compositor compositor = visual.Compositor;
+
+            CubicBezierEasingFunction ease = compositor.CreateCubicBezierEasingFunction(
+                new Vector2(0.22f, 1.0f),
+                new Vector2(0.36f, 1.0f));
+
+            TimeSpan duration = TimeSpan.FromMilliseconds(Math.Max(60, durationMs));
+
+            ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+            opacityAnim.InsertKeyFrame(0f, 0f);
+            opacityAnim.InsertKeyFrame(1f, 1f, ease);
+            opacityAnim.Duration = duration;
+
+            Vector3KeyFrameAnimation translateAnim = compositor.CreateVector3KeyFrameAnimation();
+            translateAnim.InsertKeyFrame(0f, new Vector3((float)offsetX, 0f, 0f));
+            translateAnim.InsertKeyFrame(1f, Vector3.Zero, ease);
+            translateAnim.Duration = duration;
+
+            visual.Opacity = 0f;
+            visual.StartAnimation("Opacity", opacityAnim);
+            visual.StartAnimation("Translation", translateAnim);
+        }
+        catch
+        {
+            // Non-fatal.
+        }
+    }
+
     public static void AnimateCheckBounce(UIElement element)
     {
+        if (!AnimationsEnabled)
+        {
+            return;
+        }
+
         try
         {
             if (element is FrameworkElement fe && fe.ActualWidth > 0 && fe.ActualHeight > 0)
@@ -143,41 +192,13 @@ public static class MotionHelper
         }
     }
 
-    public static void AttachImplicitOffsetAnimation(UIElement element, int durationMs = 240)
+    public static void StartBreathingOpacity(UIElement element, float minOpacity = 0.35f, int cycleMs = 1500)
     {
-        if ((bool)element.GetValue(ImplicitOffsetAttachedProperty))
+        if (!AnimationsEnabled)
         {
             return;
         }
 
-        element.SetValue(ImplicitOffsetAttachedProperty, true);
-
-        try
-        {
-            Visual visual = ElementCompositionPreview.GetElementVisual(element);
-            Compositor compositor = visual.Compositor;
-
-            CubicBezierEasingFunction ease = compositor.CreateCubicBezierEasingFunction(
-                new Vector2(0.22f, 1.0f),
-                new Vector2(0.36f, 1.0f));
-
-            Vector3KeyFrameAnimation offsetAnim = compositor.CreateVector3KeyFrameAnimation();
-            offsetAnim.Target = "Offset";
-            offsetAnim.InsertExpressionKeyFrame(1f, "this.FinalValue", ease);
-            offsetAnim.Duration = TimeSpan.FromMilliseconds(Math.Max(80, durationMs));
-
-            ImplicitAnimationCollection implicitAnimations = visual.ImplicitAnimations ?? compositor.CreateImplicitAnimationCollection();
-            implicitAnimations["Offset"] = offsetAnim;
-            visual.ImplicitAnimations = implicitAnimations;
-        }
-        catch
-        {
-            // Non-fatal.
-        }
-    }
-
-    public static void StartBreathingOpacity(UIElement element, float minOpacity = 0.35f, int cycleMs = 1500)
-    {
         try
         {
             Visual visual = ElementCompositionPreview.GetElementVisual(element);

@@ -17,6 +17,7 @@ using TodoAssistant.Core.Recurrence;
 using TodoAssistant.Core.Scheduling;
 using TodoAssistant.Core.Settings;
 using TodoAssistant.Core.Sync;
+using TodoAssistant.Presentation;
 
 namespace TodoAssistant.App;
 
@@ -156,6 +157,13 @@ public partial class App : Application
                     return true;
                 }
 
+                // I-14: Respect CloseWindowBehavior setting ("exit" vs "tray").
+                if (string.Equals(settings.CloseWindowBehavior, "exit", StringComparison.OrdinalIgnoreCase))
+                {
+                    _ = ExitApplicationAsync();
+                    return true;
+                }
+
                 // Ensure tray icon exists before hiding to tray; if still unavailable (e.g. headless session),
                 // exit cleanly rather than stranding an unreachable hidden process.
                 if (!trayIcon.EnsureCreated())
@@ -164,14 +172,42 @@ public partial class App : Application
                     return true;
                 }
 
+                // I-14: On first hide-to-tray, send a one-time Toast explaining background reminders & tray icon.
+                if (!settings.HasShownCloseToTrayTip && !Program.IsIsolatedDataDir)
+                {
+                    settings.HasShownCloseToTrayTip = true;
+                    try { settingsStore.Save(settings); } catch { }
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await notificationService.SendActionConfirmationToastAsync(
+                                "待办助手仍在后台运行",
+                                "提醒和局域网同步会继续在系统托盘工作，可在「设置 → 通用」更改关闭窗口行为。").ConfigureAwait(false);
+                        }
+                        catch { }
+                    });
+                }
+
                 return false;
             };
 
-            // Attach global Alt+Shift+Space hotkey on main HWND (skip in isolated data-dir mode to avoid colliding with production instance).
+            // Attach global configurable hotkey on main HWND (skip in isolated data-dir mode to avoid colliding with production instance).
             if (!Program.IsIsolatedDataDir)
             {
                 hotkeyService.HotkeyPressed += (_, _) => ShowQuickAddWindow();
-                hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled);
+                hotkeyService.StatusChanged += (_, _) =>
+                {
+                    trayIcon.UpdateHotkeyHint(hotkeyService.ActiveHintOrNull);
+                    _mainWindow?.UpdateHotkeyHint(hotkeyService.ActiveHintOrNull);
+                };
+                hotkeyService.Attach(_mainWindow.WindowHandle, settings.QuickAddHotkeyEnabled, settings.QuickAddHotkey);
+                trayIcon.UpdateHotkeyHint(hotkeyService.ActiveHintOrNull);
+                _mainWindow.UpdateHotkeyHint(hotkeyService.ActiveHintOrNull);
+            }
+            else
+            {
+                hotkeyService.MarkIsolatedMode();
             }
             WriteStartupTrace($"MainWindow created: {_mainWindow.GetWindowDiagnosticSummary()}");
 
@@ -192,10 +228,11 @@ public partial class App : Application
             if (database.IsReadOnlyFallback)
             {
                 _mainWindow.ShowBanner(
-                    $"数据库迁移未完成，当前以只读保护模式启动（{database.MigrationErrorMessage}）。原数据已自动备份。",
+                    "数据库迁移未完成，当前以只读保护模式启动，原数据已自动备份。",
                     title: "只读保护模式",
                     severity: Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error,
-                    autoDismissMs: 0);
+                    autoDismissMs: 0,
+                    technicalDetails: database.MigrationErrorMessage);
             }
 
             // Initialize system tray icon AFTER MainWindow.Activate() so H.NotifyIcon never interferes with initial XAML island setup.
@@ -253,6 +290,7 @@ public partial class App : Application
                     diagnostics.FirewallUdpRuleExists = fw.UdpRuleExists;
                     diagnostics.FirewallStatusText = fw.SummaryText;
                     diagnostics.NetworkProfileWarning = fw.ProfileWarningText;
+                    _mainWindow?.UpdateSettingsHealthDot();
                 });
                 diagnostics.RefreshLanAddresses();
             });
@@ -550,6 +588,10 @@ public partial class App : Application
 
         builder.Services.AddSingleton<DiagnosticsState>();
         builder.Services.AddSingleton<DialogService>();
+        builder.Services.AddSingleton<UndoService>();
+        builder.Services.AddSingleton<BannerQueueService>();
+        builder.Services.AddSingleton<PlanFilterState>();
+        builder.Services.AddSingleton(_ => new AiConversationStore(AppPaths.GetAiTurnsPath(dataDir)));
         builder.Services.AddSingleton<AutostartService>();
         builder.Services.AddSingleton<FirewallService>();
         builder.Services.AddSingleton<PowerMonitorService>();
@@ -573,12 +615,13 @@ public partial class App : Application
         builder.Services.AddSingleton<LanSyncServerService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<LanSyncServerService>());
 
-        builder.Services.AddTransient<TodayViewModel>();
-        builder.Services.AddTransient<AllTasksViewModel>();
-        builder.Services.AddTransient<TimerViewModel>();
-        builder.Services.AddTransient<AiAssistantViewModel>();
-        builder.Services.AddTransient<DiagnosticsViewModel>();
-        builder.Services.AddTransient<SettingsViewModel>();
+        // E-06 / N-38: Singleton ViewModels + NavigationCacheMode keep tab switching <= 120ms and preserve filters.
+        builder.Services.AddSingleton<TodayViewModel>();
+        builder.Services.AddSingleton<AllTasksViewModel>();
+        builder.Services.AddSingleton<TimerViewModel>();
+        builder.Services.AddSingleton<AiAssistantViewModel>();
+        builder.Services.AddSingleton<DiagnosticsViewModel>();
+        builder.Services.AddSingleton<SettingsViewModel>();
 
         return builder.Build();
     }
@@ -664,7 +707,7 @@ public partial class App : Application
             const int IdYes = 6;
 
             string text =
-                $"待办助手启动失败：\n{ex.Message}\n\n" +
+                "待办助手启动时遇到问题，无法正常打开。\n\n" +
                 $"错误日志已保存至：\n{logPath}\n\n" +
                 "是否立即打开本地数据目录以便排查？";
 

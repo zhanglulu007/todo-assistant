@@ -41,6 +41,8 @@ public sealed class NotificationService : INotificationSink, IDisposable
     private bool _pendingColdStartFromToast;
 
     public bool IsRegistered { get; private set; }
+    public bool IsSystemNotificationsEnabled =>
+        IsRegistered && _notifier is not null && _notifier.Setting == NotificationSetting.Enabled;
 
     public NotificationService(
         IReminderScheduler scheduler,
@@ -777,7 +779,7 @@ public sealed class NotificationService : INotificationSink, IDisposable
         int? leadMinutesFired)
     {
         string timeText = occurrence.ScheduledAtMs.HasValue
-            ? DateTimeOffset.FromUnixTimeMilliseconds(occurrence.ScheduledAtMs.Value).ToLocalTime().ToString("MM-dd HH:mm")
+            ? RelativeTimeFormatter.FormatRelativeDateTime(occurrence.ScheduledAtMs.Value)
             : string.Empty;
 
         if (isLeadReminder && leadMinutesFired.HasValue)

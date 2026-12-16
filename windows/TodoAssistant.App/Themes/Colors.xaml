@@ -12,7 +12,9 @@
             <SolidColorBrush x:Key="InputFillBrush" Color="#EFEFF4" />
             <SolidColorBrush x:Key="CardBorderBrush" Color="#14000000" />
             <SolidColorBrush x:Key="DividerBrush" Color="#1A3C3C43" />
+            <SolidColorBrush x:Key="SubtleDividerBrush" Color="#1A3C3C43" />
             <SolidColorBrush x:Key="CardHoverBrush" Color="#0D000000" />
+            <SolidColorBrush x:Key="CardPressedBrush" Color="#18000000" />
 
             <!-- Typography Hierarchy -->
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1C1C1E" />
@@ -56,7 +58,9 @@
             <SolidColorBrush x:Key="InputFillBrush" Color="#26262A" />
             <SolidColorBrush x:Key="CardBorderBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="DividerBrush" Color="#47545458" />
+            <SolidColorBrush x:Key="SubtleDividerBrush" Color="#47545458" />
             <SolidColorBrush x:Key="CardHoverBrush" Color="#14FFFFFF" />
+            <SolidColorBrush x:Key="CardPressedBrush" Color="#20FFFFFF" />
 
             <!-- Typography Hierarchy -->
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F7" />
@@ -99,7 +103,9 @@
             <SolidColorBrush x:Key="InputFillBrush" Color="#26262A" />
             <SolidColorBrush x:Key="CardBorderBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="DividerBrush" Color="#47545458" />
+            <SolidColorBrush x:Key="SubtleDividerBrush" Color="#47545458" />
             <SolidColorBrush x:Key="CardHoverBrush" Color="#14FFFFFF" />
+            <SolidColorBrush x:Key="CardPressedBrush" Color="#20FFFFFF" />
 
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F7" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="#98989F" />
@@ -140,7 +146,9 @@
             <SolidColorBrush x:Key="InputFillBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="CardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="DividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="SubtleDividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="CardHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CardPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
 
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
