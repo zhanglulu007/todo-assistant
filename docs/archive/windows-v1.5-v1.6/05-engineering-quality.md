@@ -81,7 +81,7 @@
 > 切页优化：除 `AiAssistantPage`（已启用 `NavigationCacheMode=Required`，见 `AiAssistantPage.xaml.cs:41`）以外，其余主页面也启用 `NavigationCacheMode="Enabled"`。ViewModel 改为单例或作用域级，不再每次切页都重建 `Transient` 实例（`App.xaml.cs:479-484`）。配合 S-13，页面不可见时暂停计时器。这也能顺带解决 N-38（切页后筛选条件丢失）。
 
 ## E-07 CI 扩展（M1 起）
-现有的 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 包含两个 job：
+现有的 [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) 包含两个 job：
 - Android job：`testDebugUnitTest lintDebug`；
 - Windows job：只跑 `TodoAssistant.Tests` 和 SyncFuzzer，**不编译 App 工程**。
 
@@ -108,9 +108,9 @@ Windows job 需要增加：
 | `App.xaml` | 639 | U-01 拆成 4 个主题文件 |
 
 ## E-10 文档与规范同步（每个里程碑收尾时）
-- [`windows/README.md`](../windows/README.md)：「免打扰模式」改为「夜间静默时段」；D5 接入状态以 S-02 实际完成情况为准；去掉"开始菜单快捷方式"的描述；数据目录补上 `ai_secrets.json`、`backups/`、`logs/`。
-- [`docs/ui-design-system.md`](../docs/ui-design-system.md)：补充桌面专属的组件规范（主从详情、右键菜单、多选操作条、托盘面板、键盘映射表）。
-- [`spec/`](../spec/)：S-32 的解析向量、S-03 的墓碑复活规则、N-21 的凌晨预设定义、E-02 的 DST 向量、F-16 的 ICS 端点、E-03 的本地表版本说明、催办间隔的 UI 取值范围。
+- [`windows/README.md`](../../../windows/README.md)：「免打扰模式」改为「夜间静默时段」；D5 接入状态以 S-02 实际完成情况为准；去掉"开始菜单快捷方式"的描述；数据目录补上 `ai_secrets.json`、`backups/`、`logs/`。
+- [`docs/ui-design-system.md`](../../../docs/ui-design-system.md)：补充桌面专属的组件规范（主从详情、右键菜单、多选操作条、托盘面板、键盘映射表）。
+- [`spec/`](../../../spec/)：S-32 的解析向量、S-03 的墓碑复活规则、N-21 的凌晨预设定义、E-02 的 DST 向量、F-16 的 ICS 端点、E-03 的本地表版本说明、催办间隔的 UI 取值范围。
 - `CHANGELOG.md`：每个版本列出"用户可感知的变化"和"修复的问题编号"。同时修正历史条目中的不实描述：`:162` 把实时解析预览写成了双端都有，`:163` 把引导写成了"3 步"。
 
 ---

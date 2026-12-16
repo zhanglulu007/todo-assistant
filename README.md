@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.5.4"><img src="https://img.shields.io/badge/release-v1.5.4-2563EB?style=flat-square" alt="Release v1.5.4" /></a>
+  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.6.0"><img src="https://img.shields.io/badge/release-v1.6.0-2563EB?style=flat-square" alt="Release v1.6.0" /></a>
   <img src="https://img.shields.io/badge/Android-14%E2%80%9317%20%7C%20Kotlin%20%2B%20Compose-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android Kotlin Compose" />
   <img src="https://img.shields.io/badge/Windows-11%20%7C%20.NET%2010%20%2B%20WinUI%203-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows .NET 10 WinUI 3" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6366F1?style=flat-square" alt="MIT License" /></a>
@@ -41,8 +41,8 @@
   - **物理 AI 键接管与顶部语音悬浮卡片（小米 18 / HyperOS 4，可选 Shizuku）**：免 Root 后台常驻监听实体 AI 键（支持双击 / 长按 / 扩展单击独立绑定，默认双击直达「胖乖生活 · 扫一扫」、长按呼出顶部通知栏样式语音悬浮卡片），内置 5 套 X 轴线性马达硬件预置震感并支持按住说话松手自动转写、卡片内确认执行与一键撤销；
   - **全局入口与日历映射**：系统分享 / 文本划词速记弹窗、独立本地系统日历映射（SHA-256 去重）、7 项提醒可靠性自检中心与 MIUI 权限实时检测。
 - **Windows（C# / .NET 10 + WinUI 3，免打包自包含）**：
-  - 原生 Fluent 2 / Mica 分组圆角设计语言（浅/深色统一 iOS 风格令牌与深色安全弹窗遮罩）、`今天 / 计划 / 计时 / 助手 ‖ 设置` 导航、计划页 4 分段（`即将到来 / 收件箱 / 全部 / 已完成`）与 4 档排序、任意时间改期浮层（`R`）、多选批量操作条（`Ctrl+A` / 原子 `Ctrl+Z` 撤销）、标签管理中心、标题栏全局搜索（`Ctrl+F` 覆盖子任务与标签）、宽窗主从详情面板与渐进式 5 意图任务编辑器；
-  - 托盘迷你待办面板（368×492 失焦自动隐藏）+ 三态动态托盘图标 + Win32 Jump List 与任务栏角标、可拖拽置顶悬浮计时小窗（最多 3 个堆叠）与计时模板 Emoji/排序、分类型 Toast 操作按钮与强提醒循环铃声、多额外静默时段与通知隐私模式、4 步首次使用引导、与 Android 100% 互通的 JSON 全量备份 / CSV 导出 / 每日自动 SQLite 快照恢复、每周只读版本更新检查，以及「设置 › 高级与诊断」脱敏诊断包导出。
+  - 原生 Fluent 2 / Mica 分组圆角设计语言（浅/深色统一 iOS 风格令牌与深色安全弹窗遮罩）、与 Android 9/9 黄金向量完全对齐的 `ReminderPresentation` 状态呈现与快照式 `UndoToken` 原子撤销、`今天 / 计划 / 计时 / 助手 ‖ 设置` 导航、今天页本周完成与连胜统计、计划页 4 分段（`即将到来 / 收件箱 / 全部 / 已完成` 含 30 天完成趋势图）与 4 档排序、任意时间改期浮层（`R`）、多选批量操作条（`Ctrl+A` / 原子 `Ctrl+Z` 撤销）、标签管理中心、标题栏全局搜索（`Ctrl+F` 覆盖子任务与标签）、宽窗主从详情面板与渐进式 5 意图任务编辑器；
+  - 托盘迷你待办面板（368×492 失焦自动隐藏）+ 三态动态托盘图标 + Win32 Jump List 与任务栏角标、可拖拽置顶悬浮计时小窗（最多 3 个堆叠）与计时模板 Emoji/排序、分类型 Toast 操作按钮与强提醒循环铃声、多额外静默时段与通知隐私模式、4 步首次使用引导、与 Android 100% 互通的 JSON 全量备份 / CSV 导出 / RFC 5545 ICS 日历导出与本机只读订阅（`127.0.0.1` + Token）/ 每日自动 SQLite 快照恢复、每周只读版本更新检查，以及「设置 › 高级与诊断」脱敏诊断包导出。
 
 ### 4. DeepSeek 自然语言与语音助手（可选）
 - 支持 DeepSeek 官方及 OpenAI 兼容 Function Calling（7 个标准工具：新建、修改、完成/跳过、推迟、计时、删除、查询），附带当前时间、农历/节假日与活跃任务上下文。
@@ -74,11 +74,11 @@ todo-assistant/
 
 ## 安装与上手
 
-从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.5.4`）：
+从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.6.0`）：
 
-1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.5.4.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
+1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.6.0.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
    - 如需局域网同步，可在「设置 → 局域网同步与配对」一键配置 Windows 防火墙规则（放行 TCP `52817` 与 UDP `52818`），或以管理员身份运行 [windows/tools/add-firewall-rule.ps1](windows/tools/add-firewall-rule.ps1)。
-2. **Android 端**：安装 `TodoAssistant-Android-v1.5.4.apk`（需 Android 14 / API 34 及以上）。
+2. **Android 端**：安装 `TodoAssistant-Android-v1.6.0.apk`（需 Android 14 / API 34 及以上）。
    - 首次启动按引导进入「提醒可靠性中心」完成通知、精确闹钟与自启动授权；
    - 打开 Windows 端「设置 → 生成配对二维码」，手机端扫码即可完成局域网加密配对；
    - **桌面小部件添加（小米 HyperOS 4）**：进入 **「设置 → 小部件与磁贴」** 一键添加「自由缩放版（今日待办 3×3）」或「HyperOS 原生堆叠版（今日待办 2×2 / 4×2、一键计时 2×2）」；
@@ -108,8 +108,8 @@ Push-Location android
 .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --no-configuration-cache
 Pop-Location
 
-# 4. 双端一键验证与打包（产物输出至 releases/v1.5.4/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4
+# 4. 双端一键验证与打包（产物输出至 releases/v1.6.0/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.6.0
 ```
 
 > 说明：Android Release 构建在存在 `android/keystore.properties` 时使用外部正式签名密钥；否则回退至本机签名以便开发自用与侧载覆盖升级。详细构建与调试命令见 [android/README.md](android/README.md) 与 [windows/README.md](windows/README.md)。
@@ -119,7 +119,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version
 ## 文档导航
 
 - **架构与设计**：[docs/design.md](docs/design.md) · [docs/ui-design-system.md](docs/ui-design-system.md) · [docs/README.md](docs/README.md)
-- **跨端协议规范**：[spec/data-model.md](spec/data-model.md) · [spec/protocol.md](spec/protocol.md) · [spec/recurrence.md](spec/recurrence.md) · [spec/ai-assistant.md](spec/ai-assistant.md)
+- **跨端协议规范**：[spec/data-model.md](spec/data-model.md) · [spec/protocol.md](spec/protocol.md) · [spec/recurrence.md](spec/recurrence.md) · [spec/ai-assistant.md](spec/ai-assistant.md) · [spec/drafts/v2-model-extensions.md](spec/drafts/v2-model-extensions.md)
 - **客户端指南**：[android/README.md](android/README.md) · [windows/README.md](windows/README.md) · [tools/sync-fuzzer/README.md](tools/sync-fuzzer/README.md)
 - **版本记录**：[CHANGELOG.md](CHANGELOG.md)
 

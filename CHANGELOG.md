@@ -4,6 +4,34 @@
 
 ---
 
+## [1.6.0] - 2026-12-16
+
+完成升级路线 **M5（跨端对齐与工程化）** 全部必选与可选事项，实现双端 **9/9 共享黄金测试向量** 全覆盖、快照式 `UndoToken` 原子撤销、夏令时（DST）跨端一致、RFC 5545 ICS 日历导出/本机订阅、完成统计与 30 天趋势图、大文件局部类拆分、CI 黄金向量完备性门禁与 v2 模型演进草案，并同步双端版本号至 **`v1.6.0`（Android `versionCode 10600`，Windows `1.6.0.0`）**。
+
+### 一、跨端语义与行为完全对齐（`E-02a` / `E-02b` / `E-02c`）
+- **统一提醒展示模型与 9/9 黄金测试向量（`E-02a`）**：在 `TodoAssistant.Core/Presentation/` 1:1 移植 `ReminderPresentation`（12 类 `PresentationKind`、状态角标、时间摘要与 `IndicatorAccent` 跨表面色板），新增 `PresentationVectorTests` 一次性通过 `spec/vectors/presentation_vectors.json` 全部 42 组用例；全面接入「今天 / 计划 / 托盘迷你面板 / `TaskRow` / `CircleCheckButton`」，修复未来强提醒圈色与 `notify` 已投递/跨日灰化等跨表面语义漂移。
+- **快照式 `UndoToken` 原子撤销体系（`E-02b` / `I-09b` / `N-61`）**：在 `TodoAssistant.Core/Undo/` 建立完整 `UndoToken` 模型（覆盖实例完成/跳过/推迟、任务新建/归档/删除/改期、收件箱排期、标签删除、批量打标与复合批处理）及单事务 `TodoRepository.UndoAsync(...)`——自动清理 `INTERVAL` 派生的下一次实例、复活完成自动软删的临时倒计时任务、精确恢复改期与实例字段快照并记录 `reopen`（`{"undo":true}`）日志；替换 App 内全部 9 处简易回调撤销入口。
+- **夏令时（DST）跨端对齐与 `FREQ=YEARLY` 校验（`E-02c`）**：修正 Windows `TimeZoneHelper.LocalDateTimeToUtcMs` 与 `RecurrenceEngine.CalDateTimeToUtcMs`，在春季跳时（gap）完整平移间隙时长、秋季重时（overlap）选择较早 UTC 偏移量，与 Android `java.time` 逐位一致；向 `spec/vectors/recurrence_vectors.json` 增补 4 组 `America/New_York` DST 黄金用例（RRULE + 完成后间隔）并双端验证通过；补齐 `FREQ=YEARLY` 断言并统一默认催办间隔上限为 `1..180` 分钟。
+
+### 二、ICS 日历导出/订阅与完成统计趋势（`F-16` / `F-19`）
+- **RFC 5545 ICS 导出与本机只读日历订阅（`F-16`）**：新增 `IcsCalendarExporter`（RFC 5545 字段转义、75 字节 UTF-8 折行、`VALARM` 提醒与 60 天周期虚拟展开），支持在「设置 › 备份与导出」导出 `.ics` 文件或开启仅限 `127.0.0.1` / `::1` 访问的令牌认证订阅端点 `GET /api/v1/calendar.ics?token=<hex>`（恒定时间校验、可重置令牌、零写操作）。
+- **完成统计与 30 天趋势图（`F-19`）**：新增只读统计聚合 `TodoRepository.GetCompletionStatsAsync`（基于 `action_logs`，绝不改动同步 Schema）；「今天」页副标题新增 `本周完成 N · 连续 M 天`，计划「已完成」分段顶部新增近 30 天完成总量、本周完成、连胜天数、按时完成率与逐日柱状趋势图（带日期/数量悬浮提示并自适应浅/深色主题）。
+
+### 三、工程化拆分、自动化门禁与 v2 演进草案（`E-09` / `E-07b` / `F-20` / `E-10`）
+- **核心大文件无损 `partial` 拆分（`E-09`）**：将 `TodoRepository.cs` 按职责拆分为 `Core / TaskCommands / OccurrenceCommands / Queries / SyncMerge / Reconcile / Undo / StatsAndExport / M4` 局部文件，将 `OfflineNaturalLanguageParser.cs` 拆分为 `Core / Intents / DateTime / Formatting / Regexes`，显著提升可维护性且保持外部 API 与测试零变动。
+- **双端黄金向量门禁、代码规范与发版自动化（`E-07b` / `E-10`）**：新增 `windows/tools/ui-audit/check-golden-vectors.ps1` 强制校验 `spec/vectors/*.json` 全部文件均被 Windows 与 Android 测试套件引用，并接入 `.github/workflows/ci.yml` 与 `tools/release.ps1`；新增仓库级 `.editorconfig`；`tools/release.ps1` 发版时自动从 `CHANGELOG.md` 提取当前版本更新说明写入 `RELEASE_NOTES.md`。
+- **v2 协议模型演进 RFC 草案（`F-20`）**：新增 [spec/drafts/v2-model-extensions.md](spec/drafts/v2-model-extensions.md)，面向未来 v2.0 规划优先级、四象限、重复规则结束条件、任务级日历模式同步与独立子任务同步协议及 v1→v2 兼容迁移路径，严格保持当前 `protocol_version = 1` 零破坏。
+
+### 四、桌面端全量审计缺陷清零与稳定性精修（52 / 52 闭环）
+- **崩溃与内存安全止血**：补齐 `IosSegmentButtonSelectedStyle` 修复「计划」页导航崩溃；修复 `TaskbarIntegrationService` x64 `PropVariant` 24B 对齐并将全部 Shell COM 调用封送至 UI STA 线程、释放 `IObjectArray` RCW；修复 `OnboardingDialog` 专注助手灰块、`TaskEditorDialog` 勾选蓝色标签隐形、`AllTasksPage` 多选单击双重翻转抵消并同步选中高亮；修复 `Interval` 同日「完成 → 撤销 → 再完成」原地复活墓碑避免丢失后续日程。
+- **提醒引擎、同步安全与 AI 链路加固**：接入 `AlarmRingDurationSeconds` 强提醒循环铃声时长上限（到期静默替换保留操作中心卡片）；冷启动 Toast 动作重放排序至 `HandleCatchUpAsync` 之前；修复静默期提前提醒误延 `Alarm` 主截止点、静默期错过汇总当日改排、ICS 过滤 `CalendarMode.Off` 并输出 RFC 5545 合法 `STATUS:CONFIRMED`；WS 防重放键小写化、DPAPI 损坏密钥返回 `401`、畸形远端 HLC 事务内前置校验回滚；离线改期补全「下周一上午 / 明天下午 / 大后天 / M月D日」且拒绝静默 `+10m`；DeepSeek ASR 优先使用 `llmApiKey`；AI 批执行改用引用比较避免值相等崩溃，删除确认实时解析离线关键词对应真实任务标题；`VoiceRecorderService` 异步停录不再阻塞 UI 线程。
+- **生命周期、网络与交互精修**：重构优雅异步退出路径（移除双重 `Dispose`、修复停服广播触发 `UpdateSettingsHealthDot` 空宿主崩溃，实测 `WM_CLOSE` 退出 `< 300ms`）；修复 Debug 文件日志过滤、`UiSafe` 合法日志文件名、`calendarSubscriptionToken` 诊断脱敏、快照恢复前 WAL checkpoint 与失败回滚、`FirewallService` 域配置与程序路径校验、`MdnsAdvertiserService` 切网 IP 刷新；下调主从分栏阈值至 `900px` 且窄窗单标题显示、`TimerCard` `< 640px` 自动双行紧凑、计划页筛选栏 `FlowWrapPanel` 防裁切、分组末行隐藏多余分隔线、`R` 改期浮层锚定选中行、速记晚间预设去重及「更多选项 →」完整继承 NL 周期规则、托盘面板速记与计时超时变红对齐主窗、清理不可达死代码 `DiagnosticsPage` 并同步 8 色标签调色板（`#32ADE6` / `#FF2D55`）。
+
+### 五、双端版本同步、质量门禁与随包产物
+- 双端版本号同步升级至 **`v1.6.0`**（Android `versionCode 10600`，Windows `1.6.0.0`），通过 Windows Core `266/266` + Presentation `30/30` 单元测试、M3 静态门禁 `0` 违规（零豁免）、**9/9 跨端黄金测试向量**、`SyncFuzzer` 250 轮一致性压测及 Android 单元测试与 Lint；发布目录与 GitHub Release 继续随包附带官方原版 **`shizuku-v13.6.0-release.apk`**，保持局域网同步协议 v1 与 JSON 全量备份 100% 互通。
+
+---
+
 ## [1.5.4] - 2026-12-16
 
 面向 Windows 桌面端完成升级路线 **M4（功能补齐与桌面原生生产力增强）** 全部 16 项能力，并同步双端版本号至 **`v1.5.4`（Android `versionCode 10504`，Windows `1.5.4.0`）**，保持跨端同步协议与 JSON 全量备份 100% 互通。

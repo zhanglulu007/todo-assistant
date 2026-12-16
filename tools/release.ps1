@@ -2,13 +2,13 @@
 .SYNOPSIS
     Builds, verifies, and packages an official TodoAssistant release (Android APK + Windows x64 self-contained ZIP + optional Shizuku APK).
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.4 -DeployWindows
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.6.0
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.6.0 -ShizukuApkPath "path\to\shizuku-v13.6.0-release.apk"
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.6.0 -DeployWindows
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.5.4",
+    [string]$Version = "1.6.0",
     [string]$ShizukuApkPath = "",
     [switch]$SkipTests,
     [switch]$DeployWindows,
@@ -36,6 +36,9 @@ try {
 
         powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\ui-audit\check-m3-gates.ps1
         if ($LASTEXITCODE -ne 0) { throw "Windows M3 static quality gates failed." }
+
+        powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\ui-audit\check-golden-vectors.ps1
+        if ($LASTEXITCODE -ne 0) { throw "Cross-platform golden vector completeness gate failed." }
 
         dotnet run --project tools/sync-fuzzer/SyncFuzzer.csproj -c Release -- --seed 20261128 --rounds 250 --clients 2
         if ($LASTEXITCODE -ne 0) { throw "SyncFuzzer failed." }
@@ -98,7 +101,30 @@ try {
     Set-Content -Path $checksumPath -Value $hashes -Encoding UTF8
 
     if (Test-Path (Join-Path $repoRoot "CHANGELOG.md")) {
-        Copy-Item (Join-Path $repoRoot "CHANGELOG.md") (Join-Path $releaseDir "CHANGELOG.md") -Force
+        $changelogSrc = Join-Path $repoRoot "CHANGELOG.md"
+        Copy-Item $changelogSrc (Join-Path $releaseDir "CHANGELOG.md") -Force
+
+        # E-07b: Auto-extract the current version section from CHANGELOG.md into RELEASE_NOTES.md
+        $clLines = Get-Content -Path $changelogSrc -Encoding UTF8
+        $escapedVer = [regex]::Escape($Version)
+        $sectionLines = [System.Collections.Generic.List[string]]::new()
+        $inSection = $false
+        foreach ($line in $clLines) {
+            if (-not $inSection) {
+                if ($line -match "^##\s+\[$escapedVer\]") {
+                    $inSection = $true
+                    $sectionLines.Add($line)
+                }
+            } else {
+                if ($line -match "^##\s+\[" -or $line.Trim() -eq "---") {
+                    break
+                }
+                $sectionLines.Add($line)
+            }
+        }
+        if ($sectionLines.Count -gt 0) {
+            Set-Content -Path (Join-Path $releaseDir "RELEASE_NOTES.md") -Value $sectionLines -Encoding UTF8
+        }
     }
 
     if ($DeployWindows) {

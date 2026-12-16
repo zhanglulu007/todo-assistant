@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.5.4`, `versionCode = 10504`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.6.0`, `versionCode = 10600`).
 
 ## Implemented Milestones
 
@@ -49,6 +49,8 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - **Screen-Aware Power & Background Wakeup Governance**: Added `ScreenStateTracker` + `SystemIntegrationCoordinator` screen ON/OFF gating so active countdowns pause 1-minute RTC wakeups while screen is off (instant catch-up on wake), emit zero progress alarms for HyperOS Path A (`HyperChronometer`) when screen is off, and skip unchanged routine Path A reposts (`TimerNotifier.shouldSkipPathARepost`); moved `ActiveTimerCard` / `TaskDetailSheet` 1s UI ticks into `repeatOnLifecycle(STARTED)`; tuned `SyncWorker` to 60-minute unmetered-by-default periodic sync with quiet-hours & 30-min screen-off idle skipping, paired-foreground-only UDP listening, synchronized active-network filtering in `NetworkMonitor`, single-flight `AppStartup` coalescing, and unit tests in `PowerOptimizationPolicyTest`.
 - **v1.5.4 (Dual-Platform Version Sync & Full JSON Backup Interoperability)**:
   - Synchronized Android release metadata (`versionName = 1.5.4`, `versionCode = 10504`) alongside Windows M4 (`v1.5.4`), maintaining 100% compatibility across LAN sync protocol v1 and `LocalBackupBundle` JSON backup import/export.
+- **v1.6.0 (M5 Dual-Platform Alignment & DST Golden Vectors)**:
+  - Synchronized Android release metadata (`versionName = 1.6.0`, `versionCode = 10600`) alongside Windows M5 (`v1.6.0`), verified against the expanded `spec/vectors/recurrence_vectors.json` (4 new `America/New_York` DST spring-forward/fall-back cases) and the dual-platform 9/9 golden-vector completeness gate.
 
 ## Prerequisites
 

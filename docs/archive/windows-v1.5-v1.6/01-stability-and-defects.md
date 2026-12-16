@@ -1,7 +1,7 @@
 # 01 · 稳定性与缺陷修复方案
 
 本文档覆盖两类缺陷：
-- [`analysis/06`](../analysis/06-issues-gaps-and-recommendations.md) 已登记的 P0 / P1 / P2 问题，按根因链路归成 8 个工作包（S1–S8，`S-01`…`S-38`）。
+- [`analysis/06`](../../../analysis/06-issues-gaps-and-recommendations.md) 已登记的 P0 / P1 / P2 问题，按根因链路归成 8 个工作包（S1–S8，`S-01`…`S-38`）。
 - 本次复核中新发现的问题（§9，`N-01`…`N-61`）。
 
 每项写明根因、修复步骤、涉及文件和验收方式。
@@ -24,7 +24,7 @@
 提醒类应用的核心承诺是"该响的时候响，点了就生效"。下面各项都直接破坏这一点。
 
 ### S-01 Toast 冷启动时动作被丢弃（原 P0-2）
-- **根因**：[`App.xaml.cs:132`](../windows/TodoAssistant.App/App.xaml.cs) 调用 `notificationService.Initialize()`，注册 COM 类对象；`:212` 的 `orchestrator.StartAsync()` 晚于它执行，handler 在 [`ReminderOrchestratorService.cs:75`](../windows/TodoAssistant.App/Services/ReminderOrchestratorService.cs) 才绑定。在这之前到达的 `occ_*` 动作，会被 [`NotificationService.cs:521-529`](../windows/TodoAssistant.App/Services/NotificationService.cs) 直接丢弃。
+- **根因**：[`App.xaml.cs:132`](../../../windows/TodoAssistant.App/App.xaml.cs) 调用 `notificationService.Initialize()`，注册 COM 类对象；`:212` 的 `orchestrator.StartAsync()` 晚于它执行，handler 在 [`ReminderOrchestratorService.cs:75`](../../../windows/TodoAssistant.App/Services/ReminderOrchestratorService.cs) 才绑定。在这之前到达的 `occ_*` 动作，会被 [`NotificationService.cs:521-529`](../../../windows/TodoAssistant.App/Services/NotificationService.cs) 直接丢弃。
 - **步骤**：
   1. `NotificationService` 增加 `ConcurrentQueue<ToastActivation> _pendingActivations`。handler 为空时把动作入队，并记一条 `toast_activation_deferred` 日志。
   2. `SetOccurrenceActionHandler(handler)` 绑定后，立即按顺序排空队列并重放。
@@ -33,7 +33,7 @@
 - **验收**：退出应用 → 等提醒弹出 → 点「完成」→ 应用冷启动 → 该实例在库里为 `done`，并出现确认 Toast。单测覆盖"先激活、后绑定"的重放顺序。
 
 ### S-02 D5 夜间静默没有按规范处理（原 P0-3，按 spec 更正）
-- **规范要求**：[`spec/recurrence.md`](../spec/recurrence.md)「Behavior when suppressed (v1.1 D5)」规定，触发被静默抑制时：
+- **规范要求**：[`spec/recurrence.md`](../../../spec/recurrence.md)「Behavior when suppressed (v1.1 D5)」规定，触发被静默抑制时：
   1. **照常**执行 `onFire`，持久化实例和 ActionLog；
   2. **投递一条静默、非横幅的通知**，让用户醒来能看到；
   3. 如果还有后续催办（`nextFireAtMs != null`），把 `nextFireAtMs` 推迟到 `max(nextFireAtMs, computeQuietHoursEndMs(...))`；
@@ -49,7 +49,7 @@
   - 新增场景"23:00–07:00 静默，22:55 起每 10 分钟催办"：静默期间操作中心只有静默条目、没有横幅；`NagCount` 按 `onFire` 规则推进；07:00 恢复催办，不会在静默期间耗尽次数变成 `MISSED`。
 
 ### S-03 取消归档或改期回退后提醒丢失、重复（原 P0-5，4 个子问题）
-- **涉及**：[`TodoRepository.cs:247-282`](../windows/TodoAssistant.Core/Data/TodoRepository.cs)（取消归档只调用了 `EnsureInitialOccurrencesInTxAsync`）、`:2147-2249`（编辑后的实例对账）
+- **涉及**：[`TodoRepository.cs:247-282`](../../../windows/TodoAssistant.Core/Data/TodoRepository.cs)（取消归档只调用了 `EnsureInitialOccurrencesInTxAsync`）、`:2147-2249`（编辑后的实例对账）
 - **步骤**：
   1. **取消归档**：遍历该任务所有非终态、未删除的实例，按状态机重算 `NextFireAtMs`：`pending` 取 `ScheduledAtMs` 和提前提醒，`snoozed` 取 `SnoozeUntilMs`，盖新 HLC 和 `local_seq`；然后再调 `EnsureInitialOccurrencesInTxAsync`。
   2. **A→B→A 墓碑复活**：实例 ID 是确定性的（`taskId@scheduledAt`）。规则定为：**只要当前任务定义要求这个时间点有实例，而库里是墓碑，就复活**（`deleted=0`、`state=pending`、新 HLC）。新 HLC 大于旧墓碑，LWW 合并后各端都会收敛到"有实例"，这正符合用户最后一次编辑的意图。此规则须写入 `spec/recurrence.md`，并核对 Android 的实现，保证双端一致。
@@ -58,7 +58,7 @@
 - **验收**：新增 `TodoRepositoryReconcileTests`，覆盖 4 个子场景 × `Once` / `Deadline` / `RRule`。SyncFuzzer 新增"改期来回 + 并发同步"场景，跑 250 轮收敛。
 
 ### S-04 唤醒补发和调度器抢锁，导致 Toast 刷屏（原 P1-3）
-1. [`PowerMonitorService.cs:110-112`](../windows/TodoAssistant.App/Services/PowerMonitorService.cs) 调换顺序：先发 `SystemResumed`，由 `HandleCatchUpAsync` 拿 `_gate` 统一收口，结束后再调 `TriggerDueCheck()`。
+1. [`PowerMonitorService.cs:110-112`](../../../windows/TodoAssistant.App/Services/PowerMonitorService.cs) 调换顺序：先发 `SystemResumed`，由 `HandleCatchUpAsync` 拿 `_gate` 统一收口，结束后再调 `TriggerDueCheck()`。
 2. 编排器增加 `_catchUpInProgress` 标志。期间 `OnReminderDue` 只登记、不单独弹窗，最后一并汇总。
 3. 汇总文案按来源区分："休眠期间错过了 N 条" / "应用未运行期间错过了 N 条" / "夜间静默期间有 N 条"。同时修复冷启动时文案固定为"休眠期间"的问题。
 - **验收**：模拟唤醒时有 5 条到期，只出现 1 条汇总 Toast。
@@ -74,7 +74,7 @@
 ## S2 · UI 线程与弹窗安全（P0，M1）
 
 ### S-07 语音转写后跨线程写状态（原 P0-1）
-- **涉及**：[`AiAssistantViewModel.cs:577-586`](../windows/TodoAssistant.App/ViewModels/AiAssistantViewModel.cs)
+- **涉及**：[`AiAssistantViewModel.cs:577-586`](../../../windows/TodoAssistant.App/ViewModels/AiAssistantViewModel.cs)
 1. `DiagnosticsState` 增加 `Task RunOnUiAsync(Func<Task>)`：用 `TaskCompletionSource` 包装 `DispatcherQueue.TryEnqueue`，可以 await。
 2. 改为 `await _diagnostics.RunOnUiAsync(async () => { InputText = asr.Text; await ParseInputAsync(); });`
 3. ViewModel 基类增加 `[Conditional("DEBUG")] AssertUiThread()`，放在 `IsBusy` 等关键 setter 里。
@@ -83,7 +83,7 @@
 ### S-08 多个 `ContentDialog` 同时打开导致崩溃（原 P0-4，补全调用点）
 - 新建 `Services/DialogService.cs`：`Task<ContentDialogResult?> ShowAsync(ContentDialog)`，内部用 `SemaphoreSlim(1,1)`。已有弹窗打开时**直接返回 `null`，不排队**。同时提供 `IsDialogOpen`。
 - **需要迁移的全部 `ShowAsync` 调用点**（含编辑弹窗）：
-  - [`MainWindow.xaml.cs:484`](../windows/TodoAssistant.App/Views/MainWindow.xaml.cs)
+  - [`MainWindow.xaml.cs:484`](../../../windows/TodoAssistant.App/Views/MainWindow.xaml.cs)
   - `TodayPage.xaml.cs:73`（新建）、`:87-94`（编辑）
   - `AllTasksPage.xaml.cs:85`、`:101-106`
   - `TimerPage.xaml.cs:71`、`:87-92`
@@ -107,8 +107,8 @@
 ## S3 · 原生互操作的内存安全（P0，M1）
 
 ### S-11 mDNS 超时后回调悬空（原 P0-6）
-- 在 [`NativeMdnsInterop.cs`](../windows/TodoAssistant.App/Services/NativeMdnsInterop.cs) 声明 `DnsServiceRegisterCancel`。
-- [`MdnsAdvertiserService.cs:182-200, 286-305`](../windows/TodoAssistant.App/Services/MdnsAdvertiserService.cs)：超时后先调 Cancel，再等回调最多 2 秒。委托用 `GCHandle` 固定，实例指针挂入"待回收"列表，确认回调已经到达后才释放。退出时如果回调始终没来，就让句柄随进程一起泄漏，这是最安全的做法。
+- 在 [`NativeMdnsInterop.cs`](../../../windows/TodoAssistant.App/Services/NativeMdnsInterop.cs) 声明 `DnsServiceRegisterCancel`。
+- [`MdnsAdvertiserService.cs:182-200, 286-305`](../../../windows/TodoAssistant.App/Services/MdnsAdvertiserService.cs)：超时后先调 Cancel，再等回调最多 2 秒。委托用 `GCHandle` 固定，实例指针挂入"待回收"列表，确认回调已经到达后才释放。退出时如果回调始终没来，就让句柄随进程一起泄漏，这是最安全的做法。
 
 ### S-12 录音启动中途失败时 Use-After-Free（原 P0-7），以及停录竞态（原 P1-8）
 - `CleanupHandlesUnsafe()`（`VoiceRecorderService.cs:327`）开头：只要 `_hWaveIn != 0`，就先 `waveInReset`，再 `UnprepareHeader` / `FreeHGlobal`。
@@ -130,7 +130,7 @@
 | S-17 | 后台常驻内存 215 MB | ① `--background` 启动时不创建 `MainWindow`（须先通过 M0 技术验证）；② 隐藏到托盘 5 分钟后，Frame 导航到空页并回收内存 | 工作集 ≤ 140 MB；若 ① 可行，目标 ≤ 120 MB |
 
 > [!WARNING]
-> S-17 ① 涉及 [`App.xaml.cs:134-183`](../windows/TodoAssistant.App/App.xaml.cs) 记录的"托盘先于主窗口初始化导致白屏"历史问题，`MainWindow` 目前在 `:135` 无条件创建。技术验证不通过，就只做 ②。
+> S-17 ① 涉及 [`App.xaml.cs:134-183`](../../../windows/TodoAssistant.App/App.xaml.cs) 记录的"托盘先于主窗口初始化导致白屏"历史问题，`MainWindow` 目前在 `:135` 无条件创建。技术验证不通过，就只做 ②。
 
 ---
 
@@ -138,8 +138,8 @@
 
 | 编号 | 事项 | 步骤 |
 |---|---|---|
-| S-18 | 连接串用了 `Cache=Shared`，且连接级 PRAGMA 不一致 | [`AppDatabase.cs:37`](../windows/TodoAssistant.Core/Data/AppDatabase.cs) 改为 `Cache=Private`；新增统一的 `OpenConfiguredConnectionAsync()`（`foreign_keys` / `busy_timeout` / `synchronous=NORMAL`），绕开写锁的辅助方法也改用它 |
-| S-19 | `SettingsStore` 遇到瞬时 IO 错误就重建配置 | [`SettingsStore.cs:109-114`](../windows/TodoAssistant.Core/Settings/SettingsStore.cs)：`IOException` 退避重试 3 次，仍失败就抛出，由启动流程提示用户（见 N-36）；`JsonException` 时先备份原文件，重建时**沿用原 `DeviceId`** |
+| S-18 | 连接串用了 `Cache=Shared`，且连接级 PRAGMA 不一致 | [`AppDatabase.cs:37`](../../../windows/TodoAssistant.Core/Data/AppDatabase.cs) 改为 `Cache=Private`；新增统一的 `OpenConfiguredConnectionAsync()`（`foreign_keys` / `busy_timeout` / `synchronous=NORMAL`），绕开写锁的辅助方法也改用它 |
+| S-19 | `SettingsStore` 遇到瞬时 IO 错误就重建配置 | [`SettingsStore.cs:109-114`](../../../windows/TodoAssistant.Core/Settings/SettingsStore.cs)：`IOException` 退避重试 3 次，仍失败就抛出，由启动流程提示用户（见 N-36）；`JsonException` 时先备份原文件，重建时**沿用原 `DeviceId`** |
 | S-20 | 推送遇到外键违例返回 500，且 HLC 被污染 | 捕获 `SqliteException`（787），返回 `400 orphan_reference`；`_hlc.Receive` 挪到事务提交之后 |
 | S-21 | `LIKE` 没有转义（`TodoRepository.cs:1093`） | 转义 `% _ \`，并加 `ESCAPE '\'` |
 | S-22 | 已归档的计时模板仍能开始计时 | `StartTimerAsync` 拒绝已归档模板；UI 隐藏对应入口 |
@@ -157,7 +157,7 @@
 
 | 编号 | 事项 | 步骤 |
 |---|---|---|
-| S-27 | 切回 DeepSeek 后误用旧的 `AsrBaseUrl` | [`AsrClient.cs:97-100`](../windows/TodoAssistant.Core/Ai/AsrClient.cs)：DeepSeek 一律使用 `LlmBaseUrl` |
+| S-27 | 切回 DeepSeek 后误用旧的 `AsrBaseUrl` | [`AsrClient.cs:97-100`](../../../windows/TodoAssistant.Core/Ai/AsrClient.cs)：DeepSeek 一律使用 `LlmBaseUrl` |
 | S-28 | `OpenAiCompatible` 模式泄露 `llmApiKey` | `:124-126` 删除回退逻辑。按 `spec/ai-assistant.md §2.1`，只有 deepseek 继承 LLM Key |
 | S-29 | `sync_peers.shared_secret_b64` 明文存储 | E-03 迁移 v2 新增 `shared_secret_enc`（DPAPI 加密）；读到旧明文后立即加密回写，并清空明文列 |
 | S-30 | 部分执行失败时，未勾选的项也被移除 | `AiAssistantViewModel.cs:517-525`：只移除"已勾选且执行成功"的项 |
@@ -276,7 +276,7 @@
 
 ## 10. P2 杂项（随页面重构一起完成）
 
-原 [`analysis/06 §3`](../analysis/06-issues-gaps-and-recommendations.md) 中的 P2 项，不单独排期，在重构对应页面时一并处理：
+原 [`analysis/06 §3`](../../../analysis/06-issues-gaps-and-recommendations.md) 中的 P2 项，不单独排期，在重构对应页面时一并处理：
 
 - **`TaskEditorDialog`**：
   - 标签还在加载时禁用保存；

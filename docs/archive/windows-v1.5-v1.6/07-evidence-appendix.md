@@ -21,7 +21,7 @@
 
 | 轮次 | 核查对象与手段 | 核心产出 |
 |---|---|---|
-| **第一轮：既有审计吸收** | 完整通读 [`analysis/`](../analysis/README.md) 全部 7 份审计报告、抽检实机浅色/深色/窄窗/弹窗截图与 UIA 控件树 | 吸收全部既有 P0（9 项）、P1（16 项 + 跨端差异）、P2 及 12 项实机视觉交互证据（V1–V12），映射为 `S-01..S-38` 与 `U-01..U-16` 基础项 |
+| **第一轮：既有审计吸收** | 完整通读 [`analysis/`](../../../analysis/README.md) 全部 7 份审计报告、抽检实机浅色/深色/窄窗/弹窗截图与 UIA 控件树 | 吸收全部既有 P0（9 项）、P1（16 项 + 跨端差异）、P2 及 12 项实机视觉交互证据（V1–V12），映射为 `S-01..S-38` 与 `U-01..U-16` 基础项 |
 | **第二轮：三大独立专项全量深挖** | ① **Android 全特性对齐深挖**：遍历 `android/` 全部 Compose 页面、ViewModel、`widget/`、`tile/`、`reminder/`、`strings.xml`、`AndroidManifest.xml` 与 `CHANGELOG.md`；<br>② **Windows 未登记缺陷与交互深挖**：逐文件通读 `W/Views/*.xaml(.cs)`、`W/ViewModels/*.cs`、`W/Controls/*.cs`、`W/Services/*.cs`、`WC/` 状态机与仓储；<br>③ **方案事实与可行性核查**：对初版方案中 70+ 条行号、函数名、计数断言及 6 项 Win32/WinUI 技术方案逐一核实 | ① 发现初版 4 处 Android 能力漏记/误记，新增 `F-23..F-32`；<br>② 新挖出 **45 项** 原 `analysis/` 与初版均未收录的缺陷和体验断点（`N-17..N-61`，含高危 P1 `N-17` 旧 Toast 复活已完成任务）；<br>③ 检出并更正初版 18 处表述偏差（如 `S-02` D5 静默通知条款、`S-05` 字典类型、`N-16` 调色板路径等），确认 ~50 项核心断言完全准确 |
 | **第三轮：跨端源码落点复核** | 直接核验 Android `TodoRepository.kt` 中的 `LocalBackupBundle` JSON 备份结构、`AdhocTimerDao`（`adhoc_timer_tasks`）、`timer_template_meta` 及 `spec/recurrence.md` 原文条款 | 确保 Windows 端备份格式（`F-14`）、临时倒计时（`F-23`）、计时模板元数据（`F-25`）与 Android 端本地表设计及跨端 LWW 协议 100% 兼容 |
 
@@ -147,13 +147,13 @@
 
 | 规范 / 文档出处 | 明确承诺内容 | Windows 当前实际行为与证据 | 核查结论 | 对应工作项 |
 |---|---|---|---|---|
-| [`spec/recurrence.md:208-213`](../spec/recurrence.md) | 夜间静默抑制（v1.1 D5）时：① 仍执行 `onFire` 落库；② **必须投递静默非弹窗通知**；③ 将后续催办 `nextFireAtMs` 延后至静默结束；④ 每日汇总若落入静默期同样延后 | 仅记 `quiet_hours_suppressed` 日志：既**无静默通知**，也**未调用 `ComputeDeferredNextFireMs`**，导致夜间催办耗尽变 `MISSED`（`W/Services/ReminderOrchestratorService.cs:250-258, 557-585`） | **违反规范 MUST** | `S-02`（M1） |
-| [`spec/recurrence.md:176`](../spec/recurrence.md) | 全局速记快捷键默认 `Alt+Shift+Space`，且**用户可配置（configurable）** | 修饰键与虚拟键码在 `W/Services/GlobalHotkeyService.cs:88` 硬编码，仅提供启用/禁用布尔开关 | **未兑现可配置承诺** | `I-24` / `F-31`（M3） |
-| [`spec/data-model.md:151`](../spec/data-model.md) | 撤销/恢复操作应还原先前状态，并在 `action_logs`（`reopen`）中写入 `{"undo":true,"from":...}` 载荷 | `WC/Data/TodoRepository.cs:862-868` 仅做简单重置且写入 `payload = null`，不删除自动生成的下一条间隔实例 | **部分背离规范** | `N-61`（M3）→ `E-02b`（M5） |
-| [`spec/ai-assistant.md:48, 73-75`](../spec/ai-assistant.md) | 支持 `asrProvider=system` 或在禁用云端语音时顺畅引导使用 Windows `Win+H` 听写 | 录音按钮点击前不预检，录完才抛错；无一键唤起或聚焦输入框引导 `Win+H` 流程 | **体验断层** | `S-31`（M2） |
-| [`docs/ui-design-system.md §1–§4`](../docs/ui-design-system.md) | iOS 语义强调色（`#007AFF`/`#0A84FF`）、绿色开关、无底线输入框、分组圆角列表容器、编辑器未保存返回拦截 | `App.xaml` 50+ 系统覆盖键失效；全部页一任务一独立卡片且常驻 3–4 按钮；编辑器 `Esc` 直接丢改动 | **视觉与交互未达规范** | `U-01`、`U-05`、`I-05`、`I-07` |
-| [`windows/README.md:15`](../windows/README.md) | 提及托盘「免打扰模式」、声称 D5 已接入、提及开始菜单快捷方式、遗漏 `ai_secrets.json` | 托盘实际为「夜间静默时段」（`TrayIconService.cs:204`）；无开始菜单 `.lnk`（走纯注册表 COM） | **文档漂移** | `E-10` |
-| [`CHANGELOG.md:162-163`](../CHANGELOG.md) | 将「离线/AI 自然语言实时解析预览」表述为双端特性；将引导页写为「3 步」 | 实时离线解析预览仅 Android 实现；Android 引导实际为 4 页（`OnboardingScreen.kt:133`） | **文档漂移** | `F-18`、`E-10` |
+| [`spec/recurrence.md:208-213`](../../../spec/recurrence.md) | 夜间静默抑制（v1.1 D5）时：① 仍执行 `onFire` 落库；② **必须投递静默非弹窗通知**；③ 将后续催办 `nextFireAtMs` 延后至静默结束；④ 每日汇总若落入静默期同样延后 | 仅记 `quiet_hours_suppressed` 日志：既**无静默通知**，也**未调用 `ComputeDeferredNextFireMs`**，导致夜间催办耗尽变 `MISSED`（`W/Services/ReminderOrchestratorService.cs:250-258, 557-585`） | **违反规范 MUST** | `S-02`（M1） |
+| [`spec/recurrence.md:176`](../../../spec/recurrence.md) | 全局速记快捷键默认 `Alt+Shift+Space`，且**用户可配置（configurable）** | 修饰键与虚拟键码在 `W/Services/GlobalHotkeyService.cs:88` 硬编码，仅提供启用/禁用布尔开关 | **未兑现可配置承诺** | `I-24` / `F-31`（M3） |
+| [`spec/data-model.md:151`](../../../spec/data-model.md) | 撤销/恢复操作应还原先前状态，并在 `action_logs`（`reopen`）中写入 `{"undo":true,"from":...}` 载荷 | `WC/Data/TodoRepository.cs:862-868` 仅做简单重置且写入 `payload = null`，不删除自动生成的下一条间隔实例 | **部分背离规范** | `N-61`（M3）→ `E-02b`（M5） |
+| [`spec/ai-assistant.md:48, 73-75`](../../../spec/ai-assistant.md) | 支持 `asrProvider=system` 或在禁用云端语音时顺畅引导使用 Windows `Win+H` 听写 | 录音按钮点击前不预检，录完才抛错；无一键唤起或聚焦输入框引导 `Win+H` 流程 | **体验断层** | `S-31`（M2） |
+| [`docs/ui-design-system.md §1–§4`](../../../docs/ui-design-system.md) | iOS 语义强调色（`#007AFF`/`#0A84FF`）、绿色开关、无底线输入框、分组圆角列表容器、编辑器未保存返回拦截 | `App.xaml` 50+ 系统覆盖键失效；全部页一任务一独立卡片且常驻 3–4 按钮；编辑器 `Esc` 直接丢改动 | **视觉与交互未达规范** | `U-01`、`U-05`、`I-05`、`I-07` |
+| [`windows/README.md:15`](../../../windows/README.md) | 提及托盘「免打扰模式」、声称 D5 已接入、提及开始菜单快捷方式、遗漏 `ai_secrets.json` | 托盘实际为「夜间静默时段」（`TrayIconService.cs:204`）；无开始菜单 `.lnk`（走纯注册表 COM） | **文档漂移** | `E-10` |
+| [`CHANGELOG.md:162-163`](../../../CHANGELOG.md) | 将「离线/AI 自然语言实时解析预览」表述为双端特性；将引导页写为「3 步」 | 实时离线解析预览仅 Android 实现；Android 引导实际为 4 页（`OnboardingScreen.kt:133`） | **文档漂移** | `F-18`、`E-10` |
 
 ---
 

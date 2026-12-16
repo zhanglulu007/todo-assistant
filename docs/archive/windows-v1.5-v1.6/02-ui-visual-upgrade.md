@@ -1,6 +1,6 @@
 # 02 · 界面与视觉升级方案
 
-**目标**：让桌面端的实际渲染达到 [`docs/ui-design-system.md`](../docs/ui-design-system.md) 的标准，然后在此基础上补足桌面应用该有的质感：分组列表、悬停反馈、层级清晰的深色模式、克制的动效和完整的无障碍。
+**目标**：让桌面端的实际渲染达到 [`docs/ui-design-system.md`](../../../docs/ui-design-system.md) 的标准，然后在此基础上补足桌面应用该有的质感：分组列表、悬停反馈、层级清晰的深色模式、克制的动效和完整的无障碍。
 
 > [!NOTE]
 > 本次核查的量化现状（已逐项复核）：
@@ -32,13 +32,13 @@
 **落地步骤**：
 1. 新建 `windows/samples/ThemeProbe`（不进解决方案的发布产物）：一页摆上 `AccentButton`、`ToggleSwitch`、`ToggleButton`、`TextBox`、`InfoBar`×4、`NavigationView`，分别套用 A / B / C，截图后采样像素。
 2. 采用实测通过的组合，预计是 **A + B + C**。C 一定要做。
-3. 把 [`App.xaml`](../windows/TodoAssistant.App/App.xaml)（639 行）拆成：
+3. 把 [`App.xaml`](../../../windows/TodoAssistant.App/App.xaml)（639 行）拆成：
    - `Themes/Colors.xaml`：语义色，4 套主题字典
    - `Themes/FluentOverrides.xaml`：WinUI 内置键覆盖，**含 InfoBar 四种 Severity 的背景和图标色（修 N-09 深色橄榄绿）**
    - `Themes/Typography.xaml`：见 U-04
    - `Themes/Controls.xaml`：卡片、芯片、分段等样式
 4. `MainWindow` 内容宿主 `Grid` 显式设置 `Background="{ThemeResource AppCanvasBrush}"`，加 `CornerRadius="8,0,0,0"` 和顶部、左侧的细描边，与透明的 Mica 侧栏形成层次。
-5. 用 E-05 的截图采样脚本，跑 [`analysis/07 §2`](../analysis/07-ui-live-verification-and-visual-audit.md) 表格里的 9 个采样点，全部达标才算完成。
+5. 用 E-05 的截图采样脚本，跑 [`analysis/07 §2`](../../../analysis/07-ui-live-verification-and-visual-audit.md) 表格里的 9 个采样点，全部达标才算完成。
 
 ### U-02 深色弹窗的亮灰遮罩（原 P0-9 / V2，已按事实更正）
 - **事实**：每个弹窗都已经设置了 `RequestedTheme = ActualTheme`（例如 `TodayPage.xaml.cs:78`），遮罩仍然是亮灰色。说明遮罩并不跟随弹窗自身的主题，而是按**应用级（系统）主题**解析。WinUI 模板里的遮罩元素是 `SmokeLayerBackground`，使用 `{ThemeResource ContentDialogSmokeFill}`；目前 `App.xaml` 没有覆盖任何遮罩相关的键。

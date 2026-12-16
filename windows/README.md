@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.4`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.6.0`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -33,16 +33,25 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - **Tag Manager & Timer Enhancements (`F-05` / `N-15` / `F-15` / `F-25`)**: `TagManagerDialog` (usage-count sort, rename with HLC advance, same-name merge, 8-color edit, soft-delete + undo, color reassignment); timer template emoji (`TimerEmojiGuesser` 1:1 Android port) & local `timer_template_meta` custom ordering, duplicate/icon/reorder context menu, and always-on-top draggable `FloatingTimerWindow` (up to 3 stacked).
   - **Tray Mini-Panel, Taskbar Integration & Type-Differentiated Toasts (`F-09` / `N-12` / `F-10` / `N-11` / `F-21` / `F-30` / `F-32`)**: 368×492 auto-hide `TrayMiniPanelWindow`, tray `今天待办（N）` submenu, 3-state dynamic tray icon (normal / overdue red dot / active timer orange ring), Win32 Jump List (`--action=quickadd|new|timer:<id>`) + `ITaskbarList3` overlay badge; per-type Toast action buttons (`alarm`/`confirm`/`notify`/`timer +5/+10`/`lead`), looping alarm sounds (`Notification.Looping.Alarm*`), multi-window extra quiet hours (`QuietHoursExtraWindowsJson`), and lockscreen/Toast privacy mode (`PrivacyHideToastTitle`).
   - **Onboarding, Cross-Platform Backup/Restore & Update Checker (`F-11` / `F-22` / `F-14` / `F-17`)**: 4-step first-launch `OnboardingDialog` (4-state notification & `StartupApproved` reachability + Focus Assist guidance + QR pairing + starter timers), Android-interoperable JSON `LocalBackupBundle` export/import, Excel-ready UTF-8 BOM CSV export, daily automatic SQLite `VACUUM INTO` snapshots (7-day retention) with safe `.pre-restore` recovery, and weekly read-only GitHub Releases update check.
+- **v1.6.0 (M5 Cross-Platform Alignment & Engineering Quality)**:
+  - **9/9 Shared Golden Vectors & `ReminderPresentation` (`E-02a` / `E-07b`)**: Ported pure-domain `ReminderPresentation` (`TodoAssistant.Core/Presentation/`) passing all 42 golden cases in `spec/vectors/presentation_vectors.json` (bringing Windows to 9/9 golden vectors), unified ring/status tones across Today, Plan, `TaskRow`, and `TrayMiniPanelWindow`, and added dual-platform completeness gate `check-golden-vectors.ps1` in CI and release pipelines.
+  - **Snapshot-Based `UndoToken` (`E-02b` / `I-09b` / `N-61`)**: Implemented `UndoToken` hierarchy (`OccurrenceUndoToken`, `TaskArchiveUndoToken`, `TaskDeleteUndoToken`, `TaskCreateUndoToken`, `InboxScheduleUndoToken`, `TaskRescheduleUndoToken`, `TagDeleteUndoToken`, `BatchTagAssignUndoToken`, `BatchUndoToken`) with atomic single-transaction `TodoRepository.UndoAsync(...)` (cleaning up spawned `INTERVAL` next occurrences, reviving auto-deleted ad-hoc timer tasks, restoring exact snapshots, and logging `reopen` with `{"undo":true}`) wired across all App undo call sites.
+  - **DST Recurrence Parity (`E-02c`)**: Aligned `TimeZoneHelper.LocalDateTimeToUtcMs` & `RecurrenceEngine` with `java.time` (full gap shift on spring-forward + earlier UTC offset on fall-back overlap), added 4 `America/New_York` DST golden cases to `spec/vectors/recurrence_vectors.json` verified on both Windows & Android, added `FREQ=YEARLY` test coverage, and aligned UI default nag interval to `1..180` minutes.
+  - **ICS Calendar Export & Localhost Subscription (`F-16`)**: Added RFC 5545 `IcsCalendarExporter` (60-day read-only export with virtual recurring expansion & `VALARM`) and optional loopback-only token-authenticated `GET /api/v1/calendar.ics?token=<hex>` subscription endpoint on Kestrel.
+  - **Completion Statistics & 30-Day Trend (`F-19`)**: Added read-only `GetCompletionStatsAsync` (from `action_logs`) driving `本周完成 N · 连续 M 天` on `TodayPage` and a 30-day completion bar trend + on-time rate card on `AllTasksPage` Completed segment.
+  - **Core Refactoring, `.editorconfig`, v2 RFC & Release Automation (`E-09` / `F-20` / `E-10`)**: Split large Core files (`TodoRepository` & `OfflineNaturalLanguageParser`) cleanly into logical `partial` files, added repo-root `.editorconfig`, drafted `spec/drafts/v2-model-extensions.md`, and automated `RELEASE_NOTES.md` extraction in `tools/release.ps1`.
+  - **Full Audit Hardening & Stability Polish**: Closed all 52 audit findings (7 P0, 25 P1, 20 P2), including `AlarmRingDurationSeconds` silent-replace enforcement, deterministic cold-start Toast replay ordering before startup catch-up, async zero-crash graceful shutdown (`< 300ms`), `TaskbarIntegrationService` 24B x64 `PropVariant` & STA COM safety, WS replay case normalization, RFC 5545 ICS `STATUS:CONFIRMED` & `CalendarMode.Off` filtering, responsive `900px` split-pane / compact `TimerCard` / `FlowWrapPanel` Plan filters, QuickAdd NL carry-over & evening preset deduplication, `TrayMiniPanelWindow` parity, and removal of unreachable `DiagnosticsPage` dead code (296/296 unit tests, 0 M3 gate violations with zero exemptions).
 
 ## Build, Test & Run
 
 From the repository root (`todo-assistant/`):
 
 ```powershell
-# Unit & golden-vector tests (Core + Presentation) + M3 Static Quality Gates
+# Unit & golden-vector tests (Core + Presentation) + Static Quality & Vector Completeness Gates
 dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
 dotnet test windows/TodoAssistant.Presentation.Tests/TodoAssistant.Presentation.Tests.csproj -c Release
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\ui-audit\check-m3-gates.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\ui-audit\check-golden-vectors.ps1
 
 # Build Release x64 & Publish self-contained x64 bundle
 dotnet build windows/TodoAssistant.sln -c Release -p:Platform=x64
