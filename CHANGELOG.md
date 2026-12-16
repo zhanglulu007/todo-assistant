@@ -4,6 +4,36 @@
 
 ---
 
+## [1.5.3] - 2026-12-16
+
+双端体验与能效全面跃升版本：**Windows 桌面端**完成升级路线 M3 界面视觉与交互体验全面重构（分组圆角设计语言、宽窗主从详情面板、渐进式任务编辑器、全链路可撤销反馈与键盘优先操作体系）；**Android 手机端**完成全量桌面小部件 **纯原生 XML `AppWidgetProvider` 迁移**（彻底移除 Jetpack Glance 与 `SessionWorker` 后台 45s 唤醒锁）及 **息屏感知 / 同步 / 计时全链路低功耗治理**，并同步双端版本号至 **`v1.5.3`（Android `versionCode 10503`）**。
+
+### 一、Windows 端界面与交互全面重构（M3）
+- **宽窗主从详情面板与历史时间线（`I-04` / `F-02` / `F-26` / `F-27`）**：在「今天」和「计划」页新增 `TaskDetailPane`（宽窗 ≥ 1100px 自动右侧 420px 常驻，窄窗平滑弹窗），支持标题/备注行内编辑、备注网址自动识别点击、子任务勾选与新增、未来 5 次提醒预览、带配对设备名的操作历史时间线，以及已跳过记录的一键「恢复本次」。
+- **今天页 7 日日期带、重复逾期合并与批量清理（`I-03` / `F-12` / `F-13` / `N-06`）**：顶部新增可切换的前 1 天 + 后 5 天日期带（配任务指示圆点与 `Alt+←/→`、`Home` 快捷键）；同类周期任务的多次逾期自动折叠为「已错过 N 次」；「需要处理」区提供「全部完成」「全部推到今晚」单步批量清理（支持一次 `Ctrl+Z` 整体撤销）；新增「接下来」未来 3 日预告与圆形日进度环。
+- **实时自然语言预览与连续速记（`F-18` / `I-08` / `U-13`）**：首页快添、速记浮窗与编辑器标题框统一支持 300ms 本地离线自然语言实时预览胶囊（可逐项取消）；速记浮窗改为连续录入模式（`Enter` 保存并留窗显示「已添加 N 条 · 撤销上一条」，`Shift+Enter` 保存并关闭，`Ctrl+Enter` 智能解析），新增「周末」预设与「更多选项 →」无缝转完整编辑器。
+- **渐进式任务编辑器（`I-05` / `I-06` / `F-29` / `N-01` / `N-22`）**：将 8 种触发类型重组为 5 个日常意图分段（`某个时间 / 重复 / 截止日 / 倒计时 / 不提醒`），智能默认提醒时间自动避开 22:00–07:00 与夜间静默时段并标注「已避开夜间」；新增过去时间实时警告与「改到明天同一时间」一键顺延、子任务双击重命名与 `Alt+↑/↓` 排序、8 色均衡标签高亮及未保存草稿关闭保护。
+- **自定义全局热键、关闭行为与更多默认设置（`I-14` / `I-24` / `F-30` / `F-31`）**：设置页支持录制自定义全局速记组合键（冲突自动回退并同步刷新托盘/标题栏提示）、配置点击关闭按钮行为（最小化托盘 / 直接退出）、自定义倒计时默认提醒强度、速记默认时间预设与截止日默认提前提醒节点。
+- **助手 20 轮本地历史与 60 秒失败录音重试（`U-11` / `F-28` / `N-42`）**：助手页改为对话流布局并本地持久化最近 20 轮记录（`ai_turns.json`，不参与同步），预览卡片直接标注逐条执行结果（`✓ / ✗ + 原因`），语音转写失败时内存保留 60 秒录音支持一键「重试识别」或切「Win+H 听写」，删除确认始终解析真实任务标题并在编辑查询结果后即时刷新。
+- **统一设计体系、共享组件与静态门禁（`U-03`–`U-17` / `I-01`–`I-25` / `E-07`）**：导航精简为 `今天 / 计划 / 计时 / 助手 ‖ 设置`（含异常红点提示与 `设置 › 高级与诊断` 人类可读健康结论卡）；沉淀 `GroupedSection`、`TaskRow`、`TimerCard`、`EmptyState`、`SettingsRow`、`HotkeyRecorderBox` 六大共享组件；全局悬浮单槽横幅队列消除页面抖动且 `Warning/Error` 永不自动消失；全面尊重系统动画开关、完善全量 UIA 无障碍名称、保留页面滚动/筛选及窗口状态；引入 `RelativeTimeFormatter`、`TaskSummaryFormatter`、`ActionCopyCatalog`、`UserFacingError` 统一全量文案与时间格式，并将 `check-m3-gates.ps1` 接入 CI 与发版流程。
+
+### 二、Android 端纯原生小部件迁移与全链路低功耗优化
+- **纯原生 XML 桌面小部件（彻底移除 Jetpack Glance 与 `SessionWorker`）**：
+  - 移除 `androidx.glance` 依赖、ProGuard 反射规则与 `TodoGlanceColors`，三大桌面小部件（`TodayTasksWidget` 自由缩放 + HyperOS 4 2×2/4×2 原生堆叠、`TimerWidget`、`QuickAddWidget`）全面迁移为纯原生 `BaseNativeWidgetProvider` (`AppWidgetProvider`) + 响应式 `RemoteViews`（`WidgetThemeSpec.buildResponsiveRemoteViews` 按 `OPTION_APPWIDGET_SIZES` 精准渲染），彻底消除 Glance `SessionWorker` 每次更新持有 ~45s Partial WakeLock 的后台耗电；
+  - 所有小部件 `updatePeriodMillis` 归零改为纯事件驱动，新增 Direct Boot 锁屏前安全占位布局 `widget_locked_placeholder.xml` 与浅/深色背景资源（`widget_surface_bg_{light,dark}` / `widget_danger_bg_{light,dark}`），并在 `TodoAssistantApp.onConfigurationChanged` 监听系统深浅色切换即时重绘跟随系统主题的小部件；
+  - API 35+ 动态小部件预览改为按 `BuildConfig.VERSION_CODE` 仅注册一次，升级后自动一次性清理历史残留的 Glance `SessionWorker` / `sessionManagerKeepAlive` 任务；`TimerDialBitmapRenderer` 新增 1% 进度量化（`quantizeProgressPct`）与 `LruCache` 位图缓存减少重绘开销。
+- **息屏感知计时与 HyperOS 超级岛零冗余唤醒**：
+  - 新增 `ScreenStateTracker` 并接入 `SystemIntegrationCoordinator`（监听 `ACTION_SCREEN_ON / OFF / USER_PRESENT`，2s 去重）：倒计时运行中**息屏时彻底暂停每分钟 RTC 精确唤醒**，亮屏瞬间自动补刷通知与小部件；HyperOS 路径 A（原生 `HyperChronometer`）息屏期实现零进度闹钟，亮屏常规 Tick 且通知签名未变时直接跳过重发（`TimerNotifier.shouldSkipPathARepost`），消除每分钟触发 450ms `XmsfFirewallController` 阻断；
+  - `ActiveTimerCard`（`TodoFormatting.kt`）与 `TaskDetailSheet` 的 1 秒实时倒计时协程改用 `repeatOnLifecycle(Lifecycle.State.STARTED)`，退入后台自动停表零空转。
+- **后台同步与启动维护节能治理**：
+  - `SyncWorker` 定期同步由 15 分钟优化为 **60 分钟**（`ExistingPeriodicWorkPolicy.UPDATE` 无缝迁移老安装），默认限定非计量网络（Wi-Fi，配置手动/Tailscale 端点则放行移动网络），并在 **夜间静默时段** 或 **息屏静置 ≥ 30 分钟** 时自动跳过定期唤醒（本地变更、前台、网络恢复、开机与提醒前 1.5s 核对不受影响）；
+  - `SyncTriggerCoordinator` 改为仅在已配对且前台时监听 UDP 上线广播；`NetworkMonitor` 过滤非活跃网络并补齐并发同步锁与 IP/能力变化去重；`AppStartup.runStartupMaintenance` 引入单飞互斥锁与 3s 防重合并，在无新展开任务/无跨天/无活跃计时的静默冷启动中跳过全量小部件/日历/磁贴刷新风暴；同步新增单元测试 `PowerOptimizationPolicyTest`。
+
+### 三、双端版本同步与随包产物
+- 双端版本号同步升级至 **`v1.5.3`**（Android `versionCode 10503`，Windows `1.5.3.0`），发布目录与 GitHub Release 继续随包附带官方原版 **`shizuku-v13.6.0-release.apk`**。
+
+---
+
 ## [1.5.2] - 2026-12-16
 
 面向 Windows 端的 **稳定性、低功耗、安全加固与跨端语义对齐** 版本（涵盖升级路线 M2 全部事项）：新增 SQLite 版本化迁移框架（v2–v5）、零污染临时倒计时、DPAPI 同步密钥加密、滚转文件日志与脱敏诊断包导出、现代待机与托盘自愈，并同步更新共享规范与 Android 端。

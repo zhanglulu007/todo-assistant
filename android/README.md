@@ -1,6 +1,6 @@
 # 待办助手 (TodoAssistant) — Android
 
-Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.5.2`, `versionCode = 10502`).
+Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 / TodoAssistant** (`com.todoassistant`, `minSdk = 34`, `compileSdk = 37`, `targetSdk = 36`, `versionName = 1.5.3`, `versionCode = 10503`).
 
 ## Implemented Milestones
 
@@ -44,6 +44,9 @@ Native Kotlin + Jetpack Compose (Material 3) Android client for **待办助手 /
   - Synchronized `TodoRepository` with the `spec/recurrence.md` `S-03` task-edit tombstone resurrection rule (`A → B → A` schedule round-trips cleanly resurrect matching occurrence tombstones with fresh HLC).
   - Synchronized `OfflineNaturalLanguageParser` with the expanded 34-case `spec/vectors/nl_parser_vectors.json` (`S-32`: `明晚`, anchored search prefix, lunar `二十[一-九]`, leading `零` minutes, single-char `分`).
   - Synchronized `ReminderStateMachine`, `AiOperationExecutor`, and `QuickAddSheet` with the `N-21` early-morning preset rule (`00:00–04:59` resolves 「明早 / 明天 09:00」 to today `09:00` and labels 「今晚」 as 「今天 20:00」).
+- **v1.5.3 (Pure Native XML Widgets & Battery / Wakeup Optimization)**:
+  - **Zero-Glance Native Widgets**: Removed `androidx.glance` dependencies, ProGuard reflection rules, and `TodoGlanceColors`, migrating all 5 desktop widget providers (`TodayTasksWidgetReceiver`, `TodayTasksStack2x2WidgetReceiver`, `TodayTasksStack4x2WidgetReceiver`, `TimerShortcutsWidgetReceiver`, `QuickAddWidgetReceiver`) onto pure `AppWidgetProvider` (`BaseNativeWidgetProvider`) + responsive `RemoteViews` (`WidgetThemeSpec.buildResponsiveRemoteViews`), eliminating Jetpack Glance `SessionWorker`'s ~45s Partial WakeLocks. Added Direct Boot locked placeholder (`widget_locked_placeholder.xml`), light/dark widget surface/danger drawables, `onConfigurationChanged` system theme refresh, one-time per-`versionCode` API 35+ dynamic previews with legacy Glance job cleanup, `updatePeriodMillis = 0`, and 1%-quantized `LruCache` dial bitmaps (`TimerDialBitmapRenderer`).
+  - **Screen-Aware Power & Background Wakeup Governance**: Added `ScreenStateTracker` + `SystemIntegrationCoordinator` screen ON/OFF gating so active countdowns pause 1-minute RTC wakeups while screen is off (instant catch-up on wake), emit zero progress alarms for HyperOS Path A (`HyperChronometer`) when screen is off, and skip unchanged routine Path A reposts (`TimerNotifier.shouldSkipPathARepost`); moved `ActiveTimerCard` / `TaskDetailSheet` 1s UI ticks into `repeatOnLifecycle(STARTED)`; tuned `SyncWorker` to 60-minute unmetered-by-default periodic sync with quiet-hours & 30-min screen-off idle skipping, paired-foreground-only UDP listening, synchronized active-network filtering in `NetworkMonitor`, single-flight `AppStartup` coalescing, and unit tests in `PowerOptimizationPolicyTest`.
 
 ## Prerequisites
 

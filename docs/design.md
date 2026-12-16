@@ -2,7 +2,7 @@
 
 > 一句话定位：**「不会漏掉的提醒」** —— 闹钟级可靠提醒、确认追办机制、双端私有局域网无感双向同步、深度原生系统集成，外加可选的 DeepSeek 自然语言与语音助手。
 
-当前基线版本：**`v1.5.2`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
+当前基线版本：**`v1.5.3`**（Android `com.todoassistant` + Windows 自包含桌面客户端）。
 
 ---
 
@@ -73,7 +73,7 @@
 | 农历 / 节假日 | `cn.6tail:lunar` | `lunar-csharp` |
 | 网络与同步 | OkHttp（HTTP + WebSocket） | 内嵌 Kestrel（HTTP + WebSocket 服务端） |
 | 局域网发现 | `NsdManager` + UDP `52818` | Win32 `DnsServiceRegister` + UDP `52818` |
-| 提醒与系统集成 | `AlarmManager`、`WorkManager`、`CalendarContract`、Glance + 原生 XML 小部件、`TileService`、Live Updates / 超级岛 | 进程内调度器、WinRT Toast（COM 冷启动激活）、`H.NotifyIcon.WinUI` 托盘、`RegisterHotKey` 全局热键 |
+| 提醒与系统集成 | `AlarmManager`、`WorkManager`、`CalendarContract`、纯原生 XML 小部件（`AppWidgetProvider`）、`TileService`、Live Updates / 超级岛、息屏感知低功耗治理 | 进程内调度器、WinRT Toast（COM 冷启动激活）、`H.NotifyIcon.WinUI` 托盘、`RegisterHotKey` 可自定义全局热键 |
 | 安全存储 | `AndroidKeyStore`（AES-GCM） | Windows DPAPI（`CryptProtectData`） |
 | 分发形式 | 侧载 Release APK（R8 混淆压缩） | 免打包自包含 x64 ZIP |
 
@@ -239,12 +239,12 @@ sequenceDiagram
 - **分级闹钟与可靠性自检**：强提醒与需确认主触发使用 `setAlarmClock()`，其余使用 `setExactAndAllowWhileIdle()`；内置 7 项**提醒可靠性中心**（含 MIUI `AppOps` 实时反射检测、系统勿扰/闹钟音量告警与 10 秒链路自测）。
 - **系统勿扰分级分流**：实时监听 `ZenMode`、`AudioManager` 真实响铃状态与闹钟音量，默认「按级别分流」（仅通知单卡静默、需确认节流轻振、强提醒穿透响铃），勿扰结束后推送静默汇总卡；原地保护既有 `*_v2` 渠道与用户权限配置。
 - **超级岛与实时倒计时（4 档模式 + Shizuku 可选增强）**：支持 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡` 自由切换；默认走零门槛 Android 16/17 原生 Live Updates（`FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle`），并可选通过 Shizuku 瞬时窗口解锁国行 HyperOS 4 原生 `param_v2` 超级岛（秒级倒计时小岛 + 定制大岛 + 1:1 三行「05 琉璃叠卡」共存），无 Shizuku 自动平滑回退。
-- **桌面入口与系统日历**：Glance `SizeMode.Exact` + 原生 XML 小部件（双轨架构：自由缩放版今日待办默认 3×3 / 1×1 速记 + HyperOS 4 原生堆叠版今日待办 2×2 & 4×2 / 环形表盘一键计时 2×2，支持应用内一键固定到桌面）、2 个控制中心磁贴（含半透明 `TilePanelActivity`）、系统分享与划词速记，以及按任务可配置的 `CalendarContract` 本地日历映射。
+- **桌面入口、系统日历与低功耗治理**：纯原生 XML `AppWidgetProvider` + 响应式 `RemoteViews` 小部件（彻底移除 Jetpack Glance 与 `SessionWorker` 后台唤醒锁，保留双轨架构：自由缩放版今日待办默认 3×3 / 1×1 速记 + HyperOS 4 原生堆叠版今日待办 2×2 & 4×2 / 环形表盘一键计时 2×2，支持应用内一键固定到桌面、Direct Boot 锁屏占位与 LRU 表盘缓存）、2 个控制中心磁贴（含半透明 `TilePanelActivity`）、系统分享与划词速记、按任务可配置的 `CalendarContract` 本地日历映射，以及息屏感知计时/60 分钟非计量定期同步/启动单飞合并全链路低功耗优化。
 - **物理 AI 键与顶部语音悬浮卡片（HyperOS 4 · 可选 Shizuku）**：UID 2000 只读 `evdev` 常驻守护进程接管独立 AI 实体键（双击 / 长按 / 扩展单击三槽位绑定、5 套 X 轴硬件预置 Prebaked 震感、桌面固定小程序自动定位点击），长按在状态栏下方弹出通知卡片样式透明语音浮层（`AiVoiceOverlayActivity`），不离开当前应用即可完成录音、转写、预览确认与一键撤销。
 
 ### 7.2 Windows（Windows 11）
 
-- **原生常驻**：WinUI 3 + Mica 窗口，开机自启与托盘常驻，支持托盘右键一键计时与夜间静默开关，全局快捷键 `Alt+Shift+Space` 呼出 HiDPI 自适应速记窗。
+- **原生常驻**：WinUI 3 + Mica 分组圆角设计语言（`今天 / 计划 / 计时 / 助手 ‖ 设置` 导航、宽窗主从详情面板、7 日日期带、渐进式任务编辑器与 20 轮本地助手对话历史），开机自启与托盘常驻，支持托盘右键一键计时、夜间静默开关、可自定义全局热键连续速记窗（实时离线自然语言预览）与「设置 › 高级与诊断」脱敏诊断包导出。
 - **可靠提醒**：进程内滚动调度器 + WinRT 原生 Toast（支持冷启动 COM 回调完成/推迟）+ 睡眠唤醒错过补发汇总。
 
 ---

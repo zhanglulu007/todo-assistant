@@ -1,6 +1,6 @@
 # TodoAssistant — Windows Client & LAN Sync Server
 
-Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.2`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
+Windows 11 native client and always-on LAN sync server for **待办助手 / TodoAssistant** (`v1.5.3`), built with **.NET 10 + WinUI 3 (Windows App SDK 1.8, unpackaged self-contained)** and embedded **Kestrel**.
 
 ## Implemented Milestones
 
@@ -21,15 +21,21 @@ Windows 11 native client and always-on LAN sync server for **待办助手 / Todo
   - Extracted `TodoAssistant.Presentation` & `TodoAssistant.Presentation.Tests`; fixed Toast cold-start activation queuing (`S-01`), D5 quiet-hours silent delivery & nag deferral (`S-02`), unarchive / schedule reconciliation / `A → B → A` tombstone resurrection synced with `spec/recurrence.md` and Android (`S-03`), wake catch-up coalescing & atomic dedup (`S-04/S-05/S-06`), local Toast cancellation + terminal/idempotency guards (`N-17/N-18`), UI-thread ASR parsing (`S-07`), centralized `DialogService` (`S-08`), mDNS & `winmm` interop safety (`S-11/S-12`), startup/global crash recovery (`N-36/N-37`), and full Light/Dark theme + dark dialog smoke overrides (`U-01/U-02/N-09`, 10/10 pixel assertions).
 - **v1.5.2 (Stability, Energy, Security & Correctness)**:
   - Added versioned SQLite schema migrations (`v2`–`v5`) with automatic pre-migrate `VACUUM INTO backups/` and read-only fallback (`E-03`), `Cache=Private` unified PRAGMAs (`S-18`), `SettingsStore` IO retry & corrupt backup preserving `deviceId` (`S-19`), DPAPI-encrypted `sync_peers` (`S-29`), batched sync event logging & periodic pruning/checkpoint/vacuum (`S-14/S-15`), zero-idle tray timers & hidden-to-tray working-set reclamation (`S-13/N-14/S-17`), local-only ad-hoc timers + legacy quick-timer cleanup (`F-23/N-28`), Modern Standby S0ix + clock-jump resume detection (`S-34`), Task Manager `StartupApproved\Run` check (`S-36`), per-monitor DPI min-size updates (`S-38`), rolling file logs + sanitized diagnostic ZIP bundle (`E-08`), task-timezone editor round-trip (`N-19`), reopen nag resumption (`N-20`), and cross-platform pre-05:00 preset & NL parser edge-case alignment (`N-21/S-32`).
+- **v1.5.3 (M3 UI & Interaction Refactor)**:
+  - **Streamlined Navigation & Shell**: 5-item nav (`今天 / 计划 / 计时 / 助手 ‖ 设置` with health-dot badge & embedded `高级与诊断`), floating zero-shift global overlay banner queue (`BannerQueueService`, Warning/Error never auto-dismiss + Copy Details), unified `UndoService` (`Ctrl+Z` + 8s hover-pausable countdown bar), window bounds/page persistence, configurable close-to-tray behavior, and custom global hotkey recorder (`HotkeyRecorderBox`).
+  - **Master-Detail & Progressive Editor**: 420px right-hand `TaskDetailPane` (with inline edit, clickable URLs, next-5 fire preview, device-attributed history timeline, skipped occurrence recovery) and progressive 5-intent `TaskEditorDialog` (smart night-avoiding default time, 300ms live offline NL preview, past-time warnings, subtask rename/reorder, colored 8-palette tag toggles, draft discard protection).
+  - **Refactored Pages & QuickAdd**: Today 7-day date strip, merged recurring overdue rows (`已错过 N 次`) + one-click batch complete/snooze with atomic undo, Upcoming (`接下来`) preview, shared `TimerCard` (`+5/+10/完成/取消`), Plan persisted filters & next-fire default sort, AI 20-turn local conversation history (`ai_turns.json`) + per-item outcome badges + 60s failed-audio retry, categorized searchable Settings, and continuous-entry `速记` (`Enter` stays open, `Shift+Enter` closes).
+  - **Quality Gates**: Added `windows/tools/ui-audit/check-m3-gates.ps1` enforcing copy consistency, `RelativeTimeFormatter` usage, `UserFacingError` sanitization, typography tokens, and theme color hygiene in CI.
 
 ## Build, Test & Run
 
 From the repository root (`todo-assistant/`):
 
 ```powershell
-# Unit & golden-vector tests (Core + Presentation)
+# Unit & golden-vector tests (Core + Presentation) + M3 Static Quality Gates
 dotnet test windows/TodoAssistant.Tests/TodoAssistant.Tests.csproj -c Release
 dotnet test windows/TodoAssistant.Presentation.Tests/TodoAssistant.Presentation.Tests.csproj -c Release
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\ui-audit\check-m3-gates.ps1
 
 # Build Release x64 & Publish self-contained x64 bundle
 dotnet build windows/TodoAssistant.sln -c Release -p:Platform=x64
@@ -54,6 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\tools\add-firewall
 - Settings & persistent `deviceId` (UUIDv7): `%LOCALAPPDATA%\TodoAssistant\settings.json`
 - SQLite database (WAL mode, schema v5): `%LOCALAPPDATA%\TodoAssistant\todoassistant.db`
 - Encrypted AI API keys (DPAPI CurrentUser, never synced): `%LOCALAPPDATA%\TodoAssistant\ai_secrets.json`
+- Local-only AI conversation history (last 20 turns, never synced): `%LOCALAPPDATA%\TodoAssistant\ai_turns.json`
 - Rolling application logs (5 MB × 5 files): `%LOCALAPPDATA%\TodoAssistant\logs\app-YYYYMMDD.log`
 - Pre-migration DB snapshots & exported diagnostic bundles: `%LOCALAPPDATA%\TodoAssistant\backups\`
 - Startup & crash diagnostics: `%LOCALAPPDATA%\TodoAssistant\startup-trace.log`, `*.log`

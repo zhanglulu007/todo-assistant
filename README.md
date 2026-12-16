@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.5.2"><img src="https://img.shields.io/badge/release-v1.5.2-2563EB?style=flat-square" alt="Release v1.5.2" /></a>
+  <a href="https://github.com/zhanglulu007/todo-assistant/releases/tag/v1.5.3"><img src="https://img.shields.io/badge/release-v1.5.3-2563EB?style=flat-square" alt="Release v1.5.3" /></a>
   <img src="https://img.shields.io/badge/Android-14%E2%80%9317%20%7C%20Kotlin%20%2B%20Compose-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android Kotlin Compose" />
   <img src="https://img.shields.io/badge/Windows-11%20%7C%20.NET%2010%20%2B%20WinUI%203-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows .NET 10 WinUI 3" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6366F1?style=flat-square" alt="MIT License" /></a>
@@ -36,12 +36,13 @@
 ### 3. 双原生深度系统集成
 - **Android（Kotlin + Jetpack Compose，针对 Android 14–17 / HyperOS 4.0 深度打磨）**：
   - **超级岛与实时倒计时 4 档模式 + Shizuku 原生增强**：自由切换 `仅超级岛` / `岛+浮卡` / `双卡共存` / `仅彩色卡`；默认采用零门槛 Android 16/17 原生 Live Updates（`FLAG_PROMOTED_ONGOING` + 8 段梯度渐变 `Notification.ProgressStyle`），并支持通过可选 **Shizuku 免 Root 瞬时窗口** 解锁国行 HyperOS 4 原生 `param_v2` 超级岛（折叠小岛秒级倒计时、大岛快捷按钮与「05 琉璃叠卡」1:1 三行通知卡共存），无 Shizuku 自动平滑回退；
-  - **桌面小部件（原生堆叠 + 自由缩放双轨）与控制中心磁贴**：Glance `SizeMode.Exact` + 原生 XML 精确小部件，提供自由缩放版「今日待办（默认 3×3）」与「快速添加（1×1）」，以及 HyperOS 4 专用原生堆叠版「今日待办 2×2 / 4×2」与「一键计时 2×2」（应用内一键固定到桌面），搭配 2 款快捷设置磁贴（含半透明 Compose 计时面板 `TilePanelActivity`）；
+  - **纯原生 XML 桌面小部件（原生堆叠 + 自由缩放双轨）与控制中心磁贴**：基于 `AppWidgetProvider` + 响应式 `RemoteViews`（零 Jetpack Glance / `SessionWorker` 后台唤醒锁开销，含 Direct Boot 锁屏占位与 LRU 环形表盘缓存），提供自由缩放版「今日待办（默认 3×3）」与「快速添加（1×1）」，以及 HyperOS 4 专用原生堆叠版「今日待办 2×2 / 4×2」与「一键计时 2×2」（应用内一键固定到桌面），搭配 2 款快捷设置磁贴（含半透明 Compose 计时面板 `TilePanelActivity`）；
+  - **息屏感知与低功耗治理**：倒计时在息屏期间暂停每分钟 RTC 唤醒并在亮屏瞬间补刷（HyperOS 路径 A 息屏零进度闹钟且亮屏无变更跳过重发）；后台定期同步为 60 分钟非计量网络策略并在夜间静默 / 息屏深睡期自动跳过；启动维护单飞合并去重，前台计时协程随生命周期暂停；
   - **物理 AI 键接管与顶部语音悬浮卡片（小米 18 / HyperOS 4，可选 Shizuku）**：免 Root 后台常驻监听实体 AI 键（支持双击 / 长按 / 扩展单击独立绑定，默认双击直达「胖乖生活 · 扫一扫」、长按呼出顶部通知栏样式语音悬浮卡片），内置 5 套 X 轴线性马达硬件预置震感并支持按住说话松手自动转写、卡片内确认执行与一键撤销；
   - **全局入口与日历映射**：系统分享 / 文本划词速记弹窗、独立本地系统日历映射（SHA-256 去重）、7 项提醒可靠性自检中心与 MIUI 权限实时检测。
 - **Windows（C# / .NET 10 + WinUI 3，免打包自包含）**：
-  - 原生 Fluent 2 / Mica 窗口（浅/深色统一 iOS 风格令牌与深色安全弹窗遮罩）、系统托盘常驻（右键一键计时 + 夜间静默开关 + `TaskbarCreated` 自动重建）、开机自启状态检测、全局快捷键 `Alt+Shift+Space` HiDPI 快速记录窗；
-  - 原生 WinRT Toast 通知（冷启动动作排队重放、D5 静默投递与催办推迟、本地状态变化自动撤消）、现代待机 S0ix + 时钟跳变兜底、SQLite 版本化迁移（v5 + DPAPI 同步密钥加密）、零污染临时倒计时与脱敏诊断包导出。
+  - 原生 Fluent 2 / Mica 分组圆角设计语言（浅/深色统一 iOS 风格令牌与深色安全弹窗遮罩）、`今天 / 计划 / 计时 / 助手 ‖ 设置` 导航、宽窗主从详情面板（行内编辑、子任务、历史时间线与恢复已跳过）、今天页 7 日日期带与批量清理（`Ctrl+Z` 撤销）、渐进式 5 意图任务编辑器（智能避开夜间、8 色标签）；
+  - 系统托盘常驻（右键一键计时 + 夜间静默开关 + `TaskbarCreated` 自动重建）、可自定义全局热键的连续速记窗（300ms 实时自然语言预览胶囊）、开机自启状态检测、原生 WinRT Toast（冷启动动作排队、D5 夜间静默、本地状态自动撤消）、现代待机 S0ix 兜底、SQLite 版本化迁移（v5 + DPAPI 同步密钥加密）、助手 20 轮本地历史与 60s 失败录音重试，以及「设置 › 高级与诊断」脱敏诊断包导出。
 
 ### 4. DeepSeek 自然语言与语音助手（可选）
 - 支持 DeepSeek 官方及 OpenAI 兼容 Function Calling（7 个标准工具：新建、修改、完成/跳过、推迟、计时、删除、查询），附带当前时间、农历/节假日与活跃任务上下文。
@@ -73,11 +74,11 @@ todo-assistant/
 
 ## 安装与上手
 
-从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.5.2`）：
+从 [Releases](https://github.com/zhanglulu007/todo-assistant/releases) 页面下载最新正式版（`v1.5.3`）：
 
-1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.5.2.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
+1. **Windows 端**：解压 `TodoAssistant-Windows-x64-v1.5.3.zip`，运行 `TodoAssistant.App.exe`（免安装自包含）。
    - 如需局域网同步，可在「设置 → 局域网同步与配对」一键配置 Windows 防火墙规则（放行 TCP `52817` 与 UDP `52818`），或以管理员身份运行 [windows/tools/add-firewall-rule.ps1](windows/tools/add-firewall-rule.ps1)。
-2. **Android 端**：安装 `TodoAssistant-Android-v1.5.2.apk`（需 Android 14 / API 34 及以上）。
+2. **Android 端**：安装 `TodoAssistant-Android-v1.5.3.apk`（需 Android 14 / API 34 及以上）。
    - 首次启动按引导进入「提醒可靠性中心」完成通知、精确闹钟与自启动授权；
    - 打开 Windows 端「设置 → 生成配对二维码」，手机端扫码即可完成局域网加密配对；
    - **桌面小部件添加（小米 HyperOS 4）**：进入 **「设置 → 小部件与磁贴」** 一键添加「自由缩放版（今日待办 3×3）」或「HyperOS 原生堆叠版（今日待办 2×2 / 4×2、一键计时 2×2）」；
@@ -107,8 +108,8 @@ Push-Location android
 .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --no-configuration-cache
 Pop-Location
 
-# 4. 双端一键验证与打包（产物输出至 releases/v1.5.2/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.2
+# 4. 双端一键验证与打包（产物输出至 releases/v1.5.3/，可选附加 -ShizukuApkPath 归档 Shizuku APK）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 -Version 1.5.3
 ```
 
 > 说明：Android Release 构建在存在 `android/keystore.properties` 时使用外部正式签名密钥；否则回退至本机签名以便开发自用与侧载覆盖升级。详细构建与调试命令见 [android/README.md](android/README.md) 与 [windows/README.md](windows/README.md)。
